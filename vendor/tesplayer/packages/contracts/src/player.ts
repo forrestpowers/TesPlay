@@ -187,7 +187,12 @@ export const PlayerCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('play') }),
   z.object({ type: z.literal('pause') }),
   z.object({ type: z.literal('stop') }),
-  z.object({ type: z.literal('seek'), positionSeconds: z.number().nonnegative() }),
+  z.object({
+    type: z.literal('seek'),
+    positionSeconds: z.number().nonnegative(),
+    /** TesPlay patch: land on the nearest keyframe (fast, approximate) instead of the exact time. */
+    snapToKeyframe: z.boolean().optional(),
+  }),
   z.object({ type: z.literal('set-volume'), volume: z.number().min(0).max(1) }),
   z.object({ type: z.literal('set-muted'), muted: z.boolean() }),
   z.object({ type: z.literal('set-rate'), rate: z.number().min(0.25).max(4) }),

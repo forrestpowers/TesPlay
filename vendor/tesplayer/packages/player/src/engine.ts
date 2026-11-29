@@ -56,6 +56,8 @@ import {
 // a 120-frame window misses its deadline after warm-up (adaptiveFrameRate).
 /** TesPlay patch: the longest audio waits for the first video frame after a start or seek. */
 const VIDEO_READY_TIMEOUT_MS = 8000;
+/** TesPlay patch: the furthest a keyframe-snapped skip lands from the time asked for. */
+const KEYFRAME_SNAP_MAX_SECONDS = 5;
 const ADAPTIVE_MIN_INTERVAL_SECONDS = 1 / 40;
 const ADAPTIVE_WARMUP_FRAMES = 60;
 const ADAPTIVE_WINDOW_FRAMES = 120;
@@ -546,7 +548,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
         await this.stop(invocation);
         return;
       case 'seek':
-        await this.seek(command.positionSeconds, undefined, invocation);
+        await this.seek(command.positionSeconds, undefined, invocation, command.snapToKeyframe === true);
         return;
       case 'set-volume':
         this.state.volume = command.volume;
@@ -956,13 +958,15 @@ export class CanvasPlayerEngine implements PlayerEngine {
     positionSeconds: number,
     resumeOverride: boolean | undefined,
     invocation: InvocationAuthority,
+    snapToKeyframe = false,
   ): Promise<void> {
     this.ensureInvocationCurrent(invocation);
     if (!this.request || !this.session) return;
     const wasPlaying =
       resumeOverride ??
       (this.state.phase === 'playing' || this.state.phase === 'stalled');
-    const target = this.clampToSeekWindow(positionSeconds);
+    const from = this.state.positionSeconds;
+    let target = this.clampToSeekWindow(positionSeconds);
     this.state.phase = 'seeking';
     this.emitState();
     this.ensureInvocationCurrent(invocation);
@@ -980,6 +984,16 @@ export class CanvasPlayerEngine implements PlayerEngine {
     this.ensureInvocationCurrent(invocation);
     if (metadata === null) return;
     this.applyPipelineMetadata(local, metadata);
+    // TesPlay patch: a skip lands on a nearby keyframe, so nothing is decoded only to be discarded.
+    if (snapToKeyframe && !this.state.isLive) {
+      const snapped = await this.nearestKeyframe(local, target, from);
+      this.ensureInvocationCurrent(invocation);
+      if (snapped !== null) {
+        target = snapped;
+        this.state.positionSeconds = target;
+        this.clock.seek(target, this.services.now());
+      }
+    }
     await this.loadSelectedSubtitles(operation);
     this.ensureInvocationCurrent(invocation);
     this.state.activeSubtitleCues = activeCuesAt(this.subtitleCues, target);
@@ -988,6 +1002,45 @@ export class CanvasPlayerEngine implements PlayerEngine {
     this.emitState();
     this.ensureInvocationCurrent(invocation);
     if (wasPlaying) await this.play(invocation);
+  }
+
+  /**
+   * TesPlay patch: the keyframe nearest to `target` (the one before it or the next one),
+   * within KEYFRAME_SNAP_MAX_SECONDS and still on the same side of `from`, so a forward
+   * skip never lands behind where playback was. Null keeps the exact target.
+   */
+  private async nearestKeyframe(
+    pipeline: EnginePipeline,
+    target: number,
+    from: number,
+  ): Promise<number | null> {
+    const track = pipeline.videoTrack;
+    if (!track) return null;
+    try {
+      const sink = this.dependencies.createPacketSink(track);
+      const origin = pipeline.timelineOrigin;
+      const before = await sink.getKeyPacket(origin + target, { verifyKeyPackets: true });
+      if (!before) return null;
+      const after = await sink.getNextKeyPacket(before, { verifyKeyPackets: true });
+      const low = this.state.seekableStartSeconds ?? 0;
+      const high = this.state.seekableEndSeconds ?? this.state.durationSeconds ?? Infinity;
+      const forward = target >= from;
+      const candidates = [before, after]
+        .filter((packet) => packet !== null)
+        .map((packet) => packet.timestamp - origin)
+        .filter(
+          (time) =>
+            Math.abs(time - target) <= KEYFRAME_SNAP_MAX_SECONDS &&
+            time >= low &&
+            time <= high - 1 &&
+            (forward ? time > from + 0.5 : time < from - 0.5),
+        )
+        .sort((a, b) => Math.abs(a - target) - Math.abs(b - target));
+      return candidates[0] ?? null;
+    } catch {
+      // An index that cannot be read keeps the exact seek.
+      return null;
+    }
   }
 
   private async setRate(rate: number, invocation: InvocationAuthority): Promise<void> {

@@ -9,14 +9,19 @@ export type CarModeDefault = 'off' | '720' | '480';
 // A choice made in the player lasts for that channel only: another channel, or
 // the same one opened again later, starts from the account's default. It is
 // kept in memory; an earlier version remembered it in the browser, so clear that.
-let carModeOverride: { channel: string; choice: CarModeChoice } | null = null;
+let carModeOverride: { channel: string; choice: CarModeChoice; automatic: boolean } | null = null;
 try { localStorage.removeItem(CAR_MODE_KEY); } catch { /* Nothing stored. */ }
 /** The car mode chosen in the player for this channel, or undefined to use the default. */
 export function readCarModeOverride(channel: string): CarModeChoice | undefined {
   return carModeOverride?.channel === channel ? carModeOverride.choice : undefined;
 }
-export function writeCarModeOverride(channel: string, choice: CarModeChoice): void {
-  carModeOverride = { channel, choice };
+/** `automatic`: switched on by the player because the channel was struggling, not chosen by the viewer. */
+export function writeCarModeOverride(channel: string, choice: CarModeChoice, automatic = false): void {
+  carModeOverride = { channel, choice, automatic };
+}
+/** The viewer picked car mode for this channel in the player; automatic changes leave it alone. */
+export function carModeChosenByViewer(channel: string): boolean {
+  return carModeOverride?.channel === channel && !carModeOverride.automatic;
 }
 export function clearCarMode(): void { carModeOverride = null; }
 /** The size to request for this channel: its own choice first, then the account default. */

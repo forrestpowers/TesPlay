@@ -2224,6 +2224,9 @@ form {
 .tesplayer-meta { display: flex; justify-content: space-between; align-items: center; margin-top: 13px; color: var(--muted); font-size: 10px; letter-spacing: 1.5px; }
 .tesplayer-meta > span:first-child { display: flex; align-items: center; gap: 7px; }
 .tesplayer-meta i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.tesplayer-notice { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 7; max-width: calc(100% - 32px); padding: 9px 16px; border-radius: 999px; background: #1c1c1ce6; border: 1px solid #ffffff1f; color: #fff; font-size: 13px; pointer-events: none; animation: tesplayer-notice 6s ease forwards; }
+@keyframes tesplayer-notice { 0%, 85% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .tesplayer-notice { animation: none; } }
 .tesplayer-captions { position: absolute; bottom: 5%; left: 8%; right: 8%; display: flex; align-items: center; flex-direction: column; gap: 4px; pointer-events: none; }
 .tesplayer-captions span { white-space: pre-line; background: #000c; color: #fff; padding: 5px 10px; font-size: clamp(16px, 2.3vw, 28px); line-height: 1.4; text-align: center; border-radius: 3px; }
 .tesplayer-audio { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 20px; color: var(--accent); background: radial-gradient(ellipse at center, #f5654518, transparent 65%); }

@@ -13,6 +13,13 @@ export function readYouTubeHeight(): number | null {
 export function writeYouTubeHeight(height: number | null): void {
   try { if (height && YOUTUBE_HEIGHTS.includes(height)) localStorage.setItem(YOUTUBE_HEIGHT_KEY, String(height)); else localStorage.removeItem(YOUTUBE_HEIGHT_KEY); } catch { /* Private browsing: automatic. */ }
 }
+// A smaller YouTube size the player switched to on its own because Auto kept stalling: kept
+// for later videos while this page is open, never saved, and cleared by any choice made in
+// the player. `autoDefault` is the size Auto plays when nothing is reduced.
+let youtubeAuto: { height: number | null; autoDefault: number | null } = { height: null, autoDefault: null };
+export function readYouTubeAutoHeight(): number | null { return youtubeAuto.height; }
+export function writeYouTubeAutoHeight(height: number | null): void { youtubeAuto = { ...youtubeAuto, height }; }
+export function youtubeAutoDefault(): number | null { return youtubeAuto.autoDefault; }
 export function playbackPath(item: MediaItem, settings: PlaybackSettings & { youtubeHeight?: number | null } = {}) {
   const params = new URLSearchParams({connectionId:item.connectionId || '',itemId:item.id,kind:item.type});
   // Car mode also converts the audio, so it takes the place of audio conversion.
@@ -32,7 +39,10 @@ export async function resolvePlayback(item: MediaItem, settings: PlaybackSetting
   preferencesRequest.catch(() => {});
   const effective = { ...settings };
   let playback: Playback;
-  const youtubeHeight = item.providerType === 'youtube' || (item.playbackUrl && youtubeId(item.playbackUrl)) ? readYouTubeHeight() : null;
+  const isYouTube = item.providerType === 'youtube' || !!(item.playbackUrl && youtubeId(item.playbackUrl));
+  const chosenHeight = isYouTube ? readYouTubeHeight() : null;
+  const reducedHeight = isYouTube && !chosenHeight ? youtubeAuto.height : null;
+  const youtubeHeight = chosenHeight ?? reducedHeight;
   const sized = (path: string) => youtubeHeight ? `${path}${path.includes('?') ? '&' : '?'}height=${youtubeHeight}` : path;
   if (!item.playbackUrl) playback = await api<Playback>(playbackPath(item,{...effective,youtubeHeight}),undefined,undefined,signal);
   else {
@@ -40,6 +50,8 @@ export async function resolvePlayback(item: MediaItem, settings: PlaybackSetting
     const resolver = id ? sized(`/youtube/resolve/${id}`) : item.playbackUrl.startsWith('/api/youtube/resolve/') ? sized(item.playbackUrl.slice(4)) : null;
     playback = resolver ? await api<Playback>(resolver,undefined,undefined,signal) : {url:item.playbackUrl,type:item.type==='audio'?'audio':/\.m3u8(?:[?#]|$)/i.test(item.playbackUrl)?'hls':'video',...(/\.ts(?:[?#]|$)/i.test(item.playbackUrl)?{streamKind:'continuous-ts' as const}:{})};
   }
+  if (reducedHeight) playback = { ...playback, youtubeHeight: undefined, youtubeAutoHeight: reducedHeight };
+  else if (isYouTube && !chosenHeight && playback.youtubePicture?.height) youtubeAuto = { ...youtubeAuto, autoDefault: playback.youtubePicture.height };
   return {...playback,settings:effective,defaults:await preferencesRequest};
 }
 const base64Url = (bytes:Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');

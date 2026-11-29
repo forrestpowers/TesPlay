@@ -60,3 +60,16 @@ test('after an on-demand start or seek, audio waits for the first video frame at
   assert.ok(audio.indexOf('await this.waitForVideoReady(operation);') < audio.indexOf('this.scheduleAudioBuffer('), 'the first buffer waits before it is scheduled');
   assert.match(engine, /const VIDEO_READY_TIMEOUT_MS = 8000;/);
 });
+
+test('skips can land on the nearest keyframe while the seek bar stays exact', async () => {
+  const { PlayerCommandSchema } = await import('../vendor/tesplayer/packages/contracts/dist/index.js');
+  assert.equal(PlayerCommandSchema.parse({ type: 'seek', positionSeconds: 12, snapToKeyframe: true }).snapToKeyframe, true);
+  assert.equal(PlayerCommandSchema.parse({ type: 'seek', positionSeconds: 12 }).snapToKeyframe, undefined);
+  const engine = readFileSync(new URL('../vendor/tesplayer/packages/player/src/engine.ts', import.meta.url), 'utf8');
+  const snap = engine.slice(engine.indexOf('  private async nearestKeyframe('), engine.indexOf('  private async setRate('));
+  assert.match(snap, /forward \? time > from \+ 0\.5 : time < from - 0\.5/, 'a forward skip never lands behind where playback was');
+  assert.match(snap, /Math\.abs\(time - target\) <= KEYFRAME_SNAP_MAX_SECONDS/);
+  const player = readFileSync(new URL('../src/TesPlayer.tsx', import.meta.url), 'utf8');
+  assert.match(player, /seek\(position\+amount,true\)/, 'double-tap and skip buttons snap');
+  assert.match(player, /onPointerUp=\{\(e\) => seek\(Number\(e\.currentTarget\.value\)\)\}/, 'the seek bar is exact');
+});

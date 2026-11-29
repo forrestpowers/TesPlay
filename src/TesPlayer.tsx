@@ -5,8 +5,9 @@ import SutroIcon from "./SutroIcon";
 import LiveIndicator from "./LiveIndicator";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import PlaybackStats from './PlaybackStats';
-import { carModeChannel, HALF_FRAME_RATE_KEY, PLAYBACK_STATS_KEY, readDevicePreference, writeCarModeOverride, writeDevicePreference, type CarModeHeight } from './device-preferences';
-import { writeYouTubeHeight } from './playback-selection';
+import { carModeChannel, carModeChosenByViewer, HALF_FRAME_RATE_KEY, PLAYBACK_STATS_KEY, readDevicePreference, writeCarModeOverride, writeDevicePreference, type CarModeHeight } from './device-preferences';
+import { readYouTubeHeight, writeYouTubeAutoHeight, writeYouTubeHeight, youtubeAutoDefault } from './playback-selection';
+import { createPlaybackHealth, largerSize, smallerSize, type HealthVerdict } from './playback-health';
 import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Captions, Minus, Plus, Gauge, Languages, SkipBack, SkipForward } from 'lucide-react';
 import { createTesPlayerEngine, probeMediaCapabilities } from '@canvas-stream-player/player';
 import { DEFAULT_PLAYER_POLICY } from '@canvas-stream-player/contracts';
@@ -21,6 +22,10 @@ const time = (seconds: number) => {
   return whole >= 3600 ? `${Math.floor(whole / 3600)}:${String(Math.floor(whole / 60) % 60).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}` : `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 };
 const INITIAL_MESSAGE = 'Press play to begin';
+// What the player last changed on its own, shown for a few seconds after the stream reopens.
+let adaptNotice: { text: string; until: number } | null = null;
+// Automatic YouTube sizes go no smaller than this.
+const SMALLEST_AUTO_HEIGHT = 360;
 /** 1080p60, 720p, 480p… */
 const sizeLabel = (size: Pick<YouTubeQuality, 'fps'> & { height: number | null }) => `${size.height}p${size.fps > 31 ? '60' : ''}`;
 export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
@@ -55,7 +60,35 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   // YouTube picture sizes, served straight from YouTube: the choice is kept on this screen for
   // later videos, and this one reopens at the same place (a live broadcast at its live edge).
   const youtubeSizes = playback.provider === 'youtube' ? playback.youtubeQualities || [] : [];
-  const chooseYouTubeHeight = (height: number | null) => { if (height === (playback.youtubeHeight ?? null)) return; writeYouTubeHeight(height); setSettings(false); freshRetry.current(); };
+  const chooseYouTubeHeight = (height: number | null) => { if (height === (playback.youtubeHeight ?? null) && !(height === null && playback.youtubeAutoHeight)) return; writeYouTubeAutoHeight(null); writeYouTubeHeight(height); setSettings(false); freshRetry.current(); };
+  // A stream that keeps stalling or dropping frames moves to a lighter one on its own: a smaller
+  // YouTube size on Auto, or car mode for a live channel. Choices made in the player are kept.
+  const [notice, setNotice] = useState(() => adaptNotice && adaptNotice.until > Date.now() ? adaptNotice.text : '');
+  useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(''), Math.max(1000, (adaptNotice?.until ?? 0) - Date.now())); return () => clearTimeout(timer); }, [notice]);
+  const reopen = (text: string) => { adaptNotice = { text, until: Date.now() + 6000 }; freshRetry.current(); };
+  const adapt = useRef<(verdict: HealthVerdict) => void>(() => undefined);
+  adapt.current = (verdict) => {
+    if (!verdict) return;
+    if (playback.provider === 'youtube') {
+      if (readYouTubeHeight() !== null || !youtubeSizes.length) return;
+      const current = playback.youtubePicture?.height ?? null;
+      if (verdict === 'step-down') {
+        const next = smallerSize(youtubeSizes.filter(size => size.height >= SMALLEST_AUTO_HEIGHT), current);
+        if (next) { writeYouTubeAutoHeight(next); reopen(`Switched to ${next}p to keep playing smoothly`); }
+      } else if (playback.youtubeAutoHeight) {
+        const next = largerSize(youtubeSizes, current), full = youtubeAutoDefault();
+        writeYouTubeAutoHeight(next && (!full || next < full) ? next : null);
+        reopen(next && (!full || next < full) ? `Back up to ${next}p` : 'Back to Auto quality');
+      }
+      return;
+    }
+    if (item.type !== 'live' || !playback.carMode || verdict !== 'step-down') return;
+    const channel = carModeChannel(item);
+    if (carModeChosenByViewer(channel) || carModeHeight === 480) return;
+    const next: CarModeHeight = carModeHeight === 720 ? 480 : 720;
+    writeCarModeOverride(channel, next, true);
+    reopen(carModeHeight ? `Car mode ${next}p to keep this channel smooth` : 'Car mode on to keep this channel smooth');
+  };
   const restartAt = useRef<number | null>(null);
   const getEngineSnapshot = useCallback(() => engine.current?.getSnapshot() ?? null, []);
   const [message, setMessage] = useState(INITIAL_MESSAGE);
@@ -192,6 +225,13 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     });
     setupQueue.current = task.catch(() => {});
     const interval = window.setInterval(()=>save(), 10000);
+    const health = createPlaybackHealth();
+    const watch = window.setInterval(() => {
+      if (!active || controller.signal.aborted) return;
+      const state = active.getSnapshot();
+      const verdict = health.observe({ at: performance.now(), phase: state.phase, positionSeconds: state.positionSeconds, renderedFrames: state.diagnostics.renderedFrames, droppedFrames: state.diagnostics.droppedFrames });
+      if (verdict) adapt.current(verdict);
+    }, 500);
     const beforeLeaving = () => save(false,true);
     const hidden = () => { if (document.visibilityState === 'hidden') save(); };
     const remote = (event: Event) => {
@@ -199,13 +239,13 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
       if (!active) return;
       const state = timeline(active.getSnapshot());
       if (state.isLive && (command === 'seek' || command === 'seek-to')) return;
-      const seekTo = (target: number) => vod ? vodSeek.current?.(Math.max(0, Math.min(state.seekableEndSeconds ?? Infinity, target))) : void active?.dispatch({ type: 'seek', positionSeconds: target }).catch(error);
+      const seekTo = (target: number, snapToKeyframe = false) => vod ? vodSeek.current?.(Math.max(0, Math.min(state.seekableEndSeconds ?? Infinity, target))) : void active?.dispatch({ type: 'seek', positionSeconds: target, ...(snapToKeyframe ? { snapToKeyframe } : {}) }).catch(error);
       // A remote device cannot grant this browser a user gesture for Web Audio.
       if (command === 'play' && state.audioTracks.length > 0 && !state.audioUnlocked) { setMessage('Enable playback on this screen'); return; }
       if (command === 'play' && state.phase === 'ended' && vod) vodSeek.current?.(0);
       else if (command === 'play' && state.phase === 'ended') void active.dispatch({type:'seek',positionSeconds:state.seekableStartSeconds || 0}).then(()=>active?.dispatch({type:'play'})).catch(error);
       else if (command === 'play' || command === 'pause') void active.dispatch({ type: command }).catch(error);
-      if (command === 'seek') seekTo(Math.max(state.seekableStartSeconds || 0, Math.min(state.seekableEndSeconds ?? Infinity, state.positionSeconds + (value || 0))));
+      if (command === 'seek') seekTo(Math.max(state.seekableStartSeconds || 0, Math.min(state.seekableEndSeconds ?? Infinity, state.positionSeconds + (value || 0))), true);
       if (command === 'seek-to') seekTo(Math.max(state.seekableStartSeconds || 0,Math.min(state.seekableEndSeconds ?? state.durationSeconds ?? Infinity,value || 0)));
       if (command === 'mute') void active.dispatch({type:'set-muted',muted:value === 1}).catch(error);
       if (command === 'rate' && !state.isLive) void active.dispatch({type:'set-rate',rate:value || 1}).catch(error);
@@ -217,6 +257,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     return () => {
       save(false,true); controller.abort(); unsubscribe();
       window.clearInterval(interval);
+      window.clearInterval(watch);
       window.removeEventListener('pagehide', beforeLeaving);
       document.removeEventListener('visibilitychange', hidden);
       window.removeEventListener('aperture:remote', remote);
@@ -244,10 +285,12 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   const end = view?.seekableEndSeconds ?? view?.durationSeconds ?? 0;
   const position = view?.positionSeconds ?? 0;
   const isLive = view?.isLive ?? item.type === 'live';
-  const seek = (value: number) => { setScrub(null); if (isLive) return; const target = Math.max(start, Math.min(end, value)); if (vod) vodSeek.current?.(target); else void dispatch({ type: 'seek', positionSeconds: target }); };
+  // Skips (buttons, double-tap, arrow keys) land on the nearest keyframe so the picture shows
+  // at once; the seek bar goes to the exact time.
+  const seek = (value: number, snapToKeyframe = false) => { setScrub(null); if (isLive) return; const target = Math.max(start, Math.min(end, value)); if (vod) vodSeek.current?.(target); else void dispatch({ type: 'seek', positionSeconds: target, ...(snapToKeyframe ? { snapToKeyframe } : {}) }); };
   const skip=(side:'left'|'right')=>{
     if(isLive || end<=start || failed)return;
-    const amount=side==='left'?-10:10;seek(position+amount);
+    const amount=side==='left'?-10:10;seek(position+amount,true);
     setSeekFeedback(previous=>({side,seconds:previous?.side===side?previous.seconds+10:10,key:Date.now()}));
     clearTimeout(feedbackTimer.current);feedbackTimer.current=setTimeout(()=>setSeekFeedback(null),850);reveal();
   };
@@ -271,7 +314,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     if(event.key==='Escape' && immersive){event.stopPropagation();setImmersive(false);return;}
     if(event.key.toLowerCase()==='f'){event.preventDefault();toggleFullscreen();}
     if (event.code === 'Space' || event.key.toLowerCase() === 'k') { event.preventDefault(); void toggle(); }
-    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && end > start) { event.preventDefault(); seek(position + (event.key === 'ArrowLeft' ? -10 : 10)); }
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && end > start) { event.preventDefault(); seek(position + (event.key === 'ArrowLeft' ? -10 : 10), true); }
     if (event.key.toLowerCase() === 'm') void dispatch({ type: 'set-muted', muted: !snapshot?.muted });
   }} tabIndex={remoteOnly?-1:0}>
     <div className="tesplayer-picture">
@@ -288,6 +331,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
         {(snapshot?.phase!=='playing' || audioUnlockRequired)&&<span role="status">{audioUnlockRequired ? 'Your phone is ready. Tap once here to start picture and sound.' : message}</span>}
       </div>}
       {showStats && <PlaybackStats getSnapshot={getEngineSnapshot} />}
+      {notice && <div className="tesplayer-notice" role="status">{notice}</div>}
       {captions.length > 0 && <div className="tesplayer-captions" aria-live="off">{captions.map((cue, index) => <span key={`${cue.id}-${index}`}>{cue.text}</span>)}</div>}
     {!remoteOnly&&<div ref={controls} className="tesplayer-controls" onFocusCapture={reveal}>
       <div className="tesplayer-timeline">

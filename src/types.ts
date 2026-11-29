@@ -100,6 +100,8 @@ export type Playback = {
   youtubeQualities?: YouTubeQuality[];
   /** YouTube: the size asked for; absent for the automatic choice. */
   youtubeHeight?: number;
+  /** YouTube on Auto: the smaller size the player switched to after stalls. */
+  youtubeAutoHeight?: number;
   /** YouTube: the size and frame rate playing. */
   youtubePicture?: { height: number | null; fps: number };
 };
