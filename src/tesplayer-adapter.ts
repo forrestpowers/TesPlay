@@ -35,7 +35,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   const resolutionId = crypto.randomUUID();
   let current: PlaybackSession;
   let root = playback;
-  let selectedAudio = playback.settings?.audioTrackId || playback.selectedAudioTrackId;
+  let selectedAudio = playback.settings?.audioTrackId;
   const selectedQuality = playback.settings?.qualityId || 'auto';
   let fileTracks: MediaTrack[] | undefined;
   let representationId:string|undefined;
@@ -43,10 +43,10 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   let audioRemuxed = playback.compatibility === 'audio' || playback.compatibility === 'video';
   let compatibilityFailure: string | undefined;
   async function prepare(p: Playback, qualityId = 'auto', operationSignal = signal, audioId = selectedAudio, useDefaults = false): Promise<PlaybackSession> {
-    for (const raw of [p.url, p.audioUrl, ...(p.subtitles || []).map(track => track.url)]) {
+    for (const raw of [p.url, p.audioUrl]) {
       if (!raw) continue;
       const url = readableUrl(raw);
-      if (url.origin === location.origin && /^\/api\/(?:v1\/)?media\/[A-Za-z0-9_-]+$/.test(url.pathname))
+      if (url.origin === location.origin && /^\/api\/media\/[A-Za-z0-9_-]+$/.test(url.pathname))
         ownedMedia.add(url.pathname.slice(4));
     }
     if (signal.aborted) { release(); signal.throwIfAborted(); }
@@ -57,7 +57,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     let protection: PlaybackSession['protection'] = 'clear';
     let qualities: QualityRendition[] = [];
     let tracks: MediaTrack[] = [];
-    const subtitles:SubtitleTrack[] = (p.subtitles || []).map((s,i)=>({id:s.id || `subtitle-${i}`,label:s.label,language:s.language || null,format:'webvtt',origin:'external',deliveryFormat:'webvtt',url:s.url.replace(/^\/api\/media\//,'/api/v1/media/'),default:false,forced:false}));
+    const subtitles:SubtitleTrack[] = [];
     if (p.type === 'hls') {
       let inspected = await playlist(url, operationSignal);
       const lines = inspected.text.split(/\r?\n/);
@@ -65,7 +65,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       const variants: { id: string; url: string; audio?: string; audioGroup?:string; quality: QualityRendition }[] = [];
       for(const [index,a] of lines.filter(line=>line.startsWith('#EXT-X-MEDIA:')).map(attributes).filter(a=>a.TYPE==='SUBTITLES' && a.URI).slice(0,128).entries()) {
         const subtitleUrl=readableUrl(a.URI,masterBase);
-        if(subtitleUrl.origin!==location.origin || !/^\/api\/(?:v1\/)?media\/[A-Za-z0-9_-]+$/.test(subtitleUrl.pathname))continue;
+        if(subtitleUrl.origin!==location.origin || !/^\/api\/media\/[A-Za-z0-9_-]+$/.test(subtitleUrl.pathname))continue;
         subtitles.push({id:`hls-subtitle-${index}`,label:a.NAME || a.LANGUAGE || `Subtitles ${index+1}`,language:a.LANGUAGE || null,format:'webvtt',origin:'hls-rendition',deliveryFormat:'hls-webvtt',url:subtitleUrl.pathname.replace(/^\/api\/media\//,'/api/v1/media/'),default:a.DEFAULT==='YES',forced:a.FORCED==='YES'});
       }
       const audioRenditions = lines.filter(line=>line.startsWith('#EXT-X-MEDIA:')).map(attributes).filter(a=>a.TYPE==='AUDIO' && a.URI).slice(0,128);
@@ -117,10 +117,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       if (/METHOD=AES-128(?:,|\s|$)/.test(inspected.text)) protection = 'hls-aes-128';
       if (/METHOD=SAMPLE-AES/.test(inspected.text)) throw new Error('This stream uses unsupported protected playback.');
     }
-    if (p.audioTracks?.length && (p.type === 'hls' || kind !== 'direct-file')) {
-      tracks = p.audioTracks.map(t=>({id:t.id,kind:'audio' as const,codec:t.codec || 'aac',language:t.language || null,label:t.label,default:t.id===(p.selectedAudioTrackId || audioId),forced:false,selector:{kind:'endpoint' as const,resourceId:audio?'sound':'picture'}}));
-      audioId = p.selectedAudioTrackId || audioId;
-    } else if (p.type !== 'hls' && kind === 'direct-file') {
+    if (p.type !== 'hls' && kind === 'direct-file') {
       if(!fileTracks){const catalogue=await discoverAudioTracks(audio || url,audio?'sound':'picture',operationSignal).catch(reason=>{operationSignal.throwIfAborted();if(reason instanceof AccessSessionExpiredError)throw reason;return {tracks:[],representationId:null};});fileTracks=catalogue.tracks;representationId=catalogue.representationId || undefined;}
       tracks = fileTracks;
     } else if (!tracks.length) tracks = [{id:'default-audio',kind:'audio',codec:'aac',language:null,label:'Default audio',default:true,forced:false,selector:{kind:'endpoint',resourceId:audio?'sound':'picture'}}];

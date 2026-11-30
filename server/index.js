@@ -186,12 +186,12 @@ export async function createApp(options = {}) {
   app.use("/api", requireAuth);
   app.use('/api',(req,_res,next)=>{
     if (req.session.scope !== 'remote') return next();
-    const allowedGet = req.method === 'GET' && (['/connections','/catalog','/episodes','/playback/options','/library/state','/settings','/player/preferences'].includes(req.path) || /^\/media\//.test(req.path) || /^\/youtube\/[^/]+\/(feed|subscriptions|playlists|search|channel\/[^/]+\/videos|playlist\/[^/]+\/videos)$/.test(req.path));
+    const allowedGet = req.method === 'GET' && (['/connections','/catalog','/episodes','/library/state','/settings','/player/preferences'].includes(req.path) || /^\/media\//.test(req.path) || /^\/youtube\/[^/]+\/(feed|subscriptions|playlists|search|channel\/[^/]+\/videos|playlist\/[^/]+\/videos)$/.test(req.path));
     const allowedPost = req.method === 'POST' && ['/auth/logout','/library/favorites','/library/stars','/library/queue'].includes(req.path);
     return allowedGet || allowedPost ? next() : next(httpError(403,'This browser is authorized as a remote only.'));
   });
-  app.get(["/api/media/:token", "/api/v1/media/:token"], ctx.media.handler);
-  app.delete(["/api/media/:token", "/api/v1/media/:token"], ctx.media.releaseHandler);
+  app.get("/api/media/:token", ctx.media.handler);
+  app.delete("/api/media/:token", ctx.media.releaseHandler);
   // Registrars share the gates above; keep authentication and remote scope
   // checks ahead of every account, profile, library and connection route.
   registerSessionRoutes(app, { store, remote, publicUrl, qrAuth });
@@ -214,10 +214,7 @@ export async function createApp(options = {}) {
   app.use('/api/youtube/resolve',requireConnectionManager);
   function settings(req) {
     return {
-      serverName: process.env.SERVER_NAME || "TesPlay",
-      version: "0.1.0",
       publicUrl,
-      remoteEnabled,
       // Car mode is offered only when a transcoder is configured.
       carModeAvailable: !!ctx.media?.carModeAvailable,
       preferences: store.preferences(req.user.id),

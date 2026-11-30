@@ -17,12 +17,6 @@ export function createLibraryContext(store, { getProfileId, getConnection }) {
         const c = store.visibleConnection(req.user.id, s.connectionId);
         if (isRetiredConnection(c)) return false;
         if (
-          s.kind === "section" &&
-          c.access?.sections &&
-          !c.access.sections.includes(s.id)
-        )
-          return false;
-        if (
           s.kind === "category" &&
           c.access?.categories &&
           !c.access.categories.includes(s.id)

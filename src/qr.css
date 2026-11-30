@@ -101,16 +101,6 @@
   color: var(--muted, #a3a3ab);
   margin: 4px 0;
 }
-.connection-mode {
-  margin: 18px 0;
-}
-.connection-mode button {
-  min-height: 48px;
-}
-.connection-inline-link {
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
 .saved-connections .connection-actions {
   flex-wrap: wrap;
 }
@@ -147,12 +137,6 @@
   line-height: 1.8;
   font-size: 14px;
   color: var(--muted, #a3a3ab);
-}
-.phone-setup-account {
-  font-size: 13px;
-  padding: 12px;
-  border-radius: 8px;
-  background: #ffffff07;
 }
 .phone-setup-done {
   margin-top: 18px;

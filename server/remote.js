@@ -208,11 +208,8 @@ export function registerRemoteRoutes(
         400,
         "Choose a playable title, rather than a library folder.",
       );
-    const sourceId = req.body?.settings?.sourceId;
-    if (sourceId !== undefined && (typeof sourceId !== 'string' || !/^(auto|[a-f0-9]{32})$/.test(sourceId))) throw httpError(400, 'Choose a valid playback source.');
     const event = {
       command,
-      ...(item && sourceId ? {settings:{sourceId}} : {}),
       ...(item ? { item } : {}),
       ...(["seek", "seek-to", "volume", "mute", "rate"].includes(command)
         ? { value }

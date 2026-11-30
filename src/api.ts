@@ -16,7 +16,7 @@ export const tesPlayFetch: typeof fetch = async (input, init) => {
     throw new AccessSessionExpiredError();
   // The player only sees a failed status; keep the server's explanation for its error message.
   // Read the short explanation now: the player aborts a failed request at once, which also ends its body.
-  if (!res.ok && /^\/api\/(?:v1\/)?media\//.test(url.pathname) && res.headers.get('content-type')?.includes('application/json')) {
+  if (!res.ok && /^\/api\/media\//.test(url.pathname) && res.headers.get('content-type')?.includes('application/json')) {
     const text = await res.text().catch(() => '');
     let message: string | null = null;
     try { const body = JSON.parse(text) as { error?: unknown }; if (typeof body?.error === 'string') message = body.error.slice(0, 300); } catch { /* Not an explanation. */ }

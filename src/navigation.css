@@ -47,14 +47,12 @@
 .app-shell[data-navigation-overlay=true] > .pill-navigation { position: absolute; top: 0; left: 0; right: 0; z-index: 35; }
 .app-shell[data-navigation-overlay=true] > main { padding-top: 88px; }
 .app-shell[data-navigation-overlay=true] > main .hero { margin-top: -88px; min-height: 618px; }
-.app-shell[data-navigation-overlay=true] > main .hero-content { padding-top: 136px; }
 .app-shell[data-navigation-overlay=true] > main .hero::after {
   content: ''; position: absolute; inset: 0 0 auto; height: 112px; pointer-events: none; z-index: 0;
   background: linear-gradient(180deg, #08090c9e, #08090c30 65%, transparent);
 }
 @media(max-width:680px) {
   .app-shell[data-navigation-overlay=true] > main .hero { min-height: 528px; }
-  .app-shell[data-navigation-overlay=true] > main .hero-content { padding-top: 118px; }
 }
 @media(max-width:600px) {
   .navigation-actions {
@@ -68,7 +66,6 @@
 @media(max-width:400px) { .navigation-dock { padding-inline: 7px; } .navigation-dock .navigation-label { font-size: 9px; } }
 @media(max-height:550px) and (min-width:681px) {
   .app-shell[data-navigation-overlay=true] > main .hero { min-height: 463px; }
-  .app-shell[data-navigation-overlay=true] > main .hero-content { padding-top: 113px; }
 }
 @media(prefers-reduced-motion:reduce) {
   .navigation-chevron, .navigation-actions { transition: none; }

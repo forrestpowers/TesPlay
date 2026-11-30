@@ -3,7 +3,6 @@ FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY vendor ./vendor
-COPY shared ./shared
 RUN npm ci
 COPY tsconfig.json vite.config.ts index.html ./
 COPY src ./src
@@ -24,9 +23,8 @@ COPY docs/credits.md ./docs/credits.md
 COPY public/licenses ./public/licenses
 COPY public/fonts/LICENSE* ./public/fonts/
 COPY server ./server
-COPY shared ./shared
 COPY scripts ./scripts
-RUN mkdir -p /app/data /media && chown node:node /app/data
+RUN mkdir -p /app/data && chown node:node /app/data
 USER node
 EXPOSE 4174
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:4174/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]

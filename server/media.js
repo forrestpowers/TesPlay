@@ -268,14 +268,6 @@ export function rewriteHls(text, base, register) {
     .join("\n");
 }
 
-export function subtitleToVtt(text) {
-  if (text.trimStart().startsWith("WEBVTT")) return text;
-  return (
-    "WEBVTT\n\n" +
-    text.replace(/^\uFEFF/, "").replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2")
-  );
-}
-
 /** The car-mode transcoder, when both its address and a token of at least 24 characters are set. */
 export function carModeTranscoder(url, token, connectHost = "") {
   if (!url || typeof token !== "string" || token.length < 24) return null;
@@ -387,22 +379,7 @@ export function createMediaService(ctx) {
       // the short lifetime remains below the normal live refresh interval.
       if (item.manifest && item.manifest.expires > Date.now())
         return res.type("application/vnd.apple.mpegurl").send(item.manifest.text);
-      if (item.hlsText) {
-        item.children ??= new Map();
-        const rewritten = rewriteHls(item.hlsText, "https://playlist.invalid/", (url) => {
-          const previous = item.children.get(url);
-          if (previous && resources.has(previous.slice('/api/media/'.length))) return previous;
-          const child = register(req, connection, {
-            url,
-          });
-          item.children.set(url, child);
-          return child;
-        });
-        return res.type("application/vnd.apple.mpegurl").send(rewritten);
-      }
-      const currentHeaders = item.getHeaders
-        ? await item.getHeaders(req, connection)
-        : item.headers;
+      const currentHeaders = item.headers;
       if (item.spool) return spoolProxy(req, res, item, controller);
       if (item.live) return liveProxy(req, res, item, controller);
       if (item.chunkBytes && item.kind !== "hls")
@@ -611,8 +588,7 @@ export function createMediaService(ctx) {
         // the validated redirect once, then refresh that same rolling playlist.
         // Preserve the redirect's credential boundary on subsequent requests.
         const manifestHeaders = redirectedHeaders(sourceHeaders, manifestOrigin, upstream.finalUrl);
-        if (connection?.type === 'xtream' && upstream.finalUrl !== item.url &&
-            (!item.getHeaders || new URL(upstream.finalUrl).origin === new URL(item.url).origin)) {
+        if (connection?.type === 'xtream' && upstream.finalUrl !== item.url) {
           item.entryUrl ??= item.url;
           item.entryHeaders ??= currentHeaders;
           item.headers = manifestHeaders;
@@ -641,10 +617,6 @@ export function createMediaService(ctx) {
         item.manifest = { text: rewritten, expires: Date.now() + 1000 };
         return res.type("application/vnd.apple.mpegurl").send(rewritten);
       }
-      if (item.kind === "subtitle")
-        return res
-          .type("text/vtt")
-          .send(subtitleToVtt(await readBody(upstream, 2 * 1024 * 1024)));
       // Only media/artwork/text subtitles can be served through the authenticated proxy.
       if (
         !/^(?:video\/|audio\/|image\/(?:png|jpeg|jpg|webp|gif|avif)(?:;|$)|application\/(?:octet-stream|x-subrip|mp4)(?:;|$)|text\/(?:vtt|plain)(?:;|$))/i.test(

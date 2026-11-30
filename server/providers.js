@@ -324,8 +324,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   const youtubeSignInLimit = rateLimit({ windowMs: 60000, limit: 6, keyGenerator: (req) => req.user.id, standardHeaders: "draft-8", legacyHeaders: false, message: { error: "Too many Google sign-in attempts. Try again in a minute." } });
   if (innertube) registerInnertubeRoutes(app, { connection, route, art, service: innertube, limiter: youtubeSignInLimit });
   if (!ctx.media) {
-    app.get(["/api/media/:token", "/api/v1/media/:token"], media.handler);
-    app.delete(["/api/media/:token", "/api/v1/media/:token"], media.releaseHandler);
+    app.get("/api/media/:token", media.handler);
+    app.delete("/api/media/:token", media.releaseHandler);
   }
   async function youtubePlayback(req, videoId, c = null) {
     const controller = new AbortController();
@@ -564,21 +564,11 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     }
     return [];
   }
-  app.get(['/api/episodes', '/api/episodes/next'], route(async (req, res) => {
+  app.get('/api/episodes', route(async (req, res) => {
     const c = connection(req, req.query.connectionId), id = String(req.query.itemId || '');
     const items = await seriesEpisodes(req, c, id, String(req.query.kind || 'episode'));
     const index = items.findIndex(item => item.id === id || c.type === 'xtream' && item.id.split(':').slice(0,2).join(':') === id.split(':').slice(0,2).join(':'));
-    if (req.path.endsWith('/next')) {
-      if (items.length && index < 0) throw providerError("Episode is no longer available in this series.", 404);
-      return res.json({item: items[index + 1] || null});
-    }
     res.json({items, next: index >= 0 ? items[index + 1] || null : null, previous: index > 0 ? items[index - 1] : null});
-  }));
-
-  app.get('/api/playback/options', route(async (req,res) => {
-    const c = connection(req, req.query.connectionId), id = String(req.query.itemId || '');
-    if (c.type === 'xtream') await ensureXtream(req,c,req.query.kind === 'episode' ? 'series' : String(req.query.kind), req.query.kind === 'episode' ? id.split(':')[0] : id);
-    return res.json({audio:[],subtitles:[],qualities:[]});
   }));
 
   app.get(

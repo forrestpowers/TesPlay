@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Removed code left from features that are gone: the Plex playback-options and next-episode endpoints, the `/api/v1/media` alias, subtitle-file, inline-playlist and Drive-header branches of the media proxy, the Stremio source setting, Plex audio, quality and section fields, `SERVER_NAME` (unused), `shared/video-formats.json`, `.env.test.example`, and about 700 lines of unused CSS.
 - Movies and episodes play as soon as they are tapped; only a series opens its details page, to choose an episode.
 - My List is split by kind (Live TV, Movies, TV shows, YouTube), on its page and as separate rows on Home. A saved Home arrangement gives each list the old My List row's place and hidden state.
 - The player adapts on its own when a stream struggles (it stalls twice within 90 s, once for 6 s, or drops 30% of its frames): YouTube on Auto steps down one size (no smaller than 360p, shown as "Auto · 480p") and back up after three calm minutes; a live IPTV channel turns on car mode 720p, then 480p. A short notice says what changed. Sizes and car mode chosen in the player are left alone.

@@ -38,7 +38,6 @@
 .remote-paired .remote-source-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }
 .remote-paired .remote-source-buttons button { min-height: 44px; min-width: 44px; padding: 8px 12px; font-size: 12px; background: #ffffff04; border-color: var(--line); border-radius: 12px; }
 .remote-paired .remote-source-buttons button[aria-pressed=true] { color: #ffad98; background: #f5654515; border-color: #f5654540; }
-.remote-paired .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr)); gap: 18px 14px; }
 .remote-paired .page-section { padding: 12px 0; }
 .remote-paired .library-layout { display: block; }
 .remote-paired .library-sidebar { position: static; display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; max-height: none; margin: 0 0 12px; padding: 0; border: 0; overflow: visible; }
@@ -138,7 +137,6 @@
   }
   .remote-paired .cinema-nav.glass-navigation > .navigation-icon { flex: 1 1 0; width: 33.333%; height: 58px; }
   .remote-paired .remote-library, .remote-paired .cinema-queue { padding: 22px 18px; }
-  .remote-paired .card-grid { grid-template-columns: repeat(auto-fill, minmax(min(124px, 100%), 1fr)); gap: 16px 12px; }
   .remote-paired .catalog-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; }
   .remote-paired .catalog-grid:has(.format-thumbnail):not(:has(.format-poster)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .remote-drawer { width: min(360px, 100%); }

@@ -20,7 +20,6 @@ export type MediaItem = {
   addedAt?: string;
   providerType?: string;
   contentKind?: string;
-  sectionId?: string;
   artwork?: "poster" | "logo" | "thumbnail";
   watched?: boolean;
   resumeSeconds?: number;
@@ -55,8 +54,8 @@ export type Connection = {
   /** IPTV only: whether the server offers the provider's movies and series (IPTV_ON_DEMAND). */
   onDemand?: boolean;
 };
-export type Grant = { connectionId: string; kinds: string[]; sections: string[] | null; categories: string[] | null };
-export type Starred = { connectionId: string; kind: "channel" | "category" | "section"; id: string; title: string };
+export type Grant = { connectionId: string; kinds: string[]; categories: string[] | null };
+export type Starred = { connectionId: string; kind: "channel" | "category"; id: string; title: string };
 export type Library = {
   stars?: Starred[];
   queue?: MediaItem[];
@@ -70,15 +69,14 @@ export type Library = {
 };
 export type Preferences = { autoPlayNext: boolean; hideYouTubeShorts?: boolean; carMode?: 'off' | '720' | '480'; homeLayout?: { order: string[]; hidden: string[] } | null };
 export type PlayerPreferences = { audioLanguage: string | null; subtitleLanguage: string | null; subtitlesEnabled: boolean; qualityId: 'auto' | '1080p' | '720p' | '480p' };
-export type PlaybackSettings = { audioTrackId?: string; subtitleTrackId?: string; qualityId?: string; compatibility?: boolean; audioRemux?: boolean; carMode?: 720 | 480; vodStart?: number; startOver?: boolean; sourceId?: string };
+export type PlaybackSettings = { audioTrackId?: string; subtitleTrackId?: string; qualityId?: string; audioRemux?: boolean; carMode?: 720 | 480; vodStart?: number; startOver?: boolean };
 export type PlaybackChoice = { id: string; label: string; language?: string; codec?: string; selected?: boolean };
-export type StreamChoice = { id: string; label: string; description?: string; addon: string; unavailable?: boolean; unavailableReason?: string };
-export type PlaybackOptions = { item?: MediaItem; audio: PlaybackChoice[]; subtitles: PlaybackChoice[]; qualities: PlaybackChoice[]; sources?: StreamChoice[]; note?: string };
+export type PlaybackOptions = { audio: PlaybackChoice[]; subtitles: PlaybackChoice[]; qualities: PlaybackChoice[] };
 export type Playback = {
   defaults?: PlayerPreferences;
   provider?: "youtube";
   url: string;
-  type: "hls" | "video" | "audio" | "external";
+  type: "hls" | "video" | "audio";
   streamKind?: "direct-file" | "continuous-ts" | "dual-input" | "growing-fmp4";
   compatibility?: "audio" | "video" | "vod";
   /** A converted movie or episode: its full length and where this stream starts within it. */
@@ -90,11 +88,6 @@ export type Playback = {
   carModeHeight?: number;
   audioUrl?: string;
   isLive?: boolean;
-  message?: string;
-  subtitles?: { id?: string; url: string; label: string; language?: string }[];
-  audioTracks?: PlaybackChoice[];
-  selectedAudioTrackId?: string;
-  resumeSeconds?: number;
   settings?: PlaybackSettings;
   /** YouTube: the H.264 sizes this video offers (`upTo` when the server could not list them). */
   youtubeQualities?: YouTubeQuality[];

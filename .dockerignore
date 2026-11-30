@@ -5,7 +5,6 @@ dist
 .env
 .env.*
 data
-media
 backups
 secrets
 *.sqlite*
@@ -14,7 +13,6 @@ secrets
 tests
 docs/*
 !docs/credits.md
-sources
 
 output
 .playwright-cli

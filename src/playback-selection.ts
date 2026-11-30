@@ -17,7 +17,6 @@ export function writeYouTubeHeight(height: number | null): void {
 // for later videos while this page is open, never saved, and cleared by any choice made in
 // the player. `autoDefault` is the size Auto plays when nothing is reduced.
 let youtubeAuto: { height: number | null; autoDefault: number | null } = { height: null, autoDefault: null };
-export function readYouTubeAutoHeight(): number | null { return youtubeAuto.height; }
 export function writeYouTubeAutoHeight(height: number | null): void { youtubeAuto = { ...youtubeAuto, height }; }
 export function youtubeAutoDefault(): number | null { return youtubeAuto.autoDefault; }
 export function playbackPath(item: MediaItem, settings: PlaybackSettings & { youtubeHeight?: number | null } = {}) {
@@ -27,8 +26,6 @@ export function playbackPath(item: MediaItem, settings: PlaybackSettings & { you
   // Where a converted IPTV movie or episode starts; ignored when the title plays directly.
   if (settings.vodStart !== undefined) params.set('start', String(Math.max(0, Math.floor(settings.vodStart))));
   else if (settings.audioRemux) params.set('compatibility','audio');
-  if (settings.audioTrackId && settings.audioTrackId !== 'default') params.set('audioTrackId',settings.audioTrackId);
-  if (settings.qualityId) params.set('qualityId',settings.qualityId);
   // A YouTube picture size chosen on this screen, served straight from YouTube.
   if (settings.youtubeHeight) params.set('height', String(settings.youtubeHeight));
   return `/playback?${params}`;

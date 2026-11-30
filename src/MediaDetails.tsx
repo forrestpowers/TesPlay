@@ -91,7 +91,7 @@ export default function MediaDetails({ item, onClose, onPlay, onFavorite, saved 
     dispatchDiscovery({ type: 'select', item: episode });
   }
 
-  const active = options.item || selected || item;
+  const active = selected || item;
   const overview = item.type === 'series' || item.type === 'folder' ? item : active;
   const artwork = item.backdrop || item.poster || active.backdrop || active.poster;
   const poster = item.poster || active.poster || artwork;
@@ -166,7 +166,6 @@ export default function MediaDetails({ item, onClose, onPlay, onFavorite, saved 
         {selected && !item.unavailable && <>
           {loading && <Busy label="Finding available tracks and quality" />}
           {error && <p className="form-help" role="status">Options could not load: {error} You can still try automatic playback.</p>}
-          {options.note && <p className="form-help" role="status">{options.note}</p>}
           <div className="media-details-options">
             <PlaybackOptionField label="Audio" accessibleLabel="Audio track" icon={<Volume2 size={18} aria-hidden="true" />} disabled={loading} value={settings.audioTrackId || 'default'}
               choices={[{ id: 'default', label: 'Source default' }, ...options.audio]} onChange={audioTrackId => editSettings({ audioTrackId })} />

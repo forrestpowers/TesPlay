@@ -350,7 +350,7 @@ export default function App() {
       try {
         const command = JSON.parse(e.data);
         if(command.command === "queue-changed") {void loadLibrary().catch(()=>{});return;}
-        if(command.command === "load" && command.item) { setPlayerIdentity(libraryIdentity);setRemoteLoadId(n=>n+1);setPlayerSettings(command.settings || {});setPlayer(command.item);void loadLibrary().catch(()=>{});return;}
+        if(command.command === "load" && command.item) { setPlayerIdentity(libraryIdentity);setRemoteLoadId(n=>n+1);setPlayerSettings({});setPlayer(command.item);void loadLibrary().catch(()=>{});return;}
         window.dispatchEvent(
           new CustomEvent("aperture:remote", { detail: command }),
         );
@@ -492,7 +492,7 @@ export default function App() {
       return;
     }
     if(activeRemoteRoom) {
-      void api('/remote/command',{roomId:activeRemoteRoom,command:'load',item,settings:{sourceId:settings.sourceId}}).then(()=>showToast(`Opening ${item.title} on your paired screen.`)).catch(e=>showToast(errorMessage(e)));return;
+      void api('/remote/command',{roomId:activeRemoteRoom,command:'load',item}).then(()=>showToast(`Opening ${item.title} on your paired screen.`)).catch(e=>showToast(errorMessage(e)));return;
     }
     if(remoteMode){showToast("Connect a screen before choosing a title.");return;}
     if(!rearScreen)beginPlaybackGesture();
@@ -573,7 +573,7 @@ export default function App() {
       next={preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.next : nextEpisode) : undefined}
       autoPlayNext={preferencesReady && (!!queueNavigation?.inQueue || preferences.autoPlayNext)}
       defaultCarMode={preferencesReady ? preferences.carMode : undefined}
-      onNext={item=>open(item,{sourceId:'auto'})}/>
+      onNext={item=>open(item)}/>
   </Suspense>;
   if (rearScreen)return <><Suspense fallback={<div className="boot"><Brand/></div>}><RearScreen auth={auth} roomId={roomId} paired={screenPaired} onPairState={setScreenPaired} onAuth={setAuth} onDisconnect={disconnectRearRemote} serverError={fatal}/></Suspense>{playerView}</>;
   if (fatal)

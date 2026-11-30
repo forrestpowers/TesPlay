@@ -15,12 +15,12 @@ const {playbackPath,resolvePlayback}=await import(selectionUrl);
 const adapterUrl=moduleUrl('../src/tesplayer-adapter.ts',{'./api':apiUrl,'./player-preferences':preferencesUrl,'./playback-selection':selectionUrl,'@canvas-stream-player/contracts':import.meta.resolve('@canvas-stream-player/contracts'),'@canvas-stream-player/player':import.meta.resolve('@canvas-stream-player/player')});
 const {createTesPlayAdapter}=await import(adapterUrl);
 
-test('playback settings are encoded independently and direct playback starts with automatic defaults',()=>{
+test('the server is asked only for what it uses; track and quality choices stay in the player',()=>{
   const item={id:'movie 1',type:'movie',connectionId:'server&1'};
-  const selected=new URL(playbackPath(item,{audioTrackId:'audio-62',qualityId:'720p',subtitleTrackId:'off'}),'https://tesplay.test');
-  assert.equal(selected.searchParams.get('connectionId'),'server&1');assert.equal(selected.searchParams.get('audioTrackId'),'audio-62');assert.equal(selected.searchParams.get('qualityId'),'720p');assert.equal(selected.searchParams.has('transcode'),false);
-  assert.equal(new URL(playbackPath(item),'https://tesplay.test').searchParams.has('audioTrackId'),false);
-  assert.equal(new URL(playbackPath(item,{audioTrackId:'default'}),'https://tesplay.test').searchParams.has('audioTrackId'),false);
+  const selected=new URL(playbackPath(item,{audioTrackId:'audio-62',qualityId:'720p',subtitleTrackId:'off',carMode:720,youtubeHeight:480}),'https://tesplay.test');
+  assert.equal(selected.searchParams.get('connectionId'),'server&1');assert.equal(selected.searchParams.get('itemId'),'movie 1');
+  assert.equal(selected.searchParams.get('compatibility'),'video');assert.equal(selected.searchParams.get('carHeight'),'720');assert.equal(selected.searchParams.get('height'),'480');
+  for(const unused of ['audioTrackId','qualityId','subtitleTrackId','transcode','sourceId'])assert.equal(selected.searchParams.has(unused),false,unused);
 });
 
 test('saved defaults match language aliases and available quality while absent tracks stay automatic or off',()=>{

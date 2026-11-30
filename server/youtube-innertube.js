@@ -129,7 +129,6 @@ export function playlistItem(node) {
 const uniqueBy = (items, key) => [...new Map(items.filter(Boolean).map(i => [i[key], i])).values()];
 /** Video nodes of a feed: the web-style nodes youtubei.js collects plus the TV app's Tile nodes. */
 export const feedNodes = (feed, kind = 'videos') => [...(feed?.[kind] || []), ...(feed?.memo?.get?.('Tile') || [])];
-export const feedVideos = (feed, context, now) => uniqueBy(feedNodes(feed).map(n => videoItem(n, context, now)), 'id');
 
 /** Every value stored under `key` anywhere in a raw InnerTube response. */
 export function rawFind(data, key, depth = 0, acc = []) {

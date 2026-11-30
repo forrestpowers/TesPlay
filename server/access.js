@@ -1,12 +1,11 @@
 import { httpError } from './security.js';
 
-export const contentKinds = ['movie', 'series', 'live', 'video', 'audio'];
+export const contentKinds = ['movie', 'series', 'live', 'video'];
 export const mediaKind = item => item.contentKind || (item.type === 'episode' ? 'series' : item.type);
 export function allows(access, item) {
   if (!access) return true;
   const kind = mediaKind(item);
   if (kind !== 'folder' && !access.kinds.includes(kind)) return false;
-  if (access.sections && (!item.sectionId || !access.sections.includes(String(item.sectionId)))) return false;
   const category=item.accessCategory||item.category;
   if (access.categories && (!category || !access.categories.includes(category))) return false;
   return true;
@@ -29,6 +28,6 @@ export function validateGrants(input, connections) {
       if (!supported || !Array.isArray(value[field]) || !value[field].length || value[field].length > 500 || value[field].some(id => typeof id !== 'string' || !id || id.length > 200)) throw httpError(400, 'Choose at least one allowed library or category.');
       return [...new Set(value[field])];
     };
-    return { connectionId: c.id, kinds: [...new Set(value.kinds)], sections: restriction('sections', false), categories: restriction('categories', ['xtream', 'm3u'].includes(c.type)) };
+    return { connectionId: c.id, kinds: [...new Set(value.kinds)], categories: restriction('categories', ['xtream', 'm3u'].includes(c.type)) };
   });
 }

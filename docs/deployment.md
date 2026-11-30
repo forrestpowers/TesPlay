@@ -22,7 +22,6 @@ Cloudflare Tunnel and Access are optional. Use your chosen HTTPS reverse proxy o
 | `TRUST_PROXY`             | `0` for direct local access. `1` for the single trusted connector described here. Do not use a blanket trust setting for an exposed origin.                   |
 | `SETUP_TOKEN`             | Optional secret first-owner code. If omitted, read the generated code from the console. It is not a replacement for the owner password.                       |
 | `ENCRYPTION_KEY`          | Optional 64-hex-character key. Omit to use the generated binary `encryption.key` file. Changing it without migrating data makes saved credentials unreadable. |
-| `SERVER_NAME`             | Display name returned by server settings.                                                                                                                     |
 | `REMOTE_ENABLED`          | Set `false` to disable phone pairing.                                                                                                                         |
 | `APP_HOST_PORT`           | Compose loopback port, default `4174`. Use a different port when a development server already occupies it. The app still listens on `4174` inside Docker. |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Optional Compose connector token, stored only in your private `.env`. Do not paste it into screenshots or issue reports.                                      |

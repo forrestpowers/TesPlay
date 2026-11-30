@@ -125,7 +125,6 @@ export default function Player({
         const p = await resolvePlayback(item,{...settings,...(carMode?{carMode}:{}),...(convertible?{vodStart:vodStart ?? resumeRef.current ?? 0}:{})},controller.signal);
         if (!dead&&!resumeLoaded.current) {
           if (settings.startOver) resumeRef.current=0;
-          else if (p.resumeSeconds!==undefined) resumeRef.current=p.resumeSeconds;
           resumeLoaded.current=true;
         }
         if (!dead) { setPlayback(p); setLoading(false); }
@@ -139,7 +138,7 @@ export default function Player({
     return () => { dead = true; controller.abort(); };
     // Progress updates must not restart the stream.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id, item.connectionId, item.playbackUrl, resolveAttempt, settings.audioTrackId, settings.qualityId, settings.subtitleTrackId, settings.sourceId]);
+  }, [item.id, item.connectionId, item.playbackUrl, resolveAttempt, settings.audioTrackId, settings.qualityId, settings.subtitleTrackId]);
   return (
     <dialog
       ref={dialog}
@@ -170,8 +169,7 @@ export default function Player({
               <span>Getting your video ready</span>
             </div>
           )}
-          {playback?.type === 'external' ? <div className="empty"><p>This source cannot supply a playable stream to TesPlayer.</p></div> : (
-            playback && <TesPlayer onRemoteState={onRemoteState} remoteOnly={remoteOnly}
+          {playback && <TesPlayer onRemoteState={onRemoteState} remoteOnly={remoteOnly}
               key={`${item.connectionId || item.source}:${item.type}:${item.id}`}
               playback={playback}
               item={item}
@@ -194,7 +192,7 @@ export default function Player({
                 setPlayback(null);
               }}
             />
-          )}
+          }
         </div>
         {!remoteOnly&&item.type==='episode'&&<div className="player-episode-picker">{episodesLoading?<p role="status">Loading seasons and episodes…</p>:episodesError?<p className="form-error" role="alert">{episodesError}</p>:episodes.length>0&&onNext?<EpisodeSelector compact items={episodes} current={item} onSelect={onNext}/>:null}</div>}
         {error && (

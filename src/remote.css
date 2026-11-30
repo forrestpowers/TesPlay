@@ -215,27 +215,6 @@ body:has(.cinema-remote) {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.cinema-actions {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  border-top: 1px solid #24242a;
-  padding-top: 18px;
-}
-.cinema-actions button {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  min-height: 54px;
-  background: none;
-  border: 0;
-  color: #92929c;
-  font-size: 10px;
-}
-.cinema-actions button[aria-pressed="true"],
-.cinema-actions button[aria-expanded="true"] {
-  color: #f58a74;
-}
 .cinema-help {
   font-size: 12px;
   color: #b9a08f;
@@ -268,9 +247,6 @@ body:has(.cinema-remote) {
 .cinema-options .text-button {
   color: #f58a74;
   text-align: left;
-}
-.cinema-browse {
-  margin-top: 24px;
 }
 .cinema-nav {
   --glass-count: 3;
@@ -353,9 +329,6 @@ body:has(.cinema-remote) {
 .cinema-remote .page-section {
   padding-left: 0;
   padding-right: 0;
-}
-.cinema-remote .card-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .cinema-queue h1 {
   font-size: 26px;

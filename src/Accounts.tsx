@@ -27,7 +27,7 @@ export default function Accounts({connections,onToast}:{connections:Connection[]
   },[editing,connections]);
   const edit=(value:Account|'new')=>{setEditing(value);setName(value==='new'?'':value.name);setUsername(value==='new'?'':value.username);setPassword('');setExpanded(null);setGrants(value==='new'?[]:value.grants);setPlaybackDefaults(defaultPlayerPreferences);setError('');};
   const update=(id:string,value:Partial<Grant>)=>setGrants(g=>g.map(x=>x.connectionId===id?{...x,...value}:x));
-  const toggle=(c:Connection)=>setGrants(g=>g.some(x=>x.connectionId===c.id)?g.filter(x=>x.connectionId!==c.id):[...g,{connectionId:c.id,kinds:kindsFor(c)||['video'],sections:null,categories:null}]);
+  const toggle=(c:Connection)=>setGrants(g=>g.some(x=>x.connectionId===c.id)?g.filter(x=>x.connectionId!==c.id):[...g,{connectionId:c.id,kinds:kindsFor(c)||['video'],categories:null}]);
   const confirm = (account:Account,action:'toggle'|'delete') => { setError(''); setConfirmation({account,action}); };
   const applyConfirmation = async () => {
     if (!confirmation || saving) return;

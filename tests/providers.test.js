@@ -23,7 +23,6 @@ import {
   remoteData,
   parseRange,
   rewriteHls,
-  subtitleToVtt,
 } from "../server/media.js";
 import { encryptJSON, decryptJSON } from "../server/security.js";
 
@@ -211,10 +210,6 @@ test("byte ranges handle suffixes and malformed/multiple ranges; SRT timestamps 
     "bytes=-",
   ])
     assert.equal(parseRange(range, 10), false);
-  assert.equal(
-    subtitleToVtt("1\n00:00:00,000 --> 00:00:01,500\nHello"),
-    "WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.500\nHello",
-  );
 });
 
 test(
@@ -517,22 +512,18 @@ test("Xtream next episode follows numeric season/episode order independently of 
     list.categories.map((x) => x.name),
     ["Season 1", "Season 2", "Season 10"],
   );
-  const next = await (
-    await f.request(`/api/episodes/next?connectionId=${id}&itemId=8:12:mkv`)
+  const { next } = await (
+    await f.request(`/api/episodes?connectionId=${id}&itemId=8:12:mkv`)
   ).json();
-  assert.equal(next.item.id, "8:21:mp4");
-  assert.equal(next.item.seriesId, "8");
-  assert.equal(next.item.seasonNumber, 2);
-  assert.equal(next.item.episodeNumber, 1);
+  assert.equal(next.id, "8:21:mp4");
+  assert.equal(next.seriesId, "8");
+  assert.equal(next.seasonNumber, 2);
+  assert.equal(next.episodeNumber, 1);
   const final = await (
-    await f.request(`/api/episodes/next?connectionId=${id}&itemId=8:101:mp4`)
+    await f.request(`/api/episodes?connectionId=${id}&itemId=8:101:mp4`)
   ).json();
-  assert.equal(final.item, null);
-  assert.equal(
-    (await f.request(`/api/episodes/next?connectionId=${id}&itemId=8:999:mp4`))
-      .status,
-    404,
-  );
+  assert.equal(final.next, null);
+  assert.equal((await (await f.request(`/api/episodes?connectionId=${id}&itemId=8:999:mp4`)).json()).next, null, "an episode no longer listed has no next");
 });
 
 

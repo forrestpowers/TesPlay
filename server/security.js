@@ -219,7 +219,6 @@ export function validateMediaItem(value) {
     "addedAt",
     "providerType",
     "contentKind",
-    "sectionId",
     "artwork",
   ]) {
     if (value[field] == null) continue;

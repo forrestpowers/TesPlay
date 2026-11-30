@@ -200,7 +200,7 @@ test('IPTV grants filter categories and reject direct playback and episode reque
   assert.equal((await m.request(`/api/playback?connectionId=${c.id}&kind=movie&itemId=1`)).status,200);
   assert.equal((await m.request(`/api/catalog?connectionId=${c.id}&kind=series`)).status,403);
   assert.equal((await m.request(`/api/catalog?connectionId=${c.id}&parentId=3`)).status,403);
-  assert.equal((await m.request(`/api/episodes/next?connectionId=${c.id}&itemId=3:4:mp4`)).status,403);
+  assert.equal((await m.request(`/api/episodes?connectionId=${c.id}&itemId=3:4:mp4`)).status,403);
   assert.equal((await m.request(`/api/playback?connectionId=${c.id}&kind=episode&itemId=3:4:mp4`)).status,403);
   const other=f.connection('xtream',{url:'https://other.example.test',username:'fixture',password:'other-fixture'});assert.equal((await m.request(`/api/catalog?connectionId=${other.id}`)).status,403);
 });
@@ -330,7 +330,7 @@ test('a QR remote can read its screen profile episode catalogue while retaining 
   assert.equal(result.data.items[0].seasonNumber,1);assert.equal(result.data.items[0].episodeNumber,1);
   assert.ok(!JSON.stringify(result.data).includes('private-fixture-token'));
   assert.equal((await phone(`/api/episodes?connectionId=${hidden.id}&itemId=900&kind=series`)).status,403);
-  for(const endpoint of ['/api/playback?itemId=101','/api/playback/options?itemId=101','/api/browsers'])assert.equal((await phone(endpoint)).status,403);
+  for(const endpoint of ['/api/playback?itemId=101','/api/browsers'])assert.equal((await phone(endpoint)).status,403);
   assert.equal((await phone('/api/episodes',{})).status,403);
   assert.equal((await phone('/api/library/progress',{item:result.data.items[0],seconds:20,duration:120})).status,403);
 });
