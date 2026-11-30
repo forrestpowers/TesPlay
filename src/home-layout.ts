@@ -53,3 +53,13 @@ export function persistHomeOrder(saved: string[] = [], arranged: string[]): stri
   });
   return result;
 }
+
+/**
+ * Older arrangements had one `my-list` section; My List is now one section per kind. Each
+ * takes the old section's place and its hidden state.
+ */
+export function expandLegacySection(layout: HomeLayout | null | undefined, legacy: string, replacements: string[]): HomeLayout | null | undefined {
+  if (!layout || (!layout.order.includes(legacy) && !layout.hidden.includes(legacy))) return layout;
+  const swap = (ids: string[]) => ids.flatMap(id => id === legacy ? replacements.filter(r => !ids.includes(r)) : [id]);
+  return { order: swap(layout.order), hidden: swap(layout.hidden) };
+}

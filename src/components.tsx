@@ -155,7 +155,8 @@ export function Card({
   const youtube = isYouTubeItem(item);
   // A YouTube video has nothing to choose before watching (one audio track, captions in the
   // player, quality set by the server), so a tap plays it instead of opening the details page.
-  const hasDetails = !!details && !youtube && (["movie","series","episode","video"].includes(item.type) || item.type === "folder" && !!item.seriesId);
+  // Movies, episodes and videos play straight away; a series opens its page to choose an episode.
+  const hasDetails = !!details && !youtube && (item.type === "series" || item.type === "folder" && !!item.seriesId);
   const watched = item.watched || (progress !== undefined && progress >= 97);
   return (
     <article

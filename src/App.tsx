@@ -45,6 +45,7 @@ import { isTeslaRearScreen } from "./rear-screen";
 import { isPhoneBrowser } from './phone-device';
 import Navigation from './Navigation';
 import { isRetiredService } from './catalog';
+import { groupMyList } from "./my-list";
 const RearScreen=lazy(()=>import("./RearScreen"));
 const MediaDetails = lazy(() => import("./MediaDetails"));
 const loadPlayer = () => import("./Player");
@@ -688,7 +689,12 @@ export default function App() {
               </span>
             </div>
             {library.favorites.length ? (
-              cards(filter(library.favorites))
+              groupMyList(filter(library.favorites)).map((group) => (
+                <section className="my-list-group" key={group.id}>
+                  <h2>{group.title}</h2>
+                  {cards(group.items)}
+                </section>
+              ))
             ) : (
               <Empty
                 title="Your next favorites live here"

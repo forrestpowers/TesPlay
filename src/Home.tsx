@@ -8,7 +8,8 @@ import { services } from './catalog';
 import { itemKey } from './types';
 import type { Connection, Library, MediaItem } from './types';
 import { bundleIptvHomeShelves, loadHomeConnection, mergeHomeResult, readHomePreview, writeHomePreview } from './home-library';
-import { arrangeHomeSections, moveHomeSection, persistHomeOrder, toggleHomeSection, type HomeLayout } from './home-layout';
+import { arrangeHomeSections, moveHomeSection, persistHomeOrder, toggleHomeSection, type HomeLayout, expandLegacySection } from './home-layout';
+import { groupMyList, myListSectionIds } from './my-list';
 import type { HomeCatalog, HomeResult, HomeShelf } from './home-library';
 import { filterLibraryForYouTubeVisibility, filterYouTubeShelves } from './youtube-visibility';
 export default function Home({ cacheIdentity, connections, library: rawLibrary, hideYouTubeShorts = false, signedIn, query, connectionsReady, connectionsError, onReloadConnections, canManage, onOpen, onFavorite, onBrowse, onConnect, onNavigate, homeLayout, onHomeLayout }: {
@@ -79,10 +80,10 @@ export default function Home({ cacheIdentity, connections, library: rawLibrary, 
     </section> },
     ...continueGroups.filter(group => group.items.length).map(group => ({ id: group.id, title: group.title, node: <Row presentation="continue" title={group.title} items={group.items.map(p => p.item)} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} /> })),
     ...(connected ? shelves.filter(s => s.items.length).map(shelf => ({ id: `shelf:${shelf.id}`, title: shelf.title, node: <Row title={shelf.title} items={shelf.items} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} more={() => viewAll(shelf)} /> })) : []),
-    ...(library.favorites.length ? [{ id: 'my-list', title: 'My list', node: <Row title="My list" items={library.favorites} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} more={() => onNavigate('list')} /> }] : []),
+    ...groupMyList(library.favorites).map(group => ({ id: `my-list:${group.id}`, title: `My list · ${group.title}`, node: <Row title={`My list · ${group.title}`} items={group.items} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} more={() => onNavigate('list')} /> })),
   ];
   const byId = new Map(sections.map(section => [section.id, section]));
-  const arrangement = editing ?? homeLayout;
+  const arrangement = expandLegacySection(editing ?? homeLayout, 'my-list', myListSectionIds);
   const order = arrangeHomeSections(sections.map(section => section.id), arrangement);
   const hidden = new Set((arrangement?.hidden || []).filter(id => byId.has(id)));
   // Edits keep sections that are absent right now (and their hidden state) in the saved arrangement.

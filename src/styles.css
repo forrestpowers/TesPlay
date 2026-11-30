@@ -2709,3 +2709,6 @@ form {
   .library-layout > .library-sidebar > .sidebar-categories { flex:1 1 auto; min-height:96px; max-height:none; padding-bottom:24px;
     -webkit-mask-image:linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image:linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
 }
+
+.my-list-group { margin-bottom: 36px; }
+.my-list-group > h2 { font-size: 20px; margin: 0 0 14px; }
