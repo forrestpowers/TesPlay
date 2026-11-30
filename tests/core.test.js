@@ -729,14 +729,14 @@ test('Cinema telemetry belongs to the paired screen and only exposes display fie
   assert.equal((await f.request(`/api/remote/state?roomId=${pair.roomId}`)).data.state.fullscreenLocked,true);
   assert.equal((await f.request('/api/remote/state',{method:'POST',body:{...body,state:{...state,fullscreenLocked:'yes'}},headers:{cookie:hostCookie}})).status,400);
   assert.equal((await f.request('/api/remote/state',{method:'POST',body:{...body,state:{...state,volume:2}},headers:{cookie:hostCookie}})).status,400);
-  assert.equal((await f.request('/api/remote/state',{method:'POST',body:{...body,state:{...state,playbackRate:0}},headers:{cookie:hostCookie}})).status,400);
+  assert.equal((await f.request('/api/remote/state',{method:'POST',body:{...body,state:{...state,volume:2}},headers:{cookie:hostCookie}})).status,400);
   assert.equal((await f.request(`/api/remote/state?roomId=${pair.roomId}`,{noCookie:true})).status,401);
   const forbiddenEvents=await f.request(`/api/remote/events?roomId=${pair.roomId}`);assert.equal(forbiddenEvents.status,403);
-  for(const [command,value] of [['seek-to',45],['mute',1],['rate',1.5],['captions',undefined],['queue-changed',undefined]]){
+  for(const [command,value] of [['seek-to',45],['mute',1],['captions',undefined],['queue-changed',undefined]]){
     assert.equal((await f.request('/api/remote/command',{method:'POST',body:{roomId:pair.roomId,command,value}})).status,200);
     const event=new TextDecoder().decode((await reader.read()).value);assert.match(event,new RegExp(`"command":"${command}"`));
   }
-  for(const [command,value] of [['seek-to',-1],['mute',2],['rate',3]])assert.equal((await f.request('/api/remote/command',{method:'POST',body:{roomId:pair.roomId,command,value}})).status,400);
+  for(const [command,value] of [['seek-to',-1],['mute',2],['rate',1.5]])assert.equal((await f.request('/api/remote/command',{method:'POST',body:{roomId:pair.roomId,command,value}})).status,400);
   controller.abort();await reader.cancel().catch(()=>{});
   await new Promise(resolve=>setTimeout(resolve,30));
   assert.equal((await f.request(`/api/remote/state?roomId=${pair.roomId}`)).data.online,false);

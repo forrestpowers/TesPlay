@@ -11,7 +11,6 @@ export type RemotePlayback = Pick<
   | "volume"
   | "muted"
   | "isLive"
-  | "playbackRate"
 > & {
   needsAudioUnlock: boolean;
   fullscreen: boolean;
@@ -41,7 +40,6 @@ export const idleRemotePlayback: RemotePlayback = {
   volume: 1,
   muted: false,
   isLive: false,
-  playbackRate: 1,
   needsAudioUnlock: false,
   fullscreen: false,
   fullscreenLocked: false,
@@ -63,7 +61,6 @@ export function remotePlayback(
     volume: snapshot.volume,
     muted: snapshot.muted,
     isLive: snapshot.isLive,
-    playbackRate: snapshot.playbackRate,
     needsAudioUnlock:
       snapshot.audioTracks.length > 0 && !snapshot.audioUnlocked,
     fullscreen,

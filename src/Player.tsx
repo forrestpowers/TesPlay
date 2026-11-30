@@ -197,7 +197,7 @@ export default function Player({
         {!remoteOnly&&item.type==='episode'&&<div className="player-episode-picker">{episodesLoading?<p role="status">Loading seasons and episodes…</p>:episodesError?<p className="form-error" role="alert">{episodesError}</p>:episodes.length>0&&onNext?<EpisodeSelector compact items={episodes} current={item} onSelect={onNext}/>:null}</div>}
         {error && (
           <div className="player-error" role="alert">
-            <span>{error}{remoteOnly?" Choose another title on your phone.":""}</span>{!remoteOnly&&!playback&&<button className="button ghost small" onClick={()=>setResolveAttempt(n=>n+1)}>Try again</button>}{!remoteOnly&&!playback&&carModeItem&&effectiveCarMode(carModeChannel, defaultCarMode)&&<button className="button ghost small" onClick={()=>{writeCarModeOverride(carModeChannel,'off');setResolveAttempt(n=>n+1);}}>Play without car mode</button>}
+            <span>{error}{remoteOnly?" Choose another title on your phone.":""}</span>{!remoteOnly&&!playback&&<button className="button ghost small" onClick={()=>setResolveAttempt(n=>n+1)}>Try again</button>}{!remoteOnly&&!playback&&carModeItem&&effectiveCarMode(carModeChannel, defaultCarMode)&&<button className="button ghost small" onClick={()=>{writeCarModeOverride(carModeChannel,'off');setResolveAttempt(n=>n+1);}}>Play native</button>}
           </div>
         )}
         {!remoteOnly && <footer className={`player-footer ${ended && next ? "has-next" : ""}`}>

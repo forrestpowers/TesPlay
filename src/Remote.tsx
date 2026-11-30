@@ -783,21 +783,6 @@ export default function Remote({
       {options && (
         <Modal title="Remote options" onClose={() => setOptions(false)}>
           <div className="cinema-options">
-            <label>
-              Playback speed
-              <select
-                aria-label="Playback speed"
-                disabled={!active || state?.isLive}
-                value={state?.playbackRate ?? 1}
-                onChange={(e) => void send("rate", Number(e.target.value))}
-              >
-                {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((value) => (
-                  <option key={value} value={value}>
-                    {value === 1 ? "Normal" : `${value}×`}
-                  </option>
-                ))}
-              </select>
-            </label>
             <button
               className="text-button"
               onClick={() =>

@@ -165,7 +165,6 @@ export function registerRemoteRoutes(
         "volume",
         "mute",
         "captions",
-        "rate",
         "fullscreen",
         "load",
         "queue-changed",
@@ -192,11 +191,6 @@ export function registerRemoteRoutes(
       throw httpError(400, "Choose a valid playback position.");
     if (command === "mute" && ![0, 1].includes(value))
       throw httpError(400, "Choose whether sound is muted.");
-    if (
-      command === "rate" &&
-      ![0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].includes(value)
-    )
-      throw httpError(400, "Choose a supported playback speed.");
     if (!room.clients.size)
       throw httpError(
         409,
@@ -211,7 +205,7 @@ export function registerRemoteRoutes(
     const event = {
       command,
       ...(item ? { item } : {}),
-      ...(["seek", "seek-to", "volume", "mute", "rate"].includes(command)
+      ...(["seek", "seek-to", "volume", "mute"].includes(command)
         ? { value }
         : {}),
     };
@@ -251,10 +245,9 @@ export function registerRemoteRoutes(
       "seekableStartSeconds",
       "seekableEndSeconds",
       "volume",
-      "playbackRate",
     ]) {
       const value = state[key];
-      const max = key === "volume" ? 1 : key === "playbackRate" ? 4 : 604800;
+      const max = key === "volume" ? 1 : 604800;
       if (
         value === null &&
         [
@@ -266,7 +259,7 @@ export function registerRemoteRoutes(
         clean[key] = null;
       else if (
         !Number.isFinite(value) ||
-        value < (key === "playbackRate" ? 0.25 : 0) ||
+        value < 0 ||
         value > max
       )
         throw httpError(400, "Playback state contains an invalid value.");
