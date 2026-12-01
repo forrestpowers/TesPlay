@@ -54,7 +54,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   const [showStats, setShowStats] = useState(() => readDevicePreference(PLAYBACK_STATS_KEY));
   const [halfFrameRate, setHalfFrameRate] = useState(() => readDevicePreference(HALF_FRAME_RATE_KEY));
   // Live car mode, or a movie or episode converted to a car mode size.
-  const carModeHeight: CarModeHeight | null = playback.compatibility === 'video' || (playback.compatibility === 'vod' && playback.carModeHeight) ? (playback.carModeHeight === 480 ? 480 : 720) : null;
+  const carModeHeight: CarModeHeight | null = playback.compatibility === 'video' || ((playback.compatibility === 'vod' || playback.carModeDirect) && playback.carModeHeight) ? (playback.carModeHeight === 480 ? 480 : 720) : null;
   // Live channels restart at the live edge; a movie or episode carries on from where it is.
   const chooseCarMode = (height: CarModeHeight | null) => { if (height === carModeHeight) return; writeCarModeOverride(carModeChannel(item), height ?? 'off'); setSettings(false); if (item.type === 'live') freshRetry.current(); else vodSeek.current?.(view?.positionSeconds ?? 0); };
   // YouTube picture sizes, served straight from YouTube: the choice is kept on this screen for

@@ -41,8 +41,8 @@ test("a probe report becomes duration and codecs", () => {
   assert.deepEqual(describeProbe({ format: { duration: "7265.4" }, streams: [
     { codec_type: "video", codec_name: "hevc", height: 2160, avg_frame_rate: "24000/1001" },
     { codec_type: "audio", codec_name: "eac3" }, { codec_type: "audio", codec_name: "aac" },
-  ] }), { durationSeconds: 7265, video: { codec: "hevc", height: 2160, fps: 24000 / 1001 }, audio: { codec: "eac3" } });
-  assert.deepEqual(describeProbe({}), { durationSeconds: null, video: null, audio: null });
+  ] }), { durationSeconds: 7265, bitrateKbps: null, video: { codec: "hevc", height: 2160, fps: 24000 / 1001, eightBit: false, progressive: true, hdr: null }, audio: { codec: "eac3" } });
+  assert.deepEqual(describeProbe({}), { durationSeconds: null, bitrateKbps: null, video: null, audio: null });
 });
 
 test("only titles the browser cannot decode are converted", () => {
@@ -59,6 +59,7 @@ test("car mode converts any movie to its size; otherwise only what the car canno
   const hevc60 = { video: { codec: "hevc", fps: 59.94 }, audio: { codec: "aac" } };
   assert.equal(planTitleConversion(h264, null), null, "H.264 plays directly without car mode");
   assert.deepEqual(planTitleConversion(h264, 480), { height: 480, carModeHeight: 480 });
+  assert.deepEqual(planTitleConversion({ ...h264, audio: { codec: "ac3" } }, null), { height: 1080 }, "an older transcoder's probe says nothing about the picture format, so it is converted as before");
   assert.deepEqual(planTitleConversion(hevc60, null), { height: 1080, fps: 30 });
   assert.deepEqual(planTitleConversion(hevc60, 720), { height: 720, fps: 30, carModeHeight: 720 });
   assert.equal(planTitleConversion(null, 720), null, "without a probe the title plays directly");

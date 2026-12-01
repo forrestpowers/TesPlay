@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The transcoder no longer re-encodes pictures that need no work. A live channel or IPTV title that is already H.264 and light enough for the car mode size passes through untouched (only its sound is converted), a title whose sound plays as it is skips the transcoder altogether, and an H.264 title with AC-3 or DTS sound keeps its full picture. `TRANSCODE_PASSTHROUGH=off` restores converting everything.
+- HDR movies are converted with their colours mapped to ordinary 8-bit, on the GPU where the driver can and on the processor otherwise, instead of coming out grey and flat.
 - Player settings lose the Quality button (IPTV streams have one quality) and playback speed, on the screen and the phone remote. Car mode's off choice is now called Native, in the player and the account default.
 - Removed code left from features that are gone: the Plex playback-options and next-episode endpoints, the `/api/v1/media` alias, subtitle-file, inline-playlist and Drive-header branches of the media proxy, the Stremio source setting, Plex audio, quality and section fields, `SERVER_NAME` (unused), `shared/video-formats.json`, `.env.test.example`, and about 700 lines of unused CSS.
 - Movies and episodes play as soon as they are tapped; only a series opens its details page, to choose an episode.

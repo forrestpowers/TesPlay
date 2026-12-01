@@ -1,8 +1,9 @@
 import http from "node:http";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { PassThrough } from "node:stream";
 import { requestRemote, validateRemoteUrl } from "./media.js";
-import { createTranscoder, describeProbe, detectEncoder, DEFAULT_PROFILE, fileProbeArguments, profileForHeight } from "./transcoder.js";
+import { createTranscoder, describeProbe, detectEncoder, DEFAULT_PROFILE, fileProbeArguments, keyframeProbeArguments, lightEnough, liveProbeArguments, profileForHeight, tonemapChoices } from "./transcoder.js";
 
 // TesPlay transcoder: a small service for a machine with a GPU (for example an
 // Intel mini PC). For car mode, TesPlay posts a live channel's address; this
@@ -14,6 +15,12 @@ import { createTranscoder, describeProbe, detectEncoder, DEFAULT_PROFILE, filePr
 
 const MAX_BODY_BYTES = 16 * 1024;
 const FIRST_BYTES_MS = 30_000;
+// A live channel's first bytes are inspected before FFmpeg starts, to see whether
+// its picture can be passed through: this much of it, or this long after it begins.
+const LIVE_PROBE_BYTES = 1024 * 1024;
+const LIVE_PROBE_MS = 2500;
+// A channel whose picture could not be passed through is converted for a while.
+const NO_COPY_MS = 10 * 60_000;
 const number = (value, fallback, min, max) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
@@ -32,6 +39,9 @@ export function transcoderConfig(env = process.env) {
     // Seconds of converted output held back at the start and then sent at once,
     // so the player begins with a buffer instead of playing at the live edge.
     prebufferMs: number(env.TRANSCODE_PREBUFFER_MS, 3000, 0, 10000),
+    // Pictures that are already light enough for car mode are passed through
+    // untouched; TRANSCODE_PASSTHROUGH=off converts everything, as before.
+    passthrough: env.TRANSCODE_PASSTHROUGH !== "off",
     // Provider addresses on a private network are refused unless listed here.
     allowedPrivateHosts: String(env.TRANSCODER_ALLOWED_PRIVATE_HOSTS || "").split(",").map((host) => host.trim()).filter(Boolean),
     profile: {
@@ -103,9 +113,19 @@ export function createInputRelay({ request = requestRemote, allowedPrivateHosts 
   };
 }
 
-/** Reads a file's duration and codecs through the relay. */
+/**
+ * Reads a file's duration and codecs through the relay. With `keyframeBefore`
+ * it answers instead where a copied picture would begin for that position.
+ */
 export function createFileProbe({ ffprobe = "ffprobe", run = execFile } = {}) {
-  return (url) => new Promise((resolve, reject) =>
+  return (url, { keyframeBefore } = {}) => keyframeBefore !== undefined ? new Promise((resolve, reject) =>
+    run(ffprobe, keyframeProbeArguments(url, keyframeBefore), { timeout: 30000, maxBuffer: 64 * 1024, windowsHide: true }, (error, stdout) => {
+      if (error) return reject(Object.assign(new Error("This title could not be read."), { status: 502 }));
+      try {
+        const seconds = Number(JSON.parse(stdout).packets?.[0]?.pts_time);
+        resolve({ keyframeSeconds: Number.isFinite(seconds) && seconds >= 0 && seconds <= keyframeBefore + 0.5 ? seconds : null });
+      } catch { reject(Object.assign(new Error("This title could not be read."), { status: 502 })); }
+    })) : new Promise((resolve, reject) =>
     run(ffprobe, fileProbeArguments(url), { timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => {
       if (error) return reject(Object.assign(new Error("This title could not be read."), { status: 502 }));
       try { resolve(describeProbe(JSON.parse(stdout))); }
@@ -113,10 +133,85 @@ export function createFileProbe({ ffprobe = "ffprobe", run = execFile } = {}) {
     }));
 }
 
-export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_PROFILE, allowedPrivateHosts = [], prebufferMs = 0, relay = null, probe = null, request = requestRemote, log = console }) {
+/**
+ * Describes the first seconds of a live channel (held in memory) so the service
+ * can tell whether its picture can be passed through. Resolves null when the
+ * channel cannot be read this way; it is then converted as usual.
+ */
+export function createLiveProbe({ ffprobe = "ffprobe", run = execFile } = {}) {
+  return (head) => new Promise((resolve) => {
+    const child = run(ffprobe, liveProbeArguments(), { timeout: 5000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+      if (error) return resolve(null);
+      try {
+        const report = JSON.parse(stdout), described = describeProbe(report, { live: true });
+        // The bitrate of a live stream: the bytes held over the time their pictures span.
+        const video = (report.streams || []).find((stream) => stream.codec_type === "video");
+        const times = (report.packets || []).filter((packet) => packet.stream_index === video?.index).map((packet) => Number(packet.pts_time)).filter(Number.isFinite);
+        const span = times.length > 1 ? Math.max(...times) - Math.min(...times) : 0;
+        resolve({ ...described, bitrateKbps: span >= 1 ? Math.round(head.length * 8 / span / 1000) : null });
+      } catch { resolve(null); }
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(head);
+  });
+}
+
+/** Collects the start of a stream: up to `bytes`, or what arrives within `ms` of its first byte. */
+function readHead(stream, bytes, ms, signal) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0, timer;
+    const done = () => {
+      clearTimeout(timer);
+      stream.off("data", onData); stream.off("end", done); stream.off("error", done); signal?.removeEventListener("abort", done);
+      stream.pause();
+      resolve(Buffer.concat(chunks));
+    };
+    const onData = (chunk) => {
+      chunks.push(chunk); size += chunk.length;
+      timer ??= setTimeout(done, ms);
+      if (size >= bytes) done();
+    };
+    stream.on("data", onData); stream.once("end", done); stream.once("error", done);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_PROFILE, allowedPrivateHosts = [], prebufferMs = 0, relay = null, probe = null, liveProbe = null, passthrough = true, request = requestRemote, log = console, now = Date.now }) {
   const json = (res, status, body) => {
     if (res.headersSent) return res.destroy();
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
+  };
+  // Channels whose picture failed to pass through recently, by address digest.
+  const noCopy = new Map();
+  const copyAllowed = (url) => {
+    const key = digest(url).toString("hex"), until = noCopy.get(key);
+    if (until && until > now()) return false;
+    noCopy.delete(key);
+    return true;
+  };
+  const refuseCopy = (url) => {
+    if (noCopy.size > 500) noCopy.clear();
+    noCopy.set(digest(url).toString("hex"), now() + NO_COPY_MS);
+  };
+  // A way of converting HDR colours that has never worked here is skipped after two failures.
+  const tonemapHealth = new Map();
+  const tonemapUsable = (choice) => { const health = tonemapHealth.get(choice); return !choice || !health || health.worked || health.failed < 2; };
+  const tonemapResult = (choice, worked) => {
+    if (!choice) return;
+    const health = tonemapHealth.get(choice) || { worked: false, failed: 0 };
+    tonemapHealth.set(choice, worked ? { worked: true, failed: 0 } : { ...health, failed: health.failed + 1 });
+  };
+  /** Waits until a job has produced output (true) or ended without any (false). */
+  const produced = async (job) => {
+    for (;;) {
+      if (job.output.readableLength > 0) return true;
+      const event = await Promise.race([
+        new Promise((resolve) => job.output.once("readable", () => resolve("readable"))),
+        job.exit.then(() => "exit"),
+      ]);
+      if (event === "exit") return job.output.readableLength > 0;
+    }
   };
   return async (req, res) => {
     const controller = new AbortController();
@@ -134,7 +229,8 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       if (req.url === "/probe") {
         if (!relay || !probe) return json(res, 404, { error: "This transcoder does not convert movies." });
         const entry = await relay.register(source.toString());
-        try { return json(res, 200, await probe(entry.url)); }
+        const at = Number(body?.keyframeBefore);
+        try { return json(res, 200, await probe(entry.url, Number.isFinite(at) && at > 0 && at < 86400 ? { keyframeBefore: at } : {})); }
         finally { entry.release(); }
       }
       const vod = body?.mode === "vod";
@@ -144,16 +240,31 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       // The player chooses the size; the bitrate follows it. Files keep their own
       // frame rate unless TesPlay asks for 30 (a 50/60 fps source).
       const sized = profileForHeight(profile, body?.height);
-      let job, entry = null;
+      let job, entry = null, sent = 0;
       if (vod) {
         const start = Number(body?.start);
         entry = await relay.register(source.toString());
-        job = transcoder.start({
-          file: { url: entry.url, start: Number.isFinite(start) && start > 0 && start < 86400 ? start : 0 },
-          signal: controller.signal,
-          profile: { ...sized, fps: Number(body?.fps) === 30 ? 30 : null },
-        });
-        job.exit.finally(() => entry.release());
+        res.once("close", () => entry.release());
+        const file = { url: entry.url, start: Number.isFinite(start) && start > 0 && start < 86400 ? start : 0 };
+        const converting = { file, signal: controller.signal, profile: { ...sized, fps: Number(body?.fps) === 30 ? 30 : null } };
+        // TesPlay asks for the picture to be passed through when its probe found it
+        // light enough; an HDR title has its colours converted, by the best way that
+        // works here. Each way that fails before producing anything gives way to the next.
+        const copying = passthrough && body?.copyVideo === true && copyAllowed(source.toString());
+        const attempts = [
+          ...(copying ? [{ copyVideo: true }] : []),
+          ...tonemapChoices(transcoder.encoder, body?.hdr).filter(tonemapUsable).map((tonemap) => ({ tonemap })),
+        ];
+        for (const [index, attempt] of attempts.entries()) {
+          job = transcoder.start({ ...converting, ...attempt });
+          if (index === attempts.length - 1) break;
+          const worked = await produced(job);
+          tonemapResult(attempt.tonemap, worked);
+          if (worked || controller.signal.aborted) break;
+          const { code, stderr } = await job.exit;
+          if (attempt.copyVideo) refuseCopy(source.toString());
+          log.warn?.(`${attempt.copyVideo ? "Passing the picture through" : `HDR colour conversion (${attempt.tonemap})`} failed (exit ${code ?? "?"}), trying another way: ${String(stderr || "").trim().slice(0, 300)}`);
+        }
       } else {
         const upstream = await request(source.toString(), {
           allowedPrivateHosts, timeout: 45000, signal: controller.signal,
@@ -167,9 +278,23 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
           upstream.destroy();
           return json(res, 502, { error: "The provider returned an unsupported media response." });
         }
-        job = transcoder.start({ input: upstream, signal: controller.signal, profile: sized });
+        // Look at the channel's first seconds: a picture that is already light enough
+        // for this size is passed through, and only its sound is converted.
+        let input = upstream, copyVideo = false;
+        if (passthrough && liveProbe && copyAllowed(source.toString())) {
+          const head = await readHead(upstream, LIVE_PROBE_BYTES, LIVE_PROBE_MS, controller.signal);
+          if (controller.signal.aborted) { upstream.destroy(); return; }
+          copyVideo = lightEnough(head.length ? await liveProbe(head) : null, sized.height, profile);
+          input = new PassThrough();
+          input.once("close", () => upstream.destroy());
+          upstream.once("error", (error) => input.destroy(error));
+          // A stream that already ended while its start was read has nothing more to pipe.
+          if (upstream.readableEnded || upstream.destroyed) input.end(head);
+          else { input.write(head); upstream.pipe(input); }
+        }
+        job = transcoder.start({ input, signal: controller.signal, profile: sized, copyVideo });
+        if (copyVideo) job.exit.then(async () => { if (!sent && !controller.signal.aborted) refuseCopy(source.toString()); });
       }
-      let sent = 0;
       // A live conversion arrives in real time, so the player can only stay as
       // far ahead as it starts. Hold the first seconds and send them at once.
       // A file converts faster than real time and needs no head start.
@@ -227,7 +352,8 @@ async function main() {
   const transcoder = createTranscoder({ ffmpeg: config.ffmpeg, limit: config.limit, encoder: detected.encoder, device: config.device, profile: config.profile });
   const relay = createInputRelay({ allowedPrivateHosts: config.allowedPrivateHosts });
   const probe = createFileProbe({ ffprobe: config.ffprobe });
-  const server = http.createServer(createTranscoderHandler({ token: config.token, transcoder, profile: config.profile, allowedPrivateHosts: config.allowedPrivateHosts, prebufferMs: config.prebufferMs, relay, probe }));
+  const liveProbe = createLiveProbe({ ffprobe: config.ffprobe });
+  const server = http.createServer(createTranscoderHandler({ token: config.token, transcoder, profile: config.profile, allowedPrivateHosts: config.allowedPrivateHosts, prebufferMs: config.prebufferMs, relay, probe, liveProbe, passthrough: config.passthrough }));
   server.listen(config.port, "0.0.0.0", () =>
     console.log(`TesPlay car-mode transcoder on port ${config.port}: ${detected.encoder} encoder, ${config.profile.height}p${config.profile.fps}, up to ${config.limit} channels`));
   const stop = () => { server.close(); server.closeAllConnections(); relay.close(); };

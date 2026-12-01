@@ -34,17 +34,24 @@ const input = ["-nostdin", "-hide_banner", "-loglevel", "error",
  * that is really a playlist cannot make FFmpeg fetch other addresses.
  */
 export const FILE_FORMATS = "mov,matroska,webm,mpegts,avi,flv,mpeg";
-function fileInput(source) {
-  const start = Number(source.start) > 0 ? ["-ss", String(Math.floor(Number(source.start)))] : [];
+function fileInput(source, { keyframeStart = false } = {}) {
+  // A copied picture can only begin on a keyframe, so the sound starts there too
+  // instead of at the exact second.
+  // The copied start is a keyframe's own time (see keyframeProbeArguments), kept to the millisecond.
+  const start = Number(source.start) > 0 ? (keyframeStart ? ["-noaccurate_seek", "-ss", (Number(source.start) + 0.001).toFixed(3)] : ["-ss", String(Math.floor(Number(source.start)))]) : [];
   return ["-protocol_whitelist", "http,tcp", "-format_whitelist", FILE_FORMATS, ...start, "-i", source.url];
 }
 
-function output(profile) {
+function videoRate(profile) {
   const kbps = Math.round(profile.videoKbps);
   return [
     "-b:v", `${kbps}k`, "-maxrate", `${Math.round(kbps * 1.2)}k`, "-bufsize", `${kbps * 2}k`,
     // A keyframe about every two seconds lets the player join and recover quickly.
     "-g", String((profile.fps || 30) * 2),
+  ];
+}
+function audioAndContainer(profile) {
+  return [
     // IPTV audio often has small timestamp gaps or jumps; resample against the
     // timestamps so the player gets continuous sound instead of clicks.
     "-af", "aresample=async=1000",
@@ -52,36 +59,67 @@ function output(profile) {
     "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", "pipe:1",
   ];
 }
+const output = (profile) => [...videoRate(profile), ...audioAndContainer(profile)];
+
+/**
+ * HDR (10-bit PQ or HLG) to ordinary 8-bit colour. Without this an HDR film
+ * converted to 8 bits looks grey and flat. On the processor, after the picture
+ * has been made smaller: linear light, BT.709 primaries, a Mobius curve (which
+ * keeps ordinary scenes as bright as they were and only rolls off highlights;
+ * Hable came out a fifth darker, hard to see in a car by day), then BT.709
+ * video levels.
+ */
+export const SOFTWARE_TONEMAP = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv";
+/** The ways to convert an HDR title, best first; the last (null) is no colour conversion, as before. */
+export function tonemapChoices(encoder, hdr) {
+  if (!["pq", "hlg"].includes(hdr)) return [null];
+  if (encoder === "software") return ["software", null];
+  // The GPU's own tone mapping handles HDR10 (PQ) only; HLG goes through the processor.
+  return [...(hdr === "pq" ? ["vaapi"] : []), "software", null];
+}
 
 /**
  * FFmpeg arguments for one conversion.
  * encoder: "vaapi" (Intel/AMD GPU), "vaapi-lp" (low-power GPU encoder, which
  * some Intel chips such as the N97 offer exclusively) or "software" (libx264).
  */
-export function transcodeArguments({ encoder = "software", device = "/dev/dri/renderD128", profile = DEFAULT_PROFILE, source = null } = {}) {
+export function transcodeArguments({ encoder = "software", device = "/dev/dri/renderD128", profile = DEFAULT_PROFILE, source = null, copyVideo = false, tonemap = null } = {}) {
   const map = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1"];
+  const quiet = ["-nostdin", "-hide_banner", "-loglevel", "error"];
+  // A picture that is already light enough (H.264, small, 30 fps or less) is passed
+  // through untouched: no GPU work and no loss. Only the sound is converted.
+  if (copyVideo)
+    return [...(source ? [...quiet, ...fileInput(source, { keyframeStart: true })] : [...input, "-i", "pipe:0"]), ...map,
+      "-c:v", "copy", ...audioAndContainer(profile)];
   // Never upscale: a source already at or below the target height keeps its size.
   const height = `min(ih\\,${profile.height})`;
   // Live channels are capped at 30 fps; files keep their own rate unless it is higher.
   const fps = profile.fps ? `fps=${profile.fps},` : "";
   const reading = source ? fileInput(source) : [...input.slice(4), "-i", "pipe:0"];
   if (encoder === "vaapi" || encoder === "vaapi-lp") {
+    // Frames the GPU could not decode arrive in memory; upload those too.
+    // Films are progressive; live TV may be interlaced. 10-bit HEVC becomes 8-bit here.
+    let filters = `format=nv12|vaapi,hwupload,${source ? "" : "deinterlace_vaapi=auto=1,"}${fps}scale_vaapi=w=-2:h=${height}:format=nv12`;
+    // HDR: shrink the 10-bit picture on the GPU first, then convert its colours,
+    // on the GPU where the driver can, otherwise on the processor.
+    if (tonemap === "vaapi")
+      filters = `format=p010le|vaapi,hwupload,${fps}scale_vaapi=w=-2:h=${height},tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709`;
+    if (tonemap === "software")
+      filters = `format=p010le|vaapi,hwupload,scale_vaapi=w=-2:h=${height},hwdownload,format=p010le,${fps}${SOFTWARE_TONEMAP},format=nv12,hwupload`;
     return [
-      "-nostdin", "-hide_banner", "-loglevel", "error",
+      ...quiet,
       "-init_hw_device", `vaapi=gpu:${device}`, "-filter_hw_device", "gpu",
       "-hwaccel", "vaapi", "-hwaccel_device", "gpu", "-hwaccel_output_format", "vaapi",
       ...reading, ...map,
-      // Frames the GPU could not decode arrive in memory; upload those too.
-      // Films are progressive; live TV may be interlaced. 10-bit HEVC becomes 8-bit here.
-      "-vf", `format=nv12|vaapi,hwupload,${source ? "" : "deinterlace_vaapi=auto=1,"}${fps}scale_vaapi=w=-2:h=${height}:format=nv12`,
+      "-vf", filters,
       "-c:v", "h264_vaapi", "-profile:v", "high",
       ...(encoder === "vaapi-lp" ? ["-low_power", "1"] : []),
       ...output(profile),
     ];
   }
   return [
-    ...(source ? ["-nostdin", "-hide_banner", "-loglevel", "error", ...reading] : [...input, "-i", "pipe:0"]), ...map,
-    "-vf", `yadif=mode=send_frame:deint=interlaced,${fps}scale=w=-2:h=${height}`,
+    ...(source ? [...quiet, ...reading] : [...input, "-i", "pipe:0"]), ...map,
+    "-vf", `yadif=mode=send_frame:deint=interlaced,${fps}scale=w=-2:h=${height}${tonemap === "software" ? `,${SOFTWARE_TONEMAP},format=yuv420p` : ""}`,
     "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p",
     ...output(profile),
   ];
@@ -131,11 +169,11 @@ export function createTranscoder({
     // Starts FFmpeg on `input` (a readable MPEG-TS stream) and returns its
     // output stream. `stop` ends the conversion; `exit` resolves once the
     // process has finished, with its bounded stderr for logging.
-    start({ input: source, file = null, signal, profile: requested = profile }) {
+    start({ input: source, file = null, signal, profile: requested = profile, copyVideo = false, tonemap = null }) {
       if (active >= limit)
         throw httpError(503, "Too many channels are in car mode right now. Try again shortly.");
       active++;
-      const child = spawnProcess(ffmpeg, transcodeArguments({ encoder, device, profile: requested, source: file }), {
+      const child = spawnProcess(ffmpeg, transcodeArguments({ encoder, device, profile: requested, source: file, copyVideo, tonemap }), {
         stdio: [file ? "ignore" : "pipe", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -171,8 +209,22 @@ export function createTranscoder({
  */
 export function fileProbeArguments(url) {
   return ["-v", "error", "-protocol_whitelist", "http,tcp", "-format_whitelist", FILE_FORMATS,
-    "-show_entries", "format=duration:stream=codec_type,codec_name,height,avg_frame_rate,r_frame_rate",
+    "-show_entries", "format=duration,bit_rate:stream=codec_type,codec_name,height,avg_frame_rate,r_frame_rate,pix_fmt,field_order,color_transfer",
     "-of", "json", url];
+}
+
+/** ffprobe arguments that describe the start of a live MPEG-TS stream given on its input. */
+export function liveProbeArguments() {
+  return ["-v", "error", "-protocol_whitelist", "pipe", "-f", "mpegts", "-analyzeduration", "3000000", "-probesize", "3000000",
+    "-show_entries", "stream=index,codec_type,codec_name,height,avg_frame_rate,r_frame_rate,pix_fmt,field_order,color_transfer:packet=stream_index,pts_time",
+    "-of", "json", "pipe:0"];
+}
+
+/** ffprobe arguments that find the keyframe at or before `seconds`, where a copied picture can begin. */
+export function keyframeProbeArguments(url, seconds) {
+  return ["-v", "error", "-protocol_whitelist", "http,tcp", "-format_whitelist", FILE_FORMATS,
+    "-select_streams", "v:0", "-read_intervals", `${Math.max(0, Number(seconds) || 0).toFixed(3)}%+#1`,
+    "-show_entries", "packet=pts_time", "-of", "json", url];
 }
 
 const rate = (value) => {
@@ -180,14 +232,35 @@ const rate = (value) => {
   return d > 0 && n > 0 ? n / d : null;
 };
 /** The parts of ffprobe's report TesPlay needs to choose between direct play and conversion. */
-export function describeProbe(report) {
+export function describeProbe(report, { live = false } = {}) {
   const streams = Array.isArray(report?.streams) ? report.streams : [];
   const video = streams.find((stream) => stream.codec_type === "video");
   const audio = streams.find((stream) => stream.codec_type === "audio");
-  const duration = Number(report?.format?.duration);
+  const duration = Number(report?.format?.duration), bitrate = Number(report?.format?.bit_rate);
   return {
     durationSeconds: Number.isFinite(duration) && duration > 0 ? Math.round(duration) : null,
-    video: video ? { codec: String(video.codec_name || ""), height: Number(video.height) || null, fps: rate(video.avg_frame_rate) ?? rate(video.r_frame_rate) } : null,
+    // Everything in the file, sound included, as the container reports it.
+    bitrateKbps: bitrate > 0 ? Math.round(bitrate / 1000) : null,
+    video: video ? {
+      codec: String(video.codec_name || ""), height: Number(video.height) || null, fps: rate(video.avg_frame_rate) ?? rate(video.r_frame_rate),
+      // 8-bit 4:2:0 is the only picture format every browser decodes.
+      eightBit: ["yuv420p", "yuvj420p"].includes(video.pix_fmt),
+      progressive: video.field_order === "progressive" || (video.field_order == null && !live),
+      hdr: video.color_transfer === "smpte2084" ? "pq" : video.color_transfer === "arib-std-b67" ? "hlg" : null,
+    } : null,
     audio: audio ? { codec: String(audio.codec_name || "") } : null,
   };
+}
+
+/**
+ * Whether a picture can be passed through untouched for car mode at `height`:
+ * H.264, 8-bit, progressive, no taller than asked, 30 fps or less, and within
+ * about a third of the bitrate a conversion would produce.
+ */
+export function lightEnough(probe, height, base = DEFAULT_PROFILE) {
+  const video = probe?.video;
+  if (!video || video.codec !== "h264" || !video.eightBit || !video.progressive) return false;
+  if (!video.height || video.height > height || !video.fps || video.fps > 31) return false;
+  const target = profileForHeight(base, height);
+  return !!probe.bitrateKbps && probe.bitrateKbps <= (target.videoKbps + target.audioKbps) * 1.35;
 }

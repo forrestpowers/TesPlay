@@ -5,6 +5,7 @@ import { createSabrBridge } from "./youtube-sabr.js";
 import { createProviderCache } from "./provider-cache.js";
 import { categoryLoaded } from './iptv-selection.js';
 import { validateConnection } from './connection-routes.js';
+import { lightEnough } from "./transcoder.js";
 import { rateLimit } from "express-rate-limit";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -47,18 +48,27 @@ export function titleNeedsConversion(probe) {
 
 /**
  * How a probed IPTV movie or episode plays: null to play it directly, or the
- * conversion. Car mode (720 or 480) converts any title to that size; otherwise
+ * conversion. Car mode (720 or 480) brings any title to that size; otherwise
  * only titles the browser cannot decode are converted, at up to 1080p. Films
  * keep their own frame rate; 50/60 fps sources are halved.
+ *
+ * A picture that needs no work is never re-encoded: an H.264 title whose sound
+ * alone is in the way, or one already light enough for the car mode size, has
+ * its picture passed through (`copyVideo`), or plays directly (`direct`) when
+ * its sound is fine too. HDR titles have their colours converted (`hdr`).
  */
 export function planTitleConversion(probe, carHeight = null) {
-  if (!probe?.video) return null;
-  if (!carHeight && !titleNeedsConversion(probe)) return null;
-  return {
-    height: carHeight || 1080,
-    ...(probe.video.fps > 31 ? { fps: 30 } : {}),
-    ...(carHeight ? { carModeHeight: carHeight } : {}),
-  };
+  const video = probe?.video;
+  if (!video) return null;
+  const needed = titleNeedsConversion(probe);
+  const converting = { ...(video.fps > 31 ? { fps: 30 } : {}), ...(video.hdr ? { hdr: video.hdr } : {}) };
+  if (!carHeight) {
+    if (!needed) return null;
+    return video.codec === "h264" && video.eightBit ? { height: 1080, copyVideo: true } : { height: 1080, ...converting };
+  }
+  if (lightEnough(probe, carHeight))
+    return needed ? { height: carHeight, copyVideo: true, carModeHeight: carHeight } : { direct: true, carModeHeight: carHeight };
+  return { height: carHeight, ...converting, carModeHeight: carHeight };
 }
 
 export function paginate(items, query = {}) {
@@ -595,7 +605,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       const converted = () => compatibility ? { compatibility, isLive: true, ...(compatibility === "video" ? { carModeHeight: carHeight } : {}) } : {};
       if (c.type === "xtream") {
         if (!IPTV_KINDS.includes(kind === "episode" ? "series" : kind)) throw iptvOnDemandOff();
-        let category, extension, streamId, listedDuration = 0;
+        let category, extension, streamId, listedDuration = 0, titleDirect = {};
         if (kind === "live") {
           await ensureXtream(req,c,"live",id);
           category = "live";
@@ -637,15 +647,22 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         if (kind !== "live" && media.carModeAvailable) {
           const probe = await probeTitle(c, `${kind}:${streamId}`, u.toString());
           const plan = planTitleConversion(probe, titleCarHeight);
-          if (plan) {
+          // Already light enough for car mode, sound included: it plays as it is.
+          if (plan?.direct) titleDirect = { carModeHeight: plan.carModeHeight, carModeDirect: true };
+          else if (plan) {
             const durationSeconds = probe.durationSeconds || (listedDuration > 0 ? Math.round(listedDuration) : null);
             const requested = Math.max(0, Math.floor(Number(req.query.start) || 0));
-            const start = durationSeconds ? Math.min(requested, Math.max(0, durationSeconds - 5)) : requested;
+            let start = durationSeconds ? Math.min(requested, Math.max(0, durationSeconds - 5)) : requested;
+            // A passed-through picture can only begin on a keyframe: start there, so the
+            // timeline shows where playback really is.
+            if (plan.copyVideo && start > 0) start = (await media.keyframeBefore?.(u.toString(), start)) ?? start;
             return res.json({
               url: media.register(req, c, {
                 url: u.toString(), allowedPrivateHosts: privateHosts(c.config.url), kind: "video",
                 remux: "vod", transcodeStart: start, transcodeHeight: plan.height,
                 ...(plan.fps ? { transcodeFps: plan.fps } : {}),
+                ...(plan.copyVideo ? { transcodeCopyVideo: true } : {}),
+                ...(plan.hdr ? { transcodeHdr: plan.hdr } : {}),
               }),
               type: "video", streamKind: "continuous-ts", compatibility: "vod",
               durationSeconds, startSeconds: start, ...carMode,
@@ -665,6 +682,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
           streamKind: extension === "ts" ? "continuous-ts" : "direct-file",
           ...converted(),
           ...carMode,
+          ...titleDirect,
         });
       }
       if (c.type === "m3u") {

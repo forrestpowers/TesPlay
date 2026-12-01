@@ -86,6 +86,8 @@ export type Playback = {
   carMode?: boolean;
   /** The car mode size this stream was converted to. */
   carModeHeight?: number;
+  /** Car mode is on, and this title was already light enough to play as it is. */
+  carModeDirect?: boolean;
   audioUrl?: string;
   isLive?: boolean;
   settings?: PlaybackSettings;

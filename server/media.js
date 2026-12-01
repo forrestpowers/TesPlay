@@ -424,7 +424,8 @@ export function createMediaService(ctx) {
             body: JSON.stringify({
               url: item.url,
               ...(item.transcodeHeight ? { height: item.transcodeHeight } : {}),
-              ...(vod ? { mode: "vod", start: item.transcodeStart || 0, ...(item.transcodeFps ? { fps: item.transcodeFps } : {}) } : {}),
+              ...(vod ? { mode: "vod", start: item.transcodeStart || 0, ...(item.transcodeFps ? { fps: item.transcodeFps } : {}),
+                ...(item.transcodeCopyVideo ? { copyVideo: true } : {}), ...(item.transcodeHdr ? { hdr: item.transcodeHdr } : {}) } : {}),
             }),
             allowedPrivateHosts: transcoder.allowedPrivateHosts, connectHost: transcoder.connectHost,
             timeout: 60000, signal: controller.signal, onSocket: retainSocket,
@@ -862,5 +863,24 @@ export function createMediaService(ctx) {
     if (response.statusCode !== 200) throw providerError("The transcoder could not read this title.", 502);
     return JSON.parse(text);
   }
-  return { register, handler, releaseHandler, probeTitle, carModeAvailable: !!transcoder };
+  /**
+   * Where a passed-through picture begins for a position: the keyframe at or before
+   * it. Null when the transcoder cannot say; playback then starts as asked.
+   */
+  async function keyframeBefore(url, seconds) {
+    if (!transcoder) return null;
+    try {
+      const response = await requestRemote(transcoder.probeEndpoint, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${transcoder.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ url, keyframeBefore: seconds }),
+        allowedPrivateHosts: transcoder.allowedPrivateHosts, connectHost: transcoder.connectHost,
+        timeout: 15000,
+      });
+      const text = await readBody(response, 64 * 1024);
+      const landed = response.statusCode === 200 ? JSON.parse(text).keyframeSeconds : null;
+      return typeof landed === "number" && landed >= 0 && landed <= seconds + 0.5 ? landed : null;
+    } catch { return null; }
+  }
+  return { register, handler, releaseHandler, probeTitle, keyframeBefore, carModeAvailable: !!transcoder };
 }
