@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Posters and channel logos are far lighter. Each picture now has a stable address and may be kept by the browser for a week, so returning to a page downloads no pictures; before, every visit downloaded every picture again. Pages also ask for the size they show (240, 360 or 600 px wide) and the server answers with a WebP thumbnail made once by FFmpeg and kept in `DATA_DIR/artwork-cache` (up to 20,000 files, unused ones removed after a month). In a test with 130 KB posters, opening Movies went from 7.7 MB to under 1 MB on a first visit and to nothing on later ones. A picture that cannot be made smaller, or a server without FFmpeg, serves the original as before.
 - YouTube phone sign-in works again. YouTube's TV page began answering with about 17 KB of response headers, more than Node's fetch accepts (16 KB), so starting a sign-in failed with a server error. The server now accepts up to 256 KB of response headers on its outgoing requests.
 - The transcoder no longer re-encodes pictures that need no work. A live channel or IPTV title that is already H.264 and light enough for the car mode size passes through untouched (only its sound is converted), a title whose sound plays as it is skips the transcoder altogether, and an H.264 title with AC-3 or DTS sound keeps its full picture. `TRANSCODE_PASSTHROUGH=off` restores converting everything.
 - HDR movies are converted with their colours mapped to ordinary 8-bit, on the GPU where the driver can and on the processor otherwise, instead of coming out grey and flat.

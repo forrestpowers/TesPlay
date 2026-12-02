@@ -1,4 +1,5 @@
 import { useEffect, useId, useReducer, useRef, useState } from 'react';
+import { sizedArtwork } from './artwork';
 import { Play, Plus, Check, X, Film, Volume2, Captions, Monitor } from 'lucide-react';
 import { api, errorMessage } from './api';
 import { episodesPath, type EpisodeCatalog } from './episodes';
@@ -135,9 +136,9 @@ export default function MediaDetails({ item, onClose, onPlay, onFavorite, saved 
 
   return <Modal title={item.title} onClose={onClose} wide className="media-details-modal" header={
     <header className="media-details-hero">
-      {artwork && failedArtwork !== artwork && <img className="media-details-artwork" src={artwork} alt="" onError={() => setFailedArtwork(artwork)} />}
+      {artwork && failedArtwork !== artwork && <img className="media-details-artwork" src={sizedArtwork(artwork, 'large')} alt="" onError={() => setFailedArtwork(artwork)} />}
       <div className="media-details-poster" aria-hidden="true">
-        {poster && failedPoster !== poster ? <img src={poster} alt="" onError={() => setFailedPoster(poster)} /> : <Film size={23} />}
+        {poster && failedPoster !== poster ? <img src={sizedArtwork(poster, 'card')} alt="" onError={() => setFailedPoster(poster)} /> : <Film size={23} />}
       </div>
       <div className="media-details-title">
         <span className="media-details-eyebrow">{kind}</span>

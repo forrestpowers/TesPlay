@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { sizedArtwork } from './artwork';
 import type { ReactNode } from "react";
 import {
   X,
@@ -118,7 +119,8 @@ export function Modal({
   );
 }
 /** A refreshed URL gets fresh state; temporary failures get two bounded retries. */
-function CardArtwork({ src, fallback }: { src: string; fallback: ReactNode }) {
+function CardArtwork({ src: original, fallback }: { src: string; fallback: ReactNode }) {
+  const src = sizedArtwork(original, 'card') || original;
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
   useEffect(() => {

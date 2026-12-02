@@ -4,7 +4,9 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { randomBytes, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import path from "node:path";
 import { createAudioRemuxer } from "./audio-remux.js";
+import { artworkWidth, createArtworkThumbnails } from "./artwork.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -291,6 +293,12 @@ export function createMediaService(ctx) {
   // Car mode: an optional transcoder service (server/transcoder-service.js),
   // usually on a machine with a GPU, converts live channels to 720p30.
   const transcoder = carModeTranscoder(ctx.transcoderUrl ?? process.env.TRANSCODER_URL, ctx.transcoderToken ?? process.env.TRANSCODER_TOKEN, ctx.transcoderConnectHost ?? process.env.TRANSCODER_CONNECT_HOST);
+  // Posters and logos at the size a page asks for, made once and kept on disk.
+  const thumbnails = ctx.artworkThumbnails === undefined
+    ? createArtworkThumbnails({ directory: path.resolve(ctx.dataDir || process.env.DATA_DIR || "data", "artwork-cache") })
+    : ctx.artworkThumbnails;
+  // An artwork address is the same every time (see sealMedia), so the browser may keep it.
+  const ARTWORK_CACHE = "private, max-age=604800";
   const resources = new Map();
   const socketOwners = new WeakMap();
   const watchedSockets = new WeakSet();
@@ -373,6 +381,25 @@ export function createMediaService(ctx) {
       item.expires = Date.now() + 12 * 3600000;
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("X-Content-Type-Options", "nosniff");
+      // A page that names a width gets a thumbnail when the browser takes WebP.
+      // If one cannot be made, the original is relayed below as before.
+      const width = item.kind === "artwork" && req.method === "GET" ? artworkWidth(req.query.w) : null;
+      if (width && thumbnails && /image\/webp/.test(String(req.headers.accept || ""))) {
+        const bytes = await thumbnails.thumbnail(item.url, width, async (maxBytes) => {
+          const source = await requestRemote(item.url, { headers: item.headers, allowedPrivateHosts: item.allowedPrivateHosts, timeout: 20000, signal: controller.signal });
+          if (source.statusCode !== 200) { source.resume(); return null; }
+          const parts = [];
+          let size = 0;
+          for await (const chunk of source) {
+            size += chunk.length;
+            if (size > maxBytes) { source.destroy(); return null; }
+            parts.push(chunk);
+          }
+          return Buffer.concat(parts);
+        }, controller.signal).catch(() => null);
+        if (controller.signal.aborted) return;
+        if (bytes) return res.status(200).set({ "Content-Type": "image/webp", "Content-Length": String(bytes.length), "Cache-Control": ARTWORK_CACHE, Vary: "Accept" }).end(bytes);
+      }
       // Adapter inspection and decoder startup read the same playlist back to
       // back. Some live providers require the first segment to be requested
       // before accepting another playlist read. Share that initial snapshot;
@@ -637,6 +664,7 @@ export function createMediaService(ctx) {
       // than its temporary transport URL, so probing and playback agree.
       if (total && /^\d+$/.test(String(total))) res.setHeader('X-Csp-Representation-Id', 'mr1_' + createHash('sha256').update(`tesplay-proxy-v1\0${req.params.token}\0${item.url}\0${total}\0${upstream.headers.etag || ''}\0${upstream.headers['last-modified'] || ''}`).digest('base64url'));
       res.status(upstream.statusCode).setHeader("Content-Type", contentType);
+      if (item.kind === "artwork" && upstream.statusCode === 200) res.setHeader("Cache-Control", ARTWORK_CACHE);
       for (const name of ["content-length", "content-range", "accept-ranges"])
         if (upstream.headers[name]) res.setHeader(name, upstream.headers[name]);
       if (req.method === "HEAD") {
