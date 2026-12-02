@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import ts from "typescript";
-import { artworkWidth, createArtworkThumbnails, imageFormat, thumbnailArguments, ARTWORK_WIDTHS } from "../server/artwork.js";
+import { artworkWidth, createArtworkThumbnails, imageFormat, imageType, thumbnailArguments, ARTWORK_WIDTHS } from "../server/artwork.js";
 import { decryptJSON, encryptJSON, encryptJSONStable } from "../server/security.js";
 import { createStore } from "../server/store.js";
 
@@ -80,9 +80,9 @@ test("a thumbnail is made once, kept on disk and shared by simultaneous requests
   const source = async () => { fetched++; return jpeg; };
   const thumbnails = createArtworkThumbnails({ directory, spawnProcess: ffmpeg.spawnProcess });
   const [a, b] = await Promise.all([thumbnails.thumbnail("https://images.example/1.jpg", 360, source), thumbnails.thumbnail("https://images.example/1.jpg", 360, source)]);
-  assert.deepEqual([a, b], [small, small]);
+  assert.deepEqual([a, b], [{ webp: small }, { webp: small }]);
   assert.deepEqual([fetched, ffmpeg.calls.length], [1, 1], "two requests for one picture convert it once");
-  assert.deepEqual(await thumbnails.thumbnail("https://images.example/1.jpg", 360, source), small);
+  assert.deepEqual(await thumbnails.thumbnail("https://images.example/1.jpg", 360, source), { webp: small });
   assert.deepEqual([fetched, ffmpeg.calls.length], [1, 1], "the next request comes from disk without the provider");
   await thumbnails.thumbnail("https://images.example/1.jpg", 240, source);
   await thumbnails.thumbnail("https://images.example/2.jpg", 360, source);
@@ -91,34 +91,81 @@ test("a thumbnail is made once, kept on disk and shared by simultaneous requests
   assert.ok((await readdir(directory)).every((name) => /^[a-f0-9]{64}\.webp$/.test(name)), "file names reveal nothing about the provider");
   // A restart keeps them.
   const restarted = createArtworkThumbnails({ directory, spawnProcess: () => { throw new Error("must not convert again"); } });
-  assert.deepEqual(await restarted.thumbnail("https://images.example/2.jpg", 360, async () => { throw new Error("must not fetch again"); }), small);
+  assert.deepEqual(await restarted.thumbnail("https://images.example/2.jpg", 360, async () => { throw new Error("must not fetch again"); }), { webp: small });
   // The folder disappearing under a running server is repaired.
   await rm(directory, { recursive: true, force: true });
-  assert.deepEqual(await thumbnails.thumbnail("https://images.example/3.jpg", 360, source), small);
+  assert.deepEqual(await thumbnails.thumbnail("https://images.example/3.jpg", 360, source), { webp: small });
   assert.equal((await readdir(directory)).length, 1);
 });
 
-test("anything that cannot be made smaller falls back to the original", async (t) => {
+test("anything that cannot be made smaller is served as it was fetched, without asking the provider twice", async (t) => {
   const directory = await temporary(t);
-  let clock = 1_000_000;
-  const failing = fakeFfmpeg(() => null);
-  const thumbnails = createArtworkThumbnails({ directory, spawnProcess: failing.spawnProcess, now: () => clock });
-  assert.equal(await thumbnails.thumbnail("https://images.example/broken.jpg", 360, async () => jpeg), null, "FFmpeg failed");
-  assert.equal(await thumbnails.thumbnail("https://images.example/broken.jpg", 360, async () => jpeg), null);
+  let clock = 1_000_000, fetched = 0;
+  const source = async () => { fetched++; return jpeg; };
+  const failing = fakeFfmpeg(() => null), warnings = [];
+  const thumbnails = createArtworkThumbnails({ directory, spawnProcess: failing.spawnProcess, now: () => clock, log: { warn: (message) => warnings.push(message) } });
+  assert.deepEqual(await thumbnails.thumbnail("https://images.example/u/secret-pass/broken.jpg", 360, source), { original: jpeg }, "FFmpeg failed: the picture as fetched");
+  assert.equal(fetched, 1, "fetched once, not again for the fallback");
+  assert.equal(await thumbnails.thumbnail("https://images.example/u/secret-pass/broken.jpg", 360, source), null, "then left to the ordinary relay");
   assert.equal(failing.calls.length, 1, "a picture that failed is not retried straight away");
   clock += 11 * 60000;
-  await thumbnails.thumbnail("https://images.example/broken.jpg", 360, async () => jpeg);
+  await thumbnails.thumbnail("https://images.example/u/secret-pass/broken.jpg", 360, source);
   assert.equal(failing.calls.length, 2, "but is tried again later");
-  assert.equal(await thumbnails.thumbnail("https://images.example/text", 360, async () => Buffer.from("<html>not an image at all</html>")), null, "not an image");
+  assert.deepEqual(warnings, ["Artwork from images.example could not be converted by FFmpeg; the original picture is served instead.", "Artwork from images.example could not be converted by FFmpeg; the original picture is served instead."].slice(0, warnings.length));
+  assert.ok(warnings.length >= 1 && warnings.every((line) => !line.includes("secret-pass")), "the log names the host only, never the address");
+  const html = Buffer.from("<html>not an image at all</html>");
+  assert.deepEqual(await thumbnails.thumbnail("https://images.example/text", 360, async () => html), { original: html }, "not an image: handed back for the caller to judge");
+  assert.equal(imageType(html), null, "and the caller will not serve it as a picture");
+  assert.equal(imageType(jpeg), "image/jpeg");
   assert.equal(await thumbnails.thumbnail("https://images.example/gone", 360, async () => null), null, "the provider had nothing");
-  assert.equal(failing.calls.length, 2, "neither reached FFmpeg");
+  assert.equal(await thumbnails.thumbnail("https://images.example/down", 360, async () => { throw new Error("connect timeout"); }), null, "the provider did not answer");
+  assert.equal(failing.calls.length, 2, "none of those reached FFmpeg");
   const bigger = createArtworkThumbnails({ directory: await temporary(t), spawnProcess: fakeFfmpeg(() => Buffer.alloc(jpeg.length + 1)).spawnProcess });
-  assert.equal(await bigger.thumbnail("https://images.example/tiny.jpg", 360, async () => jpeg), null, "a thumbnail no smaller than the source is not used");
-  const warnings = [], absent = fakeFfmpeg(() => "ENOENT");
-  const without = createArtworkThumbnails({ directory: await temporary(t), spawnProcess: absent.spawnProcess, log: { warn: (message) => warnings.push(message) } });
-  assert.equal(await without.thumbnail("https://images.example/a.jpg", 360, async () => jpeg), null);
+  assert.deepEqual(await bigger.thumbnail("https://images.example/tiny.jpg", 360, async () => jpeg), { original: jpeg }, "a thumbnail no smaller than the source is not used");
+  const absent = fakeFfmpeg(() => "ENOENT"), notes = [];
+  const without = createArtworkThumbnails({ directory: await temporary(t), spawnProcess: absent.spawnProcess, log: { warn: (message) => notes.push(message) } });
+  assert.deepEqual(await without.thumbnail("https://images.example/a.jpg", 360, async () => jpeg), { original: jpeg });
   assert.equal(await without.thumbnail("https://images.example/b.jpg", 360, async () => jpeg), null);
-  assert.deepEqual([absent.calls.length, warnings.length], [1, 1], "without FFmpeg, thumbnails are switched off after one attempt and one warning");
+  assert.deepEqual([absent.calls.length, notes.length], [1, 1], "without FFmpeg, thumbnails are switched off after one attempt and one warning");
+});
+
+test("a provider that never answers delays only its own picture", async (t) => {
+  // The regression this guards against: slow sources used to hold the conversion
+  // queue, so every other picture waited behind them.
+  const directory = await temporary(t), small = Buffer.from("RIFFxxxxWEBP-small");
+  const thumbnails = createArtworkThumbnails({ directory, spawnProcess: fakeFfmpeg(() => small).spawnProcess, concurrency: 2, log: {} });
+  const never = () => new Promise(() => {});
+  const stuck = Array.from({ length: 6 }, (_, index) => thumbnails.thumbnail(`https://dead.example/${index}.png`, 360, never, { waitMs: 150 }));
+  const began = performance.now();
+  const good = await Promise.all(Array.from({ length: 6 }, (_, index) => thumbnails.thumbnail(`https://images.example/${index}.jpg`, 360, async () => jpeg)));
+  assert.ok(good.every((result) => result?.webp), "working pictures are converted");
+  assert.ok(performance.now() - began < 1000, "without waiting for the six that never answer");
+  assert.deepEqual(await Promise.all(stuck), Array(6).fill(null), "which give up after their wait and go to the ordinary relay");
+});
+
+test("a picture never waits long on its thumbnail, and the conversion finishes for next time", async (t) => {
+  const directory = await temporary(t), small = Buffer.from("RIFFxxxxWEBP-small");
+  let finish;
+  const slow = () => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.kill = () => {};
+    child.stdin.resume();
+    finish = () => { child.stdout.write(small); child.stdout.end(); child.emit("close", 0); };
+    return child;
+  };
+  const thumbnails = createArtworkThumbnails({ directory, spawnProcess: slow });
+  let fetched = 0;
+  const source = async () => { fetched++; return jpeg; };
+  const began = performance.now();
+  assert.deepEqual(await thumbnails.thumbnail("https://images.example/slow.jpg", 360, source, { waitMs: 80 }), { original: jpeg }, "still converting: the picture as fetched");
+  assert.ok(performance.now() - began < 600);
+  assert.deepEqual(await thumbnails.thumbnail("https://images.example/slow.jpg", 360, source, { waitMs: 30 }), { original: jpeg }, "a second viewer shares the same conversion");
+  assert.equal(fetched, 1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  finish();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(await thumbnails.thumbnail("https://images.example/slow.jpg", 360, source), { webp: small }, "the thumbnail is there for the next request");
+  assert.equal(fetched, 1);
 });
 
 test("old thumbnails are pruned, least recently used first", async (t) => {
@@ -145,7 +192,7 @@ test("the media proxy serves thumbnails and lets browsers cache artwork", async 
   const thumb = Buffer.from("RIFFxxxxWEBP-thumbnail");
   const ctx = { getProfileId: () => "profile", getConnection: () => null,
     sealMedia: (value) => Buffer.from(JSON.stringify(value)).toString("base64url"), openMedia: (token) => JSON.parse(Buffer.from(token, "base64url").toString()),
-    artworkThumbnails: { thumbnail: async (url, width, fetchSource) => { asked.push([new URL(url).pathname, width]); const source = await fetchSource(1024 * 1024); return source && !url.includes("unconvertible") ? thumb : null; } } };
+    artworkThumbnails: { thumbnail: async (url, width, fetchSource) => { asked.push([new URL(url).pathname, width]); const source = await fetchSource(1024 * 1024).catch(() => null); return !source ? null : url.includes("unconvertible") ? { original: source } : { webp: thumb }; } } };
   const service = createMediaService(ctx), app = express();
   app.use((req, _res, next) => { req.user = { id: req.headers["x-viewer"] || "viewer" }; next(); });
   app.use("/api", (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
@@ -169,10 +216,13 @@ test("the media proxy serves thumbnails and lets browsers cache artwork", async 
   }
   assert.equal(asked.length, 1, "neither asked for a thumbnail");
   const fallback = await fetch(`${base}${service.register(req, null, { url: "http://203.0.113.20/unconvertible.jpg", kind: "artwork" })}?w=360`, { headers: webp });
-  assert.deepEqual([fallback.status, fallback.headers.get("content-type")], [200, "image/jpeg"], "a picture that cannot be made smaller arrives as it is");
-  await fallback.arrayBuffer();
+  assert.deepEqual([fallback.status, fallback.headers.get("content-type"), fallback.headers.get("cache-control")], [200, "image/jpeg", "private, max-age=3600"], "a picture without a thumbnail yet arrives as it is, kept for an hour so the thumbnail can replace it");
+  assert.equal((await fallback.arrayBuffer()).byteLength, jpeg.length);
+  const before = provided;
+  await (await fetch(`${base}${service.register(req, null, { url: "http://203.0.113.20/unconvertible.jpg", kind: "artwork" })}?w=360`, { headers: webp })).arrayBuffer();
+  assert.equal(provided - before, 1, "served from the bytes already fetched: one provider request, not two");
   const missing = await fetch(`${base}${service.register(req, null, { url: "http://203.0.113.20/missing.jpg", kind: "artwork" })}?w=360`, { headers: webp });
-  assert.deepEqual([missing.headers.get("x-tesplay-artwork"), missing.headers.get("cache-control")], ["unavailable", "private, max-age=300"], "a missing picture keeps its short-lived placeholder");
+  assert.deepEqual([missing.headers.get("x-tesplay-artwork"), missing.headers.get("cache-control")], ["unavailable", "private, max-age=60"], "a missing picture gets a placeholder that is asked for again within a minute");
   await missing.arrayBuffer();
   const denied = await fetch(`${base}${poster}?w=360`, { headers: { ...webp, "x-viewer": "someone-else" } });
   assert.equal(denied.status, 404, "another account cannot open the address");
@@ -188,15 +238,17 @@ test("FFmpeg makes a real thumbnail: smaller, WebP, same shape, transparency kep
   const poster = await make(["mandelbrot=size=600x900:rate=1", "-frames:v", "1", "-q:v", "3", "-f", "image2pipe", "-c:v", "mjpeg"]);
   const logo = await make(["color=c=red@0.0:s=400x400,format=rgba,drawbox=x=100:y=100:w=200:h=200:color=white@1.0:t=fill", "-frames:v", "1", "-f", "image2pipe", "-c:v", "png"]);
   const thumbnails = createArtworkThumbnails({ directory });
-  const small = await thumbnails.thumbnail("https://images.example/poster.jpg", 360, async () => poster);
+  const { webp: small } = await thumbnails.thumbnail("https://images.example/poster.jpg", 360, async () => poster);
   assert.ok(small && small.length < poster.length / 4, `a 600x900 poster shrinks to under a quarter (${poster.length} -> ${small?.length})`);
   assert.equal(imageFormat(small), "webp_pipe");
   const probe = async (bytes) => { const file = join(directory, "probe.webp"); await (await import("node:fs/promises")).writeFile(file, bytes); return (await run("ffprobe", ["-v", "error", "-show_entries", "stream=width,height,pix_fmt", "-of", "csv=p=0", file])).stdout.trim(); };
   assert.match(await probe(small), /^360,540,/);
-  const clear = await thumbnails.thumbnail("https://images.example/logo.png", 240, async () => logo);
+  const { webp: clear } = await thumbnails.thumbnail("https://images.example/logo.png", 240, async () => logo);
   assert.ok(clear, "a transparent logo converts");
   assert.match(await probe(clear), /^240,240,yuva420p$/, "with its transparency");
-  assert.equal(await thumbnails.thumbnail("https://images.example/playlist.jpg", 360, async () => Buffer.from("#EXTM3U\nhttp://169.254.169.254/x.ts\n".repeat(4))), null);
+  const playlist = await thumbnails.thumbnail("https://images.example/playlist.jpg", 360, async () => Buffer.from("#EXTM3U\nhttp://169.254.169.254/x.ts\n".repeat(4)));
+  assert.equal(playlist?.webp, undefined, "a playlist posing as an image never reaches FFmpeg");
+  assert.equal(imageType(playlist.original), null);
 });
 
 test("pictures ask for the size they are shown at, the same size everywhere", async () => {
