@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- YouTube phone sign-in works again. YouTube's TV page began answering with about 17 KB of response headers, more than Node's fetch accepts (16 KB), so starting a sign-in failed with a server error. The server now accepts up to 256 KB of response headers on its outgoing requests.
 - The transcoder no longer re-encodes pictures that need no work. A live channel or IPTV title that is already H.264 and light enough for the car mode size passes through untouched (only its sound is converted), a title whose sound plays as it is skips the transcoder altogether, and an H.264 title with AC-3 or DTS sound keeps its full picture. `TRANSCODE_PASSTHROUGH=off` restores converting everything.
 - HDR movies are converted with their colours mapped to ordinary 8-bit, on the GPU where the driver can and on the processor otherwise, instead of coming out grey and flat.
 - Player settings lose the Quality button (IPTV streams have one quality) and playback speed, on the screen and the phone remote. Car mode's off choice is now called Native, in the player and the account default.

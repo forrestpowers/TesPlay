@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import { providerError, validateRemoteUrl } from './media.js';
 import { plainText } from './text.js';
 import { createLiveSession } from './youtube-live.js';
+import { allowLargeResponseHeaders } from './fetch-limits.js';
 
 // Google's documented endpoints for a client you create yourself ("TVs and Limited Input devices").
 const DEVICE_CODE_URL = 'https://oauth2.googleapis.com/device/code';
@@ -261,6 +262,8 @@ export function createInnertubeService({
   sabr = null, sabrMode = env.YOUTUBE_SABR || 'auto', liveSession = createLiveSession,
   resolvedLifetime = 30 * 60000,
 } = {}) {
+  // youtube.com answers with more headers than Node's fetch accepts by default.
+  if (fetchImpl === globalThis.fetch) allowLargeResponseHeaders();
   const pending = new Map(); // connectionId -> device authorization in progress
   const clients = new Map(); // `${connectionId}:${role}` -> { key, promise }; roles: browse (current TV client), player (TV_PLAYER_CLIENT)
   const pages = new Map(); // continuation token -> { feed, userId, connectionId, expires, map }
