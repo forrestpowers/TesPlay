@@ -389,16 +389,17 @@ export function createMediaService(ctx) {
       // was fetched; if it could not be fetched this way, it is relayed below as before.
       const width = item.kind === "artwork" && req.method === "GET" ? artworkWidth(req.query.w) : null;
       if (width && thumbnails && /image\/webp/.test(String(req.headers.accept || ""))) {
-        // The fetch belongs to the thumbnail, not to this request: it has its own
-        // time limit and is shared by everyone asking for the same picture.
+        // The one fetch of this picture, shared by everyone asking for it and with the
+        // same patience as an ordinary relay. It outlives this request, so a viewer
+        // who moves on still leaves the picture ready for next time.
         const result = await thumbnails.thumbnail(item.url, width, async (maxBytes) => {
-          const source = await requestRemote(item.url, { headers: item.headers, allowedPrivateHosts: item.allowedPrivateHosts, timeout: 8000, signal: AbortSignal.timeout(15000) });
-          if (source.statusCode !== 200) { source.resume(); return null; }
+          const source = await requestRemote(item.url, { headers: item.headers, allowedPrivateHosts: item.allowedPrivateHosts, timeout: 45000 });
+          if (source.statusCode !== 200) { source.resume(); throw new Error(`HTTP ${source.statusCode}`); }
           const parts = [];
           let size = 0;
           for await (const chunk of source) {
             size += chunk.length;
-            if (size > maxBytes) { source.destroy(); return null; }
+            if (size > maxBytes) { source.destroy(); throw new Error("larger than 8 MB"); }
             parts.push(chunk);
           }
           return Buffer.concat(parts);
@@ -408,6 +409,9 @@ export function createMediaService(ctx) {
         // Kept for an hour only, so the thumbnail replaces it once it exists.
         const type = result?.original && imageType(result.original);
         if (type) return res.status(200).set({ "Content-Type": type, "Content-Length": String(result.original.length), "Cache-Control": "private, max-age=3600", Vary: "Accept" }).end(result.original);
+        // The provider had no picture: the placeholder, without asking it again.
+        // (A picture of a kind the thumbnailer does not know, such as AVIF, is relayed below.)
+        if (result?.unavailable) return unavailableArtwork(res);
       }
       // Adapter inspection and decoder startup read the same playlist back to
       // back. Some live providers require the first segment to be requested
