@@ -288,6 +288,67 @@ export function carModeTranscoder(url, token, connectHost = "") {
   };
 }
 
+/**
+ * Reads bytes [from, to] of a provider file in order. YouTube sometimes trickles
+ * one connection (2 MB that normally takes 0.4 s taking 15 to 35 s) or closes it
+ * part way; a fresh request for the rest is usually fast again. So a connection
+ * that delivers under `minBytesPerSecond` once `graceMs` of waiting on the
+ * provider has passed, or ends early, is replaced by a request from where it got
+ * to, up to `maxRestarts` times. Time spent waiting for the viewer (back-pressure)
+ * does not count against the provider.
+ *
+ * Resolves with the first response, for its status and headers, and `chunks`,
+ * an async iterable of the bytes, only when that response is a 206 starting at
+ * `from`; otherwise `chunks` is null and the caller handles the response.
+ */
+export async function openSteadyRange(url, { headers = {}, from, to, allowedPrivateHosts, signal, request = requestRemote, graceMs = 700, minBytesPerSecond = 500_000, maxRestarts = 4, now = () => performance.now() } = {}) {
+  const attempt = async (at) => {
+    const own = new AbortController();
+    const response = await request(url, {
+      headers: { ...headers, Range: `bytes=${at}-${to}` }, allowedPrivateHosts, timeout: 45000,
+      signal: signal ? AbortSignal.any([signal, own.signal]) : own.signal,
+    });
+    return { response, own };
+  };
+  const startsAt = (response, at) => response.statusCode === 206 && Number(/^bytes (\d+)-/.exec(String(response.headers["content-range"] || ""))?.[1]) === at;
+  const first = await attempt(from);
+  if (!startsAt(first.response, from)) return { response: first.response, chunks: null };
+  async function* chunks() {
+    let { response, own } = first, at = from, restarts = 0;
+    for (;;) {
+      let received = 0, waited = 0, waitingSince = null, tooSlow = false;
+      const watchdog = setInterval(() => {
+        const waiting = waited + (waitingSince === null ? 0 : now() - waitingSince);
+        if (waiting > graceMs && received * 1000 / waiting < minBytesPerSecond && restarts < maxRestarts && to - at > 64 * 1024) { tooSlow = true; own.abort(); }
+      }, 100);
+      watchdog.unref?.();
+      const reader = response[Symbol.asyncIterator]();
+      try {
+        for (;;) {
+          waitingSince = now();
+          const { value, done } = await reader.next();
+          waited += now() - waitingSince; waitingSince = null;
+          if (done) break;
+          received += value.length; at += value.length;
+          yield value;
+        }
+      } catch (error) {
+        if (signal?.aborted || (!tooSlow && restarts >= maxRestarts)) throw error;
+      } finally {
+        clearInterval(watchdog);
+        if (at <= to) response.destroy();
+      }
+      if (at > to) return;
+      if (signal?.aborted) return;
+      if (restarts >= maxRestarts) throw providerError("The provider ended the stream early.", 502);
+      restarts++;
+      ({ response, own } = await attempt(at));
+      if (!startsAt(response, at)) { response.resume(); throw providerError(`The provider answered HTTP ${response.statusCode} when resuming.`, 502); }
+    }
+  }
+  return { response: first.response, chunks: chunks() };
+}
+
 export function createMediaService(ctx) {
   const remuxer = ctx.audioRemuxer || createAudioRemuxer();
   // Car mode: an optional transcoder service (server/transcoder-service.js),
@@ -748,37 +809,49 @@ export function createMediaService(ctx) {
    * them a round trip later (the playback answer travels to the browser, the engine starts up);
    * by then they are in memory and the pooled connection to the media host is already open.
    */
+  /**
+   * The opening bytes of a YouTube track, fetched while the playback answer travels
+   * to the player. They are handed out as they arrive (see chunkedProxy), so the
+   * player's first read does not wait for the whole prefetch.
+   */
   function prefetchHead(item) {
     const bytes = Math.max(64 * 1024, Number(item.prefetchBytes));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30000);
     timer.unref?.();
-    const promise = (async () => {
-      const upstream = await requestRemote(item.url, {
-        headers: { ...item.headers, Range: `bytes=0-${bytes - 1}` }, allowedPrivateHosts: item.allowedPrivateHosts,
-        timeout: 20000, signal: controller.signal,
+    const head = { buffer: null, size: 0, limit: 0, total: 0, done: false, contentType: "", etag: "", lastModified: "" };
+    let wake = null;
+    const notify = () => { const pending = wake; wake = null; pending?.(); };
+    head.progress = () => new Promise((resolve) => { const previous = wake; wake = () => { previous?.(); resolve(); }; });
+    const ready = (async () => {
+      const { response, chunks } = await openSteadyRange(item.url, {
+        headers: item.headers, from: 0, to: bytes - 1, allowedPrivateHosts: item.allowedPrivateHosts, signal: controller.signal,
       });
-      const match = /^bytes 0-(\d+)\/(\d+)$/.exec(String(upstream.headers["content-range"] || ""));
-      const contentType = String(upstream.headers["content-type"] || "");
-      if (upstream.statusCode !== 206 || !match || !MEDIA_TYPE.test(contentType)) {
-        upstream.resume();
-        if (upstream.statusCode === 403) item.onRefused?.();
+      const match = /^bytes 0-(\d+)\/(\d+)$/.exec(String(response.headers["content-range"] || ""));
+      const contentType = String(response.headers["content-type"] || "");
+      if (!chunks || !match || !MEDIA_TYPE.test(contentType)) {
+        response.resume();
+        if (response.statusCode === 403) item.onRefused?.();
         return null;
       }
-      const parts = [];
-      let size = 0;
-      for await (const chunk of upstream) {
-        size += chunk.length;
-        if (size > bytes) { upstream.destroy(); return null; }
-        parts.push(chunk);
-      }
-      const data = Buffer.concat(parts);
-      if (data.length !== Number(match[1]) + 1) return null;
-      return { data, total: Number(match[2]), contentType, etag: upstream.headers.etag || "", lastModified: upstream.headers["last-modified"] || "" };
-    })().catch(() => null).finally(() => clearTimeout(timer));
+      Object.assign(head, { total: Number(match[2]), limit: Number(match[1]) + 1, contentType, etag: response.headers.etag || "", lastModified: response.headers["last-modified"] || "" });
+      head.buffer = Buffer.allocUnsafe(head.limit);
+      (async () => {
+        try {
+          for await (const chunk of chunks) {
+            const room = head.limit - head.size;
+            chunk.copy(head.buffer, head.size, 0, Math.min(chunk.length, room));
+            head.size += Math.min(chunk.length, room);
+            notify();
+          }
+        } catch { /* Readers fetch whatever the head did not get. */ }
+        head.done = true; clearTimeout(timer); notify();
+      })();
+      return head;
+    })().catch(() => { head.done = true; clearTimeout(timer); notify(); return null; });
     // Only the opening reads need it; do not hold media in memory for the life of the link.
-    setTimeout(() => { if (item.head === promise) item.head = null; }, 120000).unref?.();
-    return promise;
+    setTimeout(() => { if (item.head === ready) item.head = null; }, 120000).unref?.();
+    return ready;
   }
   /**
    * Serve one client range as a sequence of bounded upstream range requests.
@@ -803,32 +876,41 @@ export function createMediaService(ctx) {
       return true;
     };
     const head = item.head ? await item.head : null;
-    if (head && start < head.data.length) {
+    if (head && start < head.limit) {
       total = head.total;
       item.size = total;
       if (start >= total) return res.status(416).set("Content-Range", `bytes */${total}`).end();
       if (!begin(head.contentType, head.etag, head.lastModified)) return;
-      const last = Math.min(requestedEnd ?? total - 1, total - 1, head.data.length - 1);
-      if (!res.write(head.data.subarray(start, last + 1))) await new Promise(resolve => res.once("drain", resolve));
-      position = last + 1;
-      if (position > Math.min(requestedEnd ?? total - 1, total - 1)) return res.end();
+      const stop = Math.min(requestedEnd ?? total - 1, total - 1);
+      // Send the opening bytes as they arrive; whatever the head does not cover is fetched below.
+      while (position <= stop && position < head.limit && !controller.signal.aborted) {
+        if (head.size > position) {
+          const last = Math.min(stop, head.size - 1);
+          if (!res.write(head.buffer.subarray(position, last + 1))) await new Promise(resolve => res.once("drain", resolve));
+          if (res.destroyed) return;
+          position = last + 1;
+          continue;
+        }
+        if (head.done) break;
+        await head.progress();
+      }
+      if (position > stop) return res.end();
     }
-    const fetchChunk = async (from, to) => requestRemote(item.url, {
-      headers: { ...headers, Range: `bytes=${from}-${to}` }, allowedPrivateHosts: item.allowedPrivateHosts,
-      timeout: 45000, signal: controller.signal,
+    const fetchChunk = (from, to) => openSteadyRange(item.url, {
+      headers, from, to, allowedPrivateHosts: item.allowedPrivateHosts, signal: controller.signal,
     });
     while (!controller.signal.aborted) {
       if (total !== undefined && start >= total) return res.status(416).set("Content-Range", `bytes */${total}`).end();
       const last = Math.min(position + chunkBytes - 1, ...[requestedEnd, total === undefined ? undefined : total - 1].filter(n => n !== undefined));
-      let upstream;
+      let upstream, chunks;
       try {
-        upstream = await fetchChunk(position, last);
+        ({ response: upstream, chunks } = await fetchChunk(position, last));
       } catch (error) {
         if (controller.signal.aborted) { if (!res.headersSent) res.destroy(); return; }
         throw error;
       }
       const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(upstream.headers["content-range"] || ""));
-      if (upstream.statusCode !== 206 || !match) {
+      if (upstream.statusCode !== 206 || !match || !chunks) {
         upstream.resume();
         if (upstream.statusCode === 403) item.onRefused?.();
         if (written) { res.destroy(); return; }
@@ -849,9 +931,9 @@ export function createMediaService(ctx) {
       const onAbort = () => upstream.destroy();
       controller.signal.addEventListener("abort", onAbort, { once: true });
       try {
-        for await (const chunk of upstream) {
+        for await (const chunk of chunks) {
           if (!res.write(chunk)) await new Promise(resolve => res.once("drain", resolve));
-          if (res.destroyed) { upstream.destroy(); return; }
+          if (res.destroyed) return;
         }
       } catch (error) {
         // The engine cancels range reads routinely once it has what it needs.
