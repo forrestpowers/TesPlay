@@ -1,5 +1,4 @@
 import { filterLibraryForYouTubeVisibility } from "./youtube-visibility";
-import { sizedArtwork } from './artwork';
 import {
   lazy,
   Suspense,
@@ -508,7 +507,7 @@ export default function Remote({
                         onClick={() => open(item)}
                       >
                         {item.poster ? (
-                          <img src={sizedArtwork(item.poster, 'card')} alt="" />
+                          <img src={item.poster} alt="" />
                         ) : (
                           <Film size={24} />
                         )}
@@ -555,7 +554,7 @@ export default function Remote({
                   {artwork ? (
                     <img
                       key={artwork}
-                      src={sizedArtwork(artwork, 'large')}
+                      src={artwork}
                       alt={`${item?.title} artwork`}
                       onError={(e) => {
                         e.currentTarget.style.display = "none";

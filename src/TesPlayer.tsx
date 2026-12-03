@@ -1,5 +1,4 @@
 import { remotePlayback, type RemotePlayback } from './remote-state';
-import { sizedArtwork } from './artwork';
 import {playbackBufferLimits} from './playback-buffer-limits';
 import { api, clearMediaError, recentMediaError, tesPlayFetch } from './api';
 import SutroIcon from "./SutroIcon";
@@ -317,7 +316,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   }} tabIndex={remoteOnly?-1:0}>
     <div className="tesplayer-picture">
       <canvas ref={canvas} aria-label={`${item.title} video`} />
-      {(!snapshot || snapshot.diagnostics.renderedFrames === 0) && item.poster && <img className="tesplayer-poster" src={sizedArtwork(item.backdrop || item.poster, 'card')} alt="" />}
+      {(!snapshot || snapshot.diagnostics.renderedFrames === 0) && item.poster && <img className="tesplayer-poster" src={item.backdrop || item.poster} alt="" />}
       {item.type === 'audio' && <div className="tesplayer-audio"><Radio size={48} /><span>{item.title}</span></div>}
       {!remoteOnly&&<div className="tesplayer-touch-zones"><div aria-hidden="true" onPointerUp={e=>tap('left',e.pointerType)} onDoubleClick={()=>{if(performance.now()-lastTouchSeek.current>500)skip('left');}}/><div aria-hidden="true" onPointerUp={e=>tap('right',e.pointerType)} onDoubleClick={()=>{if(performance.now()-lastTouchSeek.current>500)skip('right');}}/></div>}
       {seekFeedback&&<div key={seekFeedback.key} className={`seek-feedback ${seekFeedback.side}`} role="status">{seekFeedback.side==='right'?<><ChevronRight/><ChevronRight/><ChevronRight/></>:<><ChevronLeft/><ChevronLeft/><ChevronLeft/></>}<span>{seekFeedback.seconds} seconds</span></div>}

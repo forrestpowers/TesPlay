@@ -10,7 +10,6 @@ import { categoryLoaded, isIptv } from './iptv-selection.js';
 import {
   loadEncryptionKey,
   encryptJSON,
-  encryptJSONStable,
   decryptJSON,
   hashToken,
   httpError,
@@ -322,10 +321,9 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
       db.prepare('INSERT INTO provider_catalog_cache(connection_id,resource,fingerprint,encrypted_value,stored_at) VALUES(?,?,?,?,?) ON CONFLICT(connection_id,resource) DO UPDATE SET fingerprint=excluded.fingerprint,encrypted_value=excluded.encrypted_value,stored_at=excluded.stored_at').run(connectionId, resource, fingerprint, encrypted, Date.now());
       db.prepare("DELETE FROM provider_catalog_cache WHERE connection_id=? AND resource IN (SELECT resource FROM provider_catalog_cache WHERE connection_id=? AND resource LIKE 'series:%' ORDER BY stored_at DESC LIMIT -1 OFFSET 128)").run(connectionId,connectionId);
     },
-    // The same artwork gets the same address every time, so browsers can cache it.
     sealMedia(value) {
       const sealed = Buffer.from(
-        encryptJSONStable(value, key, "media-resource:v1"),
+        encryptJSON(value, key, "media-resource:v1"),
         "base64",
       ).toString("base64url");
       if (sealed.length > 20_000)

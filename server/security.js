@@ -5,7 +5,6 @@ import {
   createHash,
   createCipheriv,
   createDecipheriv,
-  createHmac,
 } from "node:crypto";
 import { promisify } from "node:util";
 import { mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
@@ -94,30 +93,12 @@ export function loadEncryptionKey(dataDir, providedKey) {
   return key;
 }
 
-/**
- * Encrypts like encryptJSON, but the same value always gives the same text, so
- * an address built from it stays the same between requests and a browser can
- * cache what it points to. The nonce is a keyed digest of the value itself:
- * equal values share it, different values (in practice) never do, which is all
- * AES-GCM needs. It reveals only that two results hold the same value.
- * decryptJSON opens both kinds.
- */
-export function encryptJSONStable(value, key, scope) {
-  const text = JSON.stringify(value);
-  const nonceKey = createHmac("sha256", key).update("tesplay stable nonce v1").digest();
-  const nonce = createHmac("sha256", nonceKey).update(scope).update("\0").update(text).digest().subarray(0, 12);
-  return encryptText(text, key, scope, nonce);
-}
-
 export function encryptJSON(value, key, scope) {
-  return encryptText(JSON.stringify(value), key, scope, randomBytes(12));
-}
-
-function encryptText(text, key, scope, nonce) {
+  const nonce = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, nonce);
   cipher.setAAD(Buffer.from(scope));
   const encrypted = Buffer.concat([
-    cipher.update(text, "utf8"),
+    cipher.update(JSON.stringify(value), "utf8"),
     cipher.final(),
   ]);
   return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString(

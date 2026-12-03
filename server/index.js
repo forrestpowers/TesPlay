@@ -146,7 +146,6 @@ export async function createApp(options = {}) {
   const ctx = {
     ...connections,
     db: store.db,
-    dataDir: options.dataDir ?? process.env.DATA_DIR ?? resolve(rootDir, "data"),
     requireAuth,
     getProfileId,
     libraryState: (req) => visibleLibrary(req),
