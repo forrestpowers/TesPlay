@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The bottom bar shows the Movies and Series icons when those tabs are selected. Those buttons appear only after the IPTV connection loads, and the selection highlight drew icons from a set prepared before they existed, so it showed an empty dark capsule.
+- Removed the poster thumbnails and artwork caching added earlier this week; posters and logos are relayed from the provider as before.
 - YouTube starts and seeks no longer stall for 10 to 35 s. YouTube sometimes trickles one connection to a datacenter server, or closes it part way, and TesPlay waited it out, holding back even the first bytes until the whole 2 MB opening read had arrived. Each YouTube read now watches its speed and, if it falls under 4 Mbps or ends early, continues from where it got to on a fresh connection; the opening bytes reach the player as they arrive. Measured against real YouTube from a datacenter address: worst start 15.4 s before and 3.8 s after, worst seek 11.9 s before and 4.9 s after.
 - YouTube phone sign-in works again. YouTube's TV page began answering with about 17 KB of response headers, more than Node's fetch accepts (16 KB), so starting a sign-in failed with a server error. The server now accepts up to 256 KB of response headers on its outgoing requests.
 - The transcoder no longer re-encodes pictures that need no work. A live channel or IPTV title that is already H.264 and light enough for the car mode size passes through untouched (only its sound is converted), a title whose sound plays as it is skips the transcoder altogether, and an H.264 title with AC-3 or DTS sound keeps its full picture. `TRANSCODE_PASSTHROUGH=off` restores converting everything.

@@ -5,12 +5,20 @@ import { glassFragment, glassVertex } from './glass-shaders';
 const colors = ['#ffffff', '#ffb084'] as const;
 type IconCache = Map<string, HTMLImageElement>;
 
-function loadIcons(root: HTMLElement, cache: IconCache) {
-  return Promise.all([...root.querySelectorAll<SVGSVGElement>('button svg')].flatMap(svg => colors.map(color => new Promise<void>(resolve => {
+const pending = new WeakMap<IconCache, Set<string>>();
+/** Rasterize each button icon in both colors. Icons already cached or loading are skipped, so buttons added later (Movies and Series appear once connections load) are picked up. */
+function loadIcons(svgs: Iterable<SVGSVGElement>, cache: IconCache) {
+  const loading = pending.get(cache) ?? new Set<string>(); pending.set(cache, loading);
+  return Promise.all([...svgs].flatMap(svg => colors.map(color => new Promise<void>(resolve => {
+    const key = svg.outerHTML + color;
+    if (cache.has(key) || loading.has(key)) return resolve();
+    loading.add(key);
     const clone = svg.cloneNode(true) as SVGSVGElement;
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg'); clone.setAttribute('width', '48'); clone.setAttribute('height', '48');
     clone.removeAttribute('class'); clone.setAttribute('style', `color:${color};fill:none;stroke:${color}`);
-    const image = new Image(); image.onload = () => { cache.set(svg.outerHTML + color, image); resolve(); }; image.onerror = () => resolve();
+    const image = new Image();
+    image.onload = () => { loading.delete(key); cache.set(key, image); resolve(); };
+    image.onerror = () => resolve(); // Stays in `loading`, so a broken icon is not retried on every paint.
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(clone));
   }))));
 }
@@ -26,7 +34,7 @@ class GlassSurface {
   private ui = document.createElement('canvas');
   private valid = true;
 
-  constructor(private element: HTMLElement, private root: HTMLElement, private lens: boolean, private icons: IconCache) {
+  constructor(private element: HTMLElement, private root: HTMLElement, private lens: boolean, private icons: IconCache, private missing: (svg: SVGSVGElement) => void) {
     this.canvas.className = 'glass-optics'; this.canvas.setAttribute('aria-hidden', 'true');
     const gl = this.canvas.getContext('webgl', { alpha: true, premultipliedAlpha: false, antialias: true });
     if (!gl) throw new Error('Optical backdrop is unavailable'); this.gl = gl;
@@ -72,7 +80,7 @@ class GlassSurface {
       const svg = button.querySelector('svg'); if (!svg || button.closest('[inert]') || getComputedStyle(button).visibility === 'hidden') return;
       const active = button.dataset.glassPreview !== undefined ? button.dataset.glassPreview === 'true' : button.dataset.navigationKey === this.root.dataset.glassCurrent;
       const color = active ? colors[1] : colors[0], icon = this.icons.get(svg.outerHTML + color), r = svg.getBoundingClientRect();
-      if (icon) ctx.drawImage(icon, r.left - rect.left, r.top - rect.top, r.width, r.height);
+      if (icon) ctx.drawImage(icon, r.left - rect.left, r.top - rect.top, r.width, r.height); else this.missing(svg);
       const label = button.querySelector<HTMLElement>('.navigation-label');
       if (label) {
         const lr = label.getBoundingClientRect(), style = getComputedStyle(label);
@@ -130,14 +138,17 @@ export class GlassOptics {
   }
   private async initialize() {
     if (this.transparency.matches || this.contrast.matches) return;
-    await loadIcons(this.root, this.icons);
+    await loadIcons(this.root.querySelectorAll<SVGSVGElement>('button svg'), this.icons);
     if (this.disposed || this.surfaces.length || this.transparency.matches || this.contrast.matches) return;
-    try { this.surfaces.push(new GlassSurface(this.root, this.root, false, this.icons)); this.surfaces.push(new GlassSurface(this.lens, this.root, true, this.icons)); this.invalidate(); }
+    try { this.surfaces.push(new GlassSurface(this.root, this.root, false, this.icons, this.missingIcon)); this.surfaces.push(new GlassSurface(this.lens, this.root, true, this.icons, this.missingIcon)); this.invalidate(); }
     catch { this.surfaces.forEach(surface => surface.destroy()); this.surfaces = []; }
   }
   private preference = () => {
     this.surfaces.forEach(surface => surface.destroy()); this.surfaces = [];
     void this.initialize();
+  };
+  private missingIcon = (svg: SVGSVGElement) => {
+    void loadIcons([svg], this.icons).then(() => { if (!this.disposed) this.invalidate(); });
   };
   invalidate = () => { this.dirty = true; this.paint(); };
   paint = () => {
