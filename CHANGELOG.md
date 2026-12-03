@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- IPTV movie and series posters hosted on TMDB (`image.tmdb.org`) are fetched at card size (342 px wide) instead of the provider's full-size original: about 15 KB per poster instead of 100 to 500 KB. Episode pictures use TMDB's 300 px size, and a series' details page shows its TMDB backdrop (1280 px) instead of an enlarged poster. Pictures on other hosts are unchanged.
 - The bottom bar shows the Movies and Series icons when those tabs are selected. Those buttons appear only after the IPTV connection loads, and the selection highlight drew icons from a set prepared before they existed, so it showed an empty dark capsule.
 - Removed the poster thumbnails and artwork caching added earlier this week; posters and logos are relayed from the provider as before.
 - YouTube starts and seeks no longer stall for 10 to 35 s. YouTube sometimes trickles one connection to a datacenter server, or closes it part way, and TesPlay waited it out, holding back even the first bytes until the whole 2 MB opening read had arrived. Each YouTube read now watches its speed and, if it falls under 4 Mbps or ends early, continues from where it got to on a fresh connection; the opening bytes reach the player as they arrive. Measured against real YouTube from a datacenter address: worst start 15.4 s before and 3.8 s after, worst seek 11.9 s before and 4.9 s after.

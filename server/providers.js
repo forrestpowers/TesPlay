@@ -138,6 +138,25 @@ const episodeNumber = (value, fallback) => {
     : fallback;
 };
 
+/**
+ * TMDB serves every picture in several widths, named in the address (/t/p/<size>/<file>).
+ * Providers usually link the full-size original (often 0.2 to 0.5 MB); cards need far less.
+ * Other addresses are returned unchanged.
+ */
+export function tmdbSized(url, size) {
+  if (!url || typeof url !== "string") return url;
+  try {
+    const u = new URL(url);
+    if (u.hostname !== "image.tmdb.org") return url;
+    const match = /^\/t\/p\/[^/]+\/([^/]+)$/.exec(u.pathname);
+    if (!match) return url;
+    u.pathname = `/t/p/${size}/${match[1]}`;
+    return u.toString();
+  } catch { return url; }
+}
+export const TMDB_CARD = "w342", TMDB_STILL = "w300", TMDB_BACKDROP = "w1280";
+const firstUrl = (value) => (Array.isArray(value) ? value : [value]).find((v) => typeof v === "string" && /^https?:\/\//i.test(v));
+
 export function parseXtreamEpisodes(data, connectionId) {
   const seriesId = numeric(data.series_id || data.info?.series_id || "0");
   const items = Object.entries(data.episodes || {}).flatMap(
@@ -168,7 +187,7 @@ export function parseXtreamEpisodes(data, connectionId) {
             description: cleanText(episode.info?.plot),
             duration: Number(episode.info?.duration_secs) || undefined,
             category: `Season ${seasonNumber}`,
-            poster: episode.info?.movie_image || data.info?.cover,
+            poster: episode.info?.movie_image ? tmdbSized(episode.info.movie_image, TMDB_STILL) : tmdbSized(data.info?.cover, TMDB_CARD),
           },
         ];
       }),
@@ -470,7 +489,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
                   title: cleanText(x.name),
                   addedAt: mediaDate(x.added || x.last_modified),
                   type: k,
-                  poster: x.stream_icon || x.cover,
+                  poster: k === "live" ? x.stream_icon : tmdbSized(x.stream_icon || x.cover, TMDB_CARD),
+                  ...(k === "series" && firstUrl(x.backdrop_path) ? { backdrop: tmdbSized(firstUrl(x.backdrop_path), TMDB_BACKDROP) } : {}),
                   description: cleanText(x.plot),
                   year: String(x.year || x.releaseDate?.slice(0, 4) || ""),
                   category: `${k}:${String(x.category_id ?? "")}`,
@@ -494,6 +514,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         paged.items = paged.items.map((item) => ({
           ...item,
           poster: art(req, c, item.poster),
+          ...(item.backdrop ? { backdrop: art(req, c, item.backdrop) } : {}),
         }));
         const categories = (
           await Promise.all(

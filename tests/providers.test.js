@@ -15,6 +15,7 @@ import {
   parseM3U,
   paginate,
   parseXtreamEpisodes,
+  tmdbSized,
 } from "../server/providers.js";
 import {
   addressClass,
@@ -664,4 +665,28 @@ test("a YouTube size chosen in the player reaches InnerTube and yt-dlp, and the 
   assert.equal(fallback.youtubeHeight, 480);
   assert.ok(fallback.youtubeQualities.every((size) => size.upTo), 'yt-dlp cannot list sizes, so the choices are ceilings');
   assert.deepEqual(asked, [['innertube', 'abcdefghijk', 1080], ['innertube', 'abcdefghijk', undefined], ['innertube', 'zzzzzzzzzzz', 480], ['yt-dlp', 'zzzzzzzzzzz', 480]]);
+});
+
+test('TMDB pictures are asked for at the size they are shown; other addresses are left alone',()=>{
+  assert.equal(tmdbSized('https://image.tmdb.org/t/p/original/abc.jpg','w342'),'https://image.tmdb.org/t/p/w342/abc.jpg');
+  assert.equal(tmdbSized('https://image.tmdb.org/t/p/w600_and_h900_bestv2/abc.jpg','w342'),'https://image.tmdb.org/t/p/w342/abc.jpg');
+  assert.equal(tmdbSized('http://image.tmdb.org/t/p/w500/abc.jpg?x=1','w300'),'http://image.tmdb.org/t/p/w300/abc.jpg?x=1');
+  for(const other of ['https://images.example/t/p/original/abc.jpg','https://image.tmdb.org/other/abc.jpg','not a url','',undefined])
+    assert.equal(tmdbSized(other,'w342'),other);
+});
+test('IPTV series carry a TMDB backdrop for their details page, and episodes use still-sized pictures',async t=>{
+  const f=await fixture(t,{remoteData:async input=>{
+    const action=new URL(input).searchParams.get('action');
+    if(action==='get_series')return [
+      {series_id:1,name:'With backdrop',cover:'https://image.tmdb.org/t/p/original/c.jpg',backdrop_path:['https://image.tmdb.org/t/p/original/b.jpg']},
+      {series_id:2,name:'Without backdrop',cover:'https://image.tmdb.org/t/p/original/d.jpg',backdrop_path:[]},
+    ];
+    return [];
+  }});
+  const id=f.add('xtream',{url:'https://iptv.example',username:'user',password:'secret'});
+  const body=await(await f.request(`/api/catalog?connectionId=${id}&kind=series`)).json();
+  const byId=Object.fromEntries(body.items.map(i=>[i.id,i]));
+  assert.match(byId['1'].backdrop,/^\/api\/media\/a_/);assert.equal(byId['2'].backdrop,undefined);
+  const [episode]=parseXtreamEpisodes({series_id:1,info:{name:'Show',cover:'https://image.tmdb.org/t/p/original/c.jpg'},episodes:{1:[{id:5,episode_num:1,info:{movie_image:'https://image.tmdb.org/t/p/original/e.jpg'}}]}},'c');
+  assert.equal(episode.poster,'https://image.tmdb.org/t/p/w300/e.jpg');
 });
