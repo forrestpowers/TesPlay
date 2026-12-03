@@ -37,7 +37,7 @@ test('unavailable artwork has a private placeholder while denied viewers and fai
   const video=service.register(req,null,{url:'https://unavailable-artwork.invalid/private-fixture-token',kind:'direct-file'});
   try {
     const response=await fetch(base+image);assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/image\/svg\+xml/);
-    assert.equal(response.headers.get('x-tesplay-artwork'),'unavailable');assert.equal(response.headers.get('cache-control'),'private, max-age=60');
+    assert.equal(response.headers.get('x-tesplay-artwork'),'unavailable');assert.equal(response.headers.get('cache-control'),'private, max-age=300');
     assert.ok(!(await response.text()).includes('private-fixture-token'));
     assert.equal((await fetch(base+image,{headers:{'x-viewer':'another-viewer'}})).status,404);
     const failed=await fetch(base+video);assert.equal(failed.status,502);const error=await failed.text();assert.match(error,/could not be resolved/);assert.ok(!error.includes('private-fixture-token'));

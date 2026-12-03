@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { availableParallelism } from "node:os";
 
 // Posters and channel logos arrive at the provider's full size (often 600x900
 // and 100 KB or more) and are shown at a fraction of it. A thumbnail at the
@@ -44,17 +43,17 @@ export function thumbnailArguments(format, width) {
 }
 
 const MISSING = Symbol("ffmpeg missing");
-const WAITING = Symbol("still converting");
-function convert(ffmpeg, spawnProcess, source, format, width) {
+function convert(ffmpeg, spawnProcess, source, format, width, signal) {
   return new Promise((resolve) => {
     let child;
     try { child = spawnProcess(ffmpeg, thumbnailArguments(format, width), { stdio: ["pipe", "pipe", "ignore"], windowsHide: true }); }
     catch { return resolve(null); }
     const parts = [];
     let size = 0, done = false;
-    const finish = (value) => { if (done) return; done = true; clearTimeout(timer); resolve(value); };
+    const finish = (value) => { if (done) return; done = true; clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(value); };
     const stop = () => { child.kill("SIGKILL"); finish(null); };
     const timer = setTimeout(stop, 15000);
+    signal?.addEventListener("abort", stop, { once: true });
     // FFmpeg is not installed: say so, so thumbnails are not attempted again.
     child.once("error", (error) => finish(error?.code === "ENOENT" ? MISSING : null));
     child.stdout.on("data", (chunk) => { size += chunk.length; if (size > MAX_OUTPUT_BYTES) stop(); else parts.push(chunk); });
@@ -64,43 +63,21 @@ function convert(ffmpeg, spawnProcess, source, format, width) {
   });
 }
 
-/** The content type of an image FFmpeg can read, for relaying the original bytes. */
-export function imageType(bytes) {
-  return { jpeg_pipe: "image/jpeg", png_pipe: "image/png", webp_pipe: "image/webp", gif_pipe: "image/gif" }[imageFormat(bytes)] || null;
-}
-
 /**
- * `thumbnail(url, width, fetchSource, { waitMs })` resolves to
- * `{ webp }` (the thumbnail), `{ original }` (the picture as fetched, when a
- * thumbnail is not ready within `waitMs` or cannot be made) or null (the
- * source could not be fetched; the caller relays it its usual way).
- *
- * A picture never waits on other pictures' providers: each source is fetched
- * on its own, and only FFmpeg's short run is queued. A conversion carries on
- * after its request has been answered or abandoned, so the next request finds
- * the thumbnail on disk.
+ * `thumbnail(url, width, fetchSource, signal)` resolves to WebP bytes, or null
+ * when the picture cannot be made smaller (unknown format, FFmpeg missing, the
+ * source unavailable); the caller then relays the original.
  */
-export function createArtworkThumbnails({ directory, ffmpeg = process.env.FFMPEG_PATH || "ffmpeg", spawnProcess = spawn, concurrency = Math.min(4, Math.max(2, availableParallelism())), maxFiles = 20000, now = Date.now, log = console } = {}) {
+export function createArtworkThumbnails({ directory, ffmpeg = process.env.FFMPEG_PATH || "ffmpeg", spawnProcess = spawn, concurrency = 3, maxFiles = 20000, now = Date.now, log = console } = {}) {
   const pending = new Map();
-  // Sources that could not be fetched or converted are not tried again for a while.
+  // Sources that could not be converted are not tried again for a while.
   const failed = new Map();
-  const reported = new Map();
   let ready = null, running = 0, written = 0, missing = false;
   const queue = [];
   const slot = () => new Promise((resolve) => { if (running < concurrency) { running++; resolve(); } else queue.push(resolve); });
   const release = () => { const next = queue.shift(); if (next) next(); else running--; };
   const prepare = () => (ready ??= mkdir(directory, { recursive: true }).then(() => true, () => false));
   const file = (key) => path.join(directory, `${key}.webp`);
-  /** One line per image host every ten minutes; the host only, never the address. */
-  const report = (url, reason) => {
-    let host = "an image host";
-    try { host = new URL(url).host; } catch { /* Keep the generic name. */ }
-    const last = reported.get(host);
-    if (last && now() - last < 10 * 60000) return;
-    if (reported.size > 500) reported.clear();
-    reported.set(host, now());
-    log.warn?.(`Artwork from ${host} ${reason}; the original picture is served instead.`);
-  };
   /** Removes thumbnails unused for a month, then the least recently used beyond the limit. */
   async function prune() {
     try {
@@ -110,46 +87,32 @@ export function createArtworkThumbnails({ directory, ffmpeg = process.env.FFMPEG
       await Promise.all(old.map((entry) => rm(path.join(directory, entry.name), { force: true })));
     } catch { /* The cache is only a cache. */ }
   }
-  function start(key, url, width, fetchSource) {
-    const job = { source: null, done: null };
-    job.done = (async () => {
-      try {
-        // Outside the queue: a provider that is slow or never answers delays only its own picture.
-        job.source = await fetchSource(MAX_SOURCE_BYTES).catch(() => null);
-        if (!job.source) { report(url, "could not be fetched"); return null; }
-        const format = imageFormat(job.source);
-        if (!format) return null;
-        await slot();
-        let output;
-        try { output = await convert(ffmpeg, spawnProcess, job.source, format, width); }
-        finally { release(); }
-        if (output === MISSING) {
-          if (!missing) { missing = true; log.warn?.("Artwork thumbnails are off: FFmpeg was not found. Pictures are served at their original size."); }
-          return null;
-        }
-        if (!output) { report(url, "could not be converted by FFmpeg"); return null; }
-        // A thumbnail that is no smaller than the source is not worth keeping.
-        if (output.length >= job.source.length) return null;
-        // Keeping it is best effort: a thumbnail that cannot be saved is still served.
-        const save = async () => {
-          const temporary = `${file(key)}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-          await writeFile(temporary, output);
-          await rename(temporary, file(key));
-        };
-        await save().catch(async () => { await mkdir(directory, { recursive: true }); await save(); }).catch(() => {});
-        if (++written % 500 === 0) void prune();
-        return output;
-      } catch { return null; }
-    })();
-    job.done.then((result) => {
-      pending.delete(key);
-      if (result) return;
-      if (failed.size > 5000) failed.clear();
-      failed.set(key, now() + 10 * 60000);
-    });
-    return job;
+  async function make(key, url, width, fetchSource, signal) {
+    await slot();
+    try {
+      const source = await fetchSource(MAX_SOURCE_BYTES);
+      const format = source && imageFormat(source);
+      if (!format || signal?.aborted) return null;
+      const output = await convert(ffmpeg, spawnProcess, source, format, width, signal);
+      if (output === MISSING) {
+        if (!missing) { missing = true; log.warn?.("Artwork thumbnails are off: FFmpeg was not found. Pictures are served at their original size."); }
+        return null;
+      }
+      if (!output) return null;
+      // A thumbnail that is no smaller than the source is not worth keeping.
+      if (output.length >= source.length) return null;
+      // Keeping it is best effort: a thumbnail that cannot be saved is still served.
+      const save = async () => {
+        const temporary = `${file(key)}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+        await writeFile(temporary, output);
+        await rename(temporary, file(key));
+      };
+      await save().catch(async () => { await mkdir(directory, { recursive: true }); await save(); }).catch(() => {});
+      if (++written % 500 === 0) void prune();
+      return output;
+    } catch { return null; } finally { release(); }
   }
-  async function thumbnail(url, width, fetchSource, { waitMs = 2500 } = {}) {
+  async function thumbnail(url, width, fetchSource, signal) {
     if (!(await prepare()) || missing) return null;
     const key = createHash("sha256").update(`${width}\0${url}`).digest("hex");
     const refused = failed.get(key);
@@ -158,16 +121,19 @@ export function createArtworkThumbnails({ directory, ffmpeg = process.env.FFMPEG
       const cached = await readFile(file(key));
       // Mark it used, so pruning keeps what is still being shown.
       void utimes(file(key), new Date(now()), new Date(now())).catch(() => {});
-      return { webp: cached };
+      return cached;
     } catch { /* Not made yet. */ }
     let job = pending.get(key);
-    if (!job) { job = start(key, url, width, fetchSource); pending.set(key, job); }
-    let timer;
-    const result = await Promise.race([job.done, new Promise((resolve) => { timer = setTimeout(() => resolve(WAITING), waitMs); })]);
-    clearTimeout(timer);
-    if (result && result !== WAITING) return { webp: result };
-    // Not ready in time, or not convertible: the picture as fetched, without asking the provider again.
-    return job.source ? { original: job.source } : null;
+    if (!job) {
+      job = make(key, url, width, fetchSource, signal).finally(() => pending.delete(key));
+      pending.set(key, job);
+    }
+    const result = await job;
+    if (!result && !signal?.aborted) {
+      if (failed.size > 5000) failed.clear();
+      failed.set(key, now() + 10 * 60000);
+    }
+    return result;
   }
-  return { thumbnail, prune, get pending() { return pending.size; }, get concurrency() { return concurrency; } };
+  return { thumbnail, prune, get pending() { return pending.size; } };
 }

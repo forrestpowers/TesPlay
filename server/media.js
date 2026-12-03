@@ -6,7 +6,7 @@ import { randomBytes, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { createAudioRemuxer } from "./audio-remux.js";
-import { artworkWidth, createArtworkThumbnails, imageType } from "./artwork.js";
+import { artworkWidth, createArtworkThumbnails } from "./artwork.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -355,9 +355,8 @@ export function createMediaService(ctx) {
   // usually on a machine with a GPU, converts live channels to 720p30.
   const transcoder = carModeTranscoder(ctx.transcoderUrl ?? process.env.TRANSCODER_URL, ctx.transcoderToken ?? process.env.TRANSCODER_TOKEN, ctx.transcoderConnectHost ?? process.env.TRANSCODER_CONNECT_HOST);
   // Posters and logos at the size a page asks for, made once and kept on disk.
-  // ARTWORK_THUMBNAILS=off relays every picture at its original size.
   const thumbnails = ctx.artworkThumbnails === undefined
-    ? process.env.ARTWORK_THUMBNAILS === "off" ? null : createArtworkThumbnails({ directory: path.resolve(ctx.dataDir || process.env.DATA_DIR || "data", "artwork-cache") })
+    ? createArtworkThumbnails({ directory: path.resolve(ctx.dataDir || process.env.DATA_DIR || "data", "artwork-cache") })
     : ctx.artworkThumbnails;
   // An artwork address is the same every time (see sealMedia), so the browser may keep it.
   const ARTWORK_CACHE = "private, max-age=604800";
@@ -365,9 +364,7 @@ export function createMediaService(ctx) {
   const socketOwners = new WeakMap();
   const watchedSockets = new WeakSet();
   const unavailableArtwork = (res) => res.status(200)
-    // Kept briefly: the address no longer changes between visits, so a picture
-    // that was only unavailable for a moment must be asked for again soon.
-    .set("Cache-Control", "private, max-age=60")
+    .set("Cache-Control", "private, max-age=300")
     .set("X-TesPlay-Artwork", "unavailable")
     .type("image/svg+xml")
     .send('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="720" viewBox="0 0 480 720"><rect width="480" height="720" fill="#17202b"/><g transform="translate(192 312)" fill="none" stroke="#64758a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="12" width="88" height="72" rx="10"/><path d="M36 12v72m24-72v72M4 36h32m24 0h32M4 60h32m24 0h32"/></g></svg>');
@@ -446,14 +443,11 @@ export function createMediaService(ctx) {
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("X-Content-Type-Options", "nosniff");
       // A page that names a width gets a thumbnail when the browser takes WebP.
-      // While one is being made (or if it cannot be), the picture is sent as it
-      // was fetched; if it could not be fetched this way, it is relayed below as before.
+      // If one cannot be made, the original is relayed below as before.
       const width = item.kind === "artwork" && req.method === "GET" ? artworkWidth(req.query.w) : null;
       if (width && thumbnails && /image\/webp/.test(String(req.headers.accept || ""))) {
-        // The fetch belongs to the thumbnail, not to this request: it has its own
-        // time limit and is shared by everyone asking for the same picture.
-        const result = await thumbnails.thumbnail(item.url, width, async (maxBytes) => {
-          const source = await requestRemote(item.url, { headers: item.headers, allowedPrivateHosts: item.allowedPrivateHosts, timeout: 8000, signal: AbortSignal.timeout(15000) });
+        const bytes = await thumbnails.thumbnail(item.url, width, async (maxBytes) => {
+          const source = await requestRemote(item.url, { headers: item.headers, allowedPrivateHosts: item.allowedPrivateHosts, timeout: 20000, signal: controller.signal });
           if (source.statusCode !== 200) { source.resume(); return null; }
           const parts = [];
           let size = 0;
@@ -463,12 +457,9 @@ export function createMediaService(ctx) {
             parts.push(chunk);
           }
           return Buffer.concat(parts);
-        }).catch(() => null);
+        }, controller.signal).catch(() => null);
         if (controller.signal.aborted) return;
-        if (result?.webp) return res.status(200).set({ "Content-Type": "image/webp", "Content-Length": String(result.webp.length), "Cache-Control": ARTWORK_CACHE, Vary: "Accept" }).end(result.webp);
-        // Kept for an hour only, so the thumbnail replaces it once it exists.
-        const type = result?.original && imageType(result.original);
-        if (type) return res.status(200).set({ "Content-Type": type, "Content-Length": String(result.original.length), "Cache-Control": "private, max-age=3600", Vary: "Accept" }).end(result.original);
+        if (bytes) return res.status(200).set({ "Content-Type": "image/webp", "Content-Length": String(bytes.length), "Cache-Control": ARTWORK_CACHE, Vary: "Accept" }).end(bytes);
       }
       // Adapter inspection and decoder startup read the same playlist back to
       // back. Some live providers require the first segment to be requested
