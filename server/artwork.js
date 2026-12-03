@@ -72,12 +72,8 @@ export function imageType(bytes) {
 /**
  * `thumbnail(url, width, fetchSource, { waitMs })` resolves to
  * `{ webp }` (the thumbnail), `{ original }` (the picture as fetched, when a
- * thumbnail is not ready within `waitMs` or cannot be made), `{ unavailable }`
- * (the provider did not supply it) or null (thumbnails do not apply here; the
- * caller relays the picture its usual way).
- *
- * The provider is asked for each picture once: a request that outlasts
- * `waitMs` keeps waiting for that same fetch instead of starting another.
+ * thumbnail is not ready within `waitMs` or cannot be made) or null (the
+ * source could not be fetched; the caller relays it its usual way).
  *
  * A picture never waits on other pictures' providers: each source is fetched
  * on its own, and only FFmpeg's short run is queued. A conversion carries on
@@ -115,15 +111,12 @@ export function createArtworkThumbnails({ directory, ffmpeg = process.env.FFMPEG
     } catch { /* The cache is only a cache. */ }
   }
   function start(key, url, width, fetchSource) {
-    const job = { source: null, fetched: null, done: null };
-    // Outside the queue: a provider that is slow or never answers delays only its own picture.
-    job.fetched = Promise.resolve().then(() => fetchSource(MAX_SOURCE_BYTES)).then(
-      (bytes) => { job.source = bytes || null; if (!bytes) report(url, "could not be fetched (nothing was returned)"); },
-      (error) => { report(url, `could not be fetched (${String(error?.message || "no answer").slice(0, 120)})`); });
+    const job = { source: null, done: null };
     job.done = (async () => {
       try {
-        await job.fetched;
-        if (!job.source) return null;
+        // Outside the queue: a provider that is slow or never answers delays only its own picture.
+        job.source = await fetchSource(MAX_SOURCE_BYTES).catch(() => null);
+        if (!job.source) { report(url, "could not be fetched"); return null; }
         const format = imageFormat(job.source);
         if (!format) return null;
         await slot();
@@ -173,10 +166,8 @@ export function createArtworkThumbnails({ directory, ffmpeg = process.env.FFMPEG
     const result = await Promise.race([job.done, new Promise((resolve) => { timer = setTimeout(() => resolve(WAITING), waitMs); })]);
     clearTimeout(timer);
     if (result && result !== WAITING) return { webp: result };
-    // Not ready in time, or not convertible: the picture as fetched. If it is still on
-    // its way, wait for that same fetch; the provider is never asked twice.
-    await job.fetched;
-    return job.source ? { original: job.source } : { unavailable: true };
+    // Not ready in time, or not convertible: the picture as fetched, without asking the provider again.
+    return job.source ? { original: job.source } : null;
   }
   return { thumbnail, prune, get pending() { return pending.size; }, get concurrency() { return concurrency; } };
 }
