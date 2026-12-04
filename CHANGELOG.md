@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Live TV has a program guide view. A Cards/Guide switch beside the search box chooses between the usual channel cards and a guide: channels down the left, the next four hours across, the program on air highlighted with a "now" line. Tap a channel or the program on now to watch; tap a later program for its description. Schedules come from the IPTV provider (Xtream `get_short_epg`) only for the channels on screen, about 15 at a time in one request; the server asks the provider for at most six at once and keeps each schedule for 15 minutes. The choice of view is remembered in each browser. M3U playlists show channels without a guide.
 - IPTV movie and series posters hosted on TMDB (`image.tmdb.org`) are fetched at card size (342 px wide) instead of the provider's full-size original: about 15 KB per poster instead of 100 to 500 KB. Episode pictures use TMDB's 300 px size, and a series' details page shows its TMDB backdrop (1280 px) instead of an enlarged poster. Pictures on other hosts are unchanged.
 - The bottom bar shows the Movies and Series icons when those tabs are selected. Those buttons appear only after the IPTV connection loads, and the selection highlight drew icons from a set prepared before they existed, so it showed an empty dark capsule.
 - Removed the poster thumbnails and artwork caching added earlier this week; posters and logos are relayed from the provider as before.

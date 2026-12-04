@@ -16,6 +16,8 @@ import {
   paginate,
   parseXtreamEpisodes,
   tmdbSized,
+  epgText,
+  epgPrograms,
 } from "../server/providers.js";
 import {
   addressClass,
@@ -689,4 +691,53 @@ test('IPTV series carry a TMDB backdrop for their details page, and episodes use
   assert.match(byId['1'].backdrop,/^\/api\/media\/a_/);assert.equal(byId['2'].backdrop,undefined);
   const [episode]=parseXtreamEpisodes({series_id:1,info:{name:'Show',cover:'https://image.tmdb.org/t/p/original/c.jpg'},episodes:{1:[{id:5,episode_num:1,info:{movie_image:'https://image.tmdb.org/t/p/original/e.jpg'}}]}},'c');
   assert.equal(episode.poster,'https://image.tmdb.org/t/p/w300/e.jpg');
+});
+
+test('program guide text is decoded only when it is base64 of readable text',()=>{
+  assert.equal(epgText(Buffer.from('World Tonight').toString('base64')),'World Tonight');
+  for(const plain of ['News','Test','ABCD','Match of the Day']) assert.equal(epgText(plain),plain);
+  assert.equal(epgText(undefined),'');
+  const programs=epgPrograms({epg_listings:[
+    {title:Buffer.from('Later').toString('base64'),start_timestamp:'1700003600',stop_timestamp:'1700007200'},
+    {title:'Earlier',start_timestamp:'1700000000',stop_timestamp:'1700003600'},
+    {title:'Broken',start_timestamp:'1700009000',stop_timestamp:'1700008000'},
+    {title:'No times'},
+  ]});
+  assert.deepEqual(programs.map(p=>p.title),['Earlier','Later']);
+  assert.equal(programs[0].start,new Date(1700000000000).toISOString());
+});
+test('the guide view gets many channels in one request, cached, with failures kept to their channel',async t=>{
+  const asked=[];let active=0,most=0;
+  const f=await fixture(t,{remoteData:async input=>{
+    const u=new URL(input),action=u.searchParams.get('action');
+    if(action!=='get_short_epg')return [];
+    const id=u.searchParams.get('stream_id');asked.push(id);
+    active++;most=Math.max(most,active);await new Promise(r=>setTimeout(r,5));active--;
+    if(id==='13')throw Object.assign(new Error('Unavailable'),{status:502});
+    const now=Math.floor(Date.now()/1000);
+    return {epg_listings:[{title:Buffer.from(`Show on ${id}`).toString('base64'),start_timestamp:String(now-600),stop_timestamp:String(now+1800)}]};
+  }});
+  const id=f.add('xtream',{url:'https://iptv.example',username:'user',password:'secret'});
+  const channels=Array.from({length:20},(_,i)=>String(i+1));
+  const body=await(await f.request(`/api/epg/guide?connectionId=${id}&ids=${channels.join(',')}`)).json();
+  assert.equal(body.guides['1'][0].title,'Show on 1');
+  assert.deepEqual(body.failed,['13']);assert.equal(body.guides['13'],undefined);
+  assert.ok(most<=6,`at most 6 provider requests at once, saw ${most}`);
+  const again=await(await f.request(`/api/epg/guide?connectionId=${id}&ids=1,2,13`)).json();
+  assert.equal(again.guides['2'][0].title,'Show on 2');
+  // Cached schedules are not asked for again; the failed one is retried.
+  assert.equal(asked.filter(x=>x==='1').length,1);assert.equal(asked.filter(x=>x==='13').length,2);
+  assert.equal((await f.request(`/api/epg/guide?connectionId=${id}&ids=1,x`)).status,400);
+  assert.equal((await f.request(`/api/epg/guide?connectionId=${id}&ids=${Array.from({length:41},(_,i)=>i+1).join(',')}`)).status,400);
+});
+test('the guide view leaves out channels outside the categories shared with an account',async t=>{
+  const f=await fixture(t,{remoteData:async input=>{
+    const u=new URL(input),action=u.searchParams.get('action');
+    if(action==='get_live_streams')return [{stream_id:1,name:'Shared',category_id:'5'},{stream_id:2,name:'Private',category_id:'6'}];
+    if(action==='get_short_epg'){const now=Math.floor(Date.now()/1000);return {epg_listings:[{title:'X',start_timestamp:String(now),stop_timestamp:String(now+60)}]};}
+    return [];
+  }});
+  const id=f.add('xtream',{url:'https://iptv.example',username:'user',password:'secret',loadedCategories:['live:5']});
+  const body=await(await f.request(`/api/epg/guide?connectionId=${id}&ids=1,2`)).json();
+  assert.ok(body.guides['1']);assert.deepEqual(body.failed,['2']);
 });

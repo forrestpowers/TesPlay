@@ -143,6 +143,36 @@ const episodeNumber = (value, fallback) => {
  * Providers usually link the full-size original (often 0.2 to 0.5 MB); cards need far less.
  * Other addresses are returned unchanged.
  */
+/**
+ * Program guide text: base64 on most Xtream panels, plain on some. Decoded only when the
+ * result is readable text, so a plain title that happens to look like base64 is kept.
+ */
+export function epgText(value) {
+  const text = String(value ?? "").trim();
+  if (text.length >= 4 && text.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(text)) {
+    const decoded = Buffer.from(text, "base64").toString("utf8");
+    if (decoded.trim() && !decoded.includes("\uFFFD") && !/[\u0000-\u0008\u000E-\u001F\u007F]/.test(decoded)) return cleanText(decoded);
+  }
+  return cleanText(text);
+}
+/** An Xtream `get_short_epg` answer as programs in time order, with ISO start and end. */
+export function epgPrograms(data) {
+  const time = (stamp, text) => {
+    const value = stamp != null && stamp !== "" ? Number(stamp) * 1000 : Date.parse(String(text ?? ""));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  };
+  return array(data?.epg_listings)
+    .map((x) => ({ x, start: time(x?.start_timestamp, x?.start), end: time(x?.stop_timestamp, x?.end ?? x?.stop) }))
+    .filter(({ start, end }) => start !== null && end !== null && end > start)
+    .sort((a, b) => a.start - b.start)
+    .map(({ x, start, end }) => ({
+      title: epgText(x.title) || "Untitled",
+      description: epgText(x.description),
+      start: new Date(start).toISOString(),
+      end: new Date(end).toISOString(),
+    }));
+}
+
 export function tmdbSized(url, size) {
   if (!url || typeof url !== "string") return url;
   try {
@@ -743,31 +773,49 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     route(async (req, res) => {
       const c = connection(req, req.query.connectionId, "xtream");
       await ensureXtream(req,c,"live",req.query.itemId);
-      const data = await xtream(c, "get_short_epg", {
-        stream_id: numeric(req.query.itemId),
-        limit: "30",
-      });
-      const decodeText = (s) => {
-        try {
-          return cleanText(
-            Buffer.from(String(s || ""), "base64").toString("utf8"),
-          );
-        } catch {
-          return cleanText(s);
+      res.json({ programs: await shortEpg(c, numeric(req.query.itemId), 30) });
+    }),
+  );
+
+  // The guide view asks for the channels on screen, a few dozen at most. Each schedule is
+  // kept for a while so scrolling back, changing page or reopening Live TV costs the
+  // provider nothing, and only a few provider requests run at once.
+  const EPG_FRESH_MS = 15 * 60_000, EPG_ENTRIES = 5000, EPG_PARALLEL = 6, EPG_BATCH = 40;
+  const epgCache = new Map();
+  function shortEpg(c, streamId, limit = 12) {
+    const key = `${c.id}:${streamId}:${limit}`, now = Date.now(), hit = epgCache.get(key);
+    // A cached schedule that has run out (its last program ended) is fetched again early.
+    if (hit && now - hit.at < EPG_FRESH_MS && !(hit.lastEnd && hit.lastEnd < now)) return hit.programs;
+    const entry = { at: now, lastEnd: 0, programs: null };
+    entry.programs = xtream(c, "get_short_epg", { stream_id: streamId, limit: String(limit) })
+      .then((data) => {
+        const programs = epgPrograms(data);
+        entry.lastEnd = programs.length ? Date.parse(programs.at(-1).end) : 0;
+        return programs;
+      })
+      .catch((error) => { if (epgCache.get(key) === entry) epgCache.delete(key); throw error; });
+    epgCache.delete(key); epgCache.set(key, entry);
+    while (epgCache.size > EPG_ENTRIES) epgCache.delete(epgCache.keys().next().value);
+    return entry.programs;
+  }
+  app.get(
+    "/api/epg/guide",
+    route(async (req, res) => {
+      const c = connection(req, req.query.connectionId, "xtream");
+      const ids = [...new Set(String(req.query.ids || "").split(",").filter(Boolean))];
+      if (!ids.length || ids.length > EPG_BATCH || ids.some((id) => !/^\d{1,20}$/.test(id)))
+        throw providerError(`Ask for 1 to ${EPG_BATCH} channel numbers.`);
+      const guides = {}, failed = [];
+      let next = 0;
+      const worker = async () => {
+        while (next < ids.length) {
+          const id = ids[next++];
+          try { await ensureXtream(req, c, "live", id); guides[id] = await shortEpg(c, id); }
+          catch { failed.push(id); }
         }
       };
-      res.json({
-        programs: array(data.epg_listings).map((x) => ({
-          title: decodeText(x.title),
-          description: decodeText(x.description),
-          start: x.start_timestamp
-            ? new Date(Number(x.start_timestamp) * 1000).toISOString()
-            : x.start,
-          end: x.stop_timestamp
-            ? new Date(Number(x.stop_timestamp) * 1000).toISOString()
-            : x.end,
-        })),
-      });
+      await Promise.all(Array.from({ length: Math.min(EPG_PARALLEL, ids.length) }, worker));
+      res.json({ guides, failed });
     }),
   );
 

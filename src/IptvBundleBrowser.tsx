@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowLeft, ArrowRight, Film, Radio, Search, Star, Tv } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CalendarClock, Film, LayoutGrid, Radio, Search, Star, Tv } from 'lucide-react';
 import { api, errorMessage } from './api';
 import { Busy, Empty, RefreshButton } from './components';
 import { invalidateHomePreview } from './home-library';
+import { readDevicePreference, writeDevicePreference } from './device-preferences';
+import LiveGuide from './LiveGuide';
 import { bundleIptvCategories, bundleIptvItems, isIptv, supportsIptvKind } from './iptv-library';
 import type { IptvCategory } from './iptv-library';
 import type { CatalogResult } from './library-browser';
 import type { Connection, Library, MediaItem, Starred } from './types';
 
+/** Live TV as cards or as a program guide, remembered in this browser. */
+const LIVE_GUIDE_KEY = 'tesplay.liveGuide';
 const kinds = [['live', 'Live TV', Radio], ['movie', 'Movies', Film], ['series', 'TV shows', Tv]] as const;
 export default function IptvBundleBrowser({ connections: allConnections, library, onStar, onOpen, onConnect, query: globalQuery,
   renderItems, renderParent, initialKind = 'all', initialConnection, initialCategory = '', onBack, lockKind = false }: {
@@ -26,6 +30,8 @@ export default function IptvBundleBrowser({ connections: allConnections, library
   const [results,setResults] = useState<Record<string,CatalogResult>>({}), [categoryResults,setCategoryResults] = useState<Record<string,CatalogResult>>({});
   const [errors,setErrors] = useState<string[]>([]), [busy,setBusy] = useState(true), [parent,setParent] = useState<MediaItem | null>(null);
   const lastRefresh = useRef(refresh);
+  const [guide,setGuide] = useState(() => readDevicePreference(LIVE_GUIDE_KEY));
+  const chooseGuide = (value:boolean) => { setGuide(value); writeDevicePreference(LIVE_GUIDE_KEY,value); };
   useEffect(() => { const t=setTimeout(() => {setQuery(draft);setPage(1);},300);return () => clearTimeout(t); },[draft]);
   useEffect(() => setDraft(globalQuery),[globalQuery]);
   useEffect(() => setCategoryResults({}),[allConnections,kind]);
@@ -71,9 +77,13 @@ export default function IptvBundleBrowser({ connections: allConnections, library
       })}</div>
     </aside>
     <div className="library-main"><div className="library-heading"><div>{onBack && <button className="text-button iptv-library-back" onClick={onBack}><ArrowLeft size={17}/>All sources</button>}<span className="eyebrow">YOUR IPTV, TOGETHER</span><h1>{kinds.find(k => k[0] === kind)?.[1] || 'IPTV'}</h1><p>Selected categories from all your IPTV connections.</p></div><RefreshButton label="Refresh IPTV library" onRefresh={() => setRefresh(value => value + 1)}/></div>
-      <div className="library-search"><div className="inline-search"><Search size={18}/><input aria-label="Search this library" value={draft} placeholder="Search IPTV…" onChange={e => setDraft(e.target.value)}/></div></div>
+      <div className="library-search"><div className="inline-search"><Search size={18}/><input aria-label="Search this library" value={draft} placeholder="Search IPTV…" onChange={e => setDraft(e.target.value)}/></div>
+        {kind === 'live' && <div className="view-switch" role="group" aria-label="Show channels as">
+          <button type="button" aria-pressed={!guide} onClick={() => chooseGuide(false)} title="Cards"><LayoutGrid size={16} aria-hidden="true"/><span>Cards</span></button>
+          <button type="button" aria-pressed={guide} onClick={() => chooseGuide(true)} title="Guide"><CalendarClock size={16} aria-hidden="true"/><span>Guide</span></button>
+        </div>}</div>
       {errors.map(error => <div className="form-error" role="alert" key={error}>{error}</div>)}
-      {items.length > 0 && renderItems(items,open)}{busy && <Busy label="Loading your IPTV bundle…"/>}
+      {items.length > 0 && (kind === 'live' && guide ? <LiveGuide items={items} onOpen={open}/> : renderItems(items,open))}{busy && <Busy label="Loading your IPTV bundle…"/>}
       {!busy && !items.length && !errors.length && <Empty title="No titles in this selection" action={<button className="button ghost" onClick={onConnect}>IPTV settings<ArrowRight size={16}/></button>}>Choose categories using the filter icon next to your IPTV connection’s edit button.</Empty>}
       {(page > 1 || Object.values(results).some(r => r.hasMore)) && <div className="pagination"><button className="button ghost" disabled={page === 1 || busy} onClick={() => setPage(value => value - 1)}>Previous</button><span>Page {page}</span><button className="button ghost" disabled={busy || !Object.values(results).some(r => r.hasMore)} onClick={() => setPage(value => value + 1)}>Next<ArrowRight size={16}/></button></div>}
     </div>
