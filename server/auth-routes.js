@@ -16,6 +16,14 @@ import {
   defaultPlayerPreferences,
 } from "./player-preferences.js";
 import { validateUsername } from "./auth-context.js";
+/** A short browser name for the log, from its User-Agent. */
+export function browserName(agent = "") {
+  const text = String(agent);
+  if (/Tesla/i.test(text)) return "Tesla";
+  const os = /iPhone|iPad/.test(text) ? "iOS" : /Android/.test(text) ? "Android" : /Mac OS X/.test(text) ? "macOS" : /Windows/.test(text) ? "Windows" : /Linux/.test(text) ? "Linux" : "unknown system";
+  const name = /Edg\//.test(text) ? "Edge" : /Firefox\//.test(text) ? "Firefox" : /Chrome\//.test(text) ? "Chrome" : /Safari\//.test(text) ? "Safari" : "unknown browser";
+  return `${name} on ${os}`;
+}
 export async function registerAuthRoutes(
   app,
   { store, setupToken, authStatus, startSession },
@@ -81,8 +89,13 @@ export async function registerAuthRoutes(
       req.body?.password,
       user?.password_hash ?? dummyHash,
     );
-    if (!user || user.disabled || !passwordMatches)
+    if (!user || user.disabled || !passwordMatches) {
+      // Says why, for the server's owner. The text typed as the name is not repeated, in
+      // case a password was typed there by mistake.
+      const account = user && (user.username || user.email);
+      console.warn(`Sign-in refused: ${!user ? "no account matches the name entered" : user.disabled ? `account ${account} is disabled` : `wrong password for ${account}`}${req.body?.password !== String(req.body?.password ?? "").trim() ? " (the password entered begins or ends with a space)" : ""}; browser: ${browserName(req.get("user-agent"))}.`);
       throw httpError(401, "Username or password is incorrect.");
+    }
     startSession(req, res, user);
     res.json(authStatus(req));
   });

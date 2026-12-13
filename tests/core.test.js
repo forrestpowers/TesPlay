@@ -771,3 +771,20 @@ test('signup validates and saves playback defaults, and settings updates preserv
   try { assert.deepEqual(reopened.playerPreferences(created.data.user.id,created.data.activeProfileId),expected); }
   finally { reopened.close(); }
 });
+
+test("a refused sign-in is logged with its reason, without repeating the name typed", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  const lines = [], original = console.warn;
+  console.warn = (...args) => lines.push(args.join(" "));
+  t.after(() => { console.warn = original; });
+  const attempt = (body, agent) => f.request("/api/auth/login", { method: "POST", noCookie: true, body,
+    headers: agent ? { "user-agent": agent } : {} });
+  assert.equal((await attempt({ email: "owner@example.com", password: "wrong" }, "Mozilla/5.0 (X11; GNU/Linux) Chrome/120 Safari/537.36 Tesla/2024.44")).status, 401);
+  assert.equal((await attempt({ email: "owner@example.com", password: "wrong " })).status, 401);
+  assert.equal((await attempt({ username: "MySecretPassw0rd!", password: "x" })).status, 401);
+  assert.match(lines[0], /wrong password for owner; browser: Tesla/);
+  assert.match(lines[1], /begins or ends with a space/);
+  assert.match(lines[2], /no account matches the name entered/);
+  assert.ok(!lines.join("\n").toLowerCase().includes("mysecretpassw0rd"));
+});

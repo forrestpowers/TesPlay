@@ -106,6 +106,9 @@ export default function AuthScreen({
                   name="username"
                   autoComplete="username"
                   type="text"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   placeholder={auth.setupRequired ? "Choose a username" : "Username or existing email"}
                 />
@@ -116,6 +119,11 @@ export default function AuthScreen({
                   <input
                     name="password"
                     type={show ? "text" : "password"}
+                    // Shown, the field is ordinary text: keep on-screen keyboards (the car's
+                    // included) from capitalising or correcting the password.
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     autoComplete={
                       auth.setupRequired ? "new-password" : "current-password"
                     }
