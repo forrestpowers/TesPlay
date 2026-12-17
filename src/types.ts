@@ -58,6 +58,8 @@ export type Grant = { connectionId: string; kinds: string[]; categories: string[
 export type Starred = { connectionId: string; kind: "channel" | "category"; id: string; title: string };
 export type Library = {
   stars?: Starred[];
+  /** How often each live channel is started and for how long it plays (by item key), recent use weighted more. */
+  channelUse?: Record<string, { plays: number; seconds: number }>;
   queue?: MediaItem[];
   favorites: MediaItem[];
   progress: {

@@ -25,3 +25,14 @@ export function groupMyList(items: MediaItem[]): { id: MyListGroupId; title: str
 
 /** Home section ids of the lists, which replace the single `my-list` section of older arrangements. */
 export const myListSectionIds = MY_LIST_GROUPS.map(group => `my-list:${group.id}`);
+
+/**
+ * Most-started first, then most-watched. Channels never played keep their saved order after
+ * the played ones, and so do equal totals.
+ */
+export function mostPlayedFirst(items: MediaItem[], use: Record<string, { plays: number; seconds: number }> | undefined, key: (item: MediaItem) => string): MediaItem[] {
+  if (!use) return items;
+  return items.map((item, index) => ({ item, index, plays: use[key(item)]?.plays || 0, seconds: use[key(item)]?.seconds || 0 }))
+    .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds || a.index - b.index)
+    .map(entry => entry.item);
+}

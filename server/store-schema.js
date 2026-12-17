@@ -143,6 +143,7 @@ function createSharedLibrarySchema(db) {
     CREATE TABLE IF NOT EXISTS connection_grants (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE, access TEXT NOT NULL, PRIMARY KEY(user_id,connection_id));
     CREATE TABLE IF NOT EXISTS profile_stars (profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE, kind TEXT NOT NULL, item_id TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(profile_id,connection_id,kind,item_id));
     CREATE TABLE IF NOT EXISTS watch_queue (profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, item_key TEXT NOT NULL, item TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(profile_id,item_key));
+    CREATE TABLE IF NOT EXISTS channel_use (profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, item_key TEXT NOT NULL, plays REAL NOT NULL, seconds REAL NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(profile_id,item_key));
   `);
 }
 

@@ -356,6 +356,7 @@ test("favorites and continue watching are isolated by profile and survive switch
   await f.request(`/api/profiles/${secondProfile}/select`, { method: "POST" });
   assert.deepEqual((await f.request("/api/library/state")).data, {
     favorites: [],
+    channelUse: {},
     progress: [],
     stars: [],
     queue: [],
@@ -371,6 +372,7 @@ test("favorites and continue watching are isolated by profile and survive switch
   );
   assert.deepEqual((await f.request("/api/library/state")).data, {
     favorites: [],
+    channelUse: {},
     progress: [],
     stars: [],
     queue: [],
@@ -787,4 +789,47 @@ test("a refused sign-in is logged with its reason, without repeating the name ty
   assert.match(lines[1], /begins or ends with a space/);
   assert.match(lines[2], /no account matches the name entered/);
   assert.ok(!lines.join("\n").toLowerCase().includes("mysecretpassw0rd"));
+});
+
+test("live channels count how often they are started, then watch time, per profile, fading over a month", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  const live = (id) => ({ id, title: `Channel ${id}`, type: "live", source: "Personal media", playbackUrl: `https://example.com/${id}.m3u8` });
+  const original = Date.now;
+  // Starts in the past so the month skipped below stays inside the sign-in's lifetime.
+  let now = original() - 40 * 24 * 3_600_000;
+  Date.now = () => now;
+  t.after(() => { Date.now = original; });
+  const checkpoint = async (channel, state) => {
+    const result = await f.request("/api/library/progress", { method: "POST", body: { item: live(channel), seconds: 10, duration: 0, state } });
+    assert.equal(result.status, 200);
+    return result.data.channelUse;
+  };
+  // Started: one play. Then 10 s checkpoints add watch time.
+  assert.deepEqual(await checkpoint("news", "playing"), { plays: 1, seconds: 0 });
+  now += 10_000; assert.deepEqual(await checkpoint("news", "playing"), { plays: 1, seconds: 10 });
+  now += 10_000; assert.deepEqual(await checkpoint("news", "stopped"), { plays: 1, seconds: 20 });
+  // The player restarting its stream (car mode, say) or zapping straight back is not another start.
+  now += 5_000; assert.equal(await checkpoint("news", "playing"), undefined);
+  now += 10_000; await checkpoint("news", "stopped");
+  // Coming back later is.
+  now += 5 * 60_000; assert.equal((await checkpoint("news", "playing")).plays, 2);
+  // Paused time does not count, and resuming is not a new start.
+  now += 10_000; await checkpoint("news", "paused");
+  now += 60_000; assert.equal(await checkpoint("news", "playing"), undefined);
+  // A run that never said it stopped (browser closed) counts again after 30 minutes.
+  now += 31 * 60_000; assert.equal((await checkpoint("news", "playing")).plays, 3);
+  // Films and shows are not counted.
+  assert.equal((await f.request("/api/library/progress", { method: "POST", body: { item, seconds: 5, duration: 900, state: "playing" } })).data.channelUse, undefined);
+  // A long session on one channel does not outrank frequent starts of another.
+  await checkpoint("sport", "playing");
+  for (let i = 0; i < 30; i++) { now += 10_000; await checkpoint("sport", "playing"); }
+  let state = (await f.request("/api/library/state")).data;
+  assert.equal(state.channelUse["public:live:news"].plays, 3);
+  assert.equal(state.channelUse["public:live:sport"].plays, 1);
+  assert.equal(state.channelUse["public:live:sport"].seconds, 300);
+  // A month later each total has halved.
+  now += 30 * 24 * 3_600_000;
+  state = (await f.request("/api/library/state")).data;
+  assert.ok(Math.abs(state.channelUse["public:live:news"].plays - 1.5) < 0.01);
 });

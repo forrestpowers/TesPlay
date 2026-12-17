@@ -31,6 +31,10 @@ const descriptions = {
 const itemKey = (item) =>
   `${item.connectionId ?? "public"}:${item.type}:${item.id}`;
 
+/** Channel starts and watch time halve every 30 days, so channels you stopped watching drift down. */
+export const CHANNEL_USE_HALF_LIFE_MS = 30 * 24 * 3_600_000;
+const decayed = (seconds, updatedAt, now) => seconds * 0.5 ** (Math.max(0, now - updatedAt) / CHANNEL_USE_HALF_LIFE_MS);
+
 /** A home screen arrangement: section ids in order, and the hidden ones. */
 function validHomeLayout(value) {
   if (value === null) return true;
@@ -215,6 +219,14 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
         .prepare("SELECT * FROM connections WHERE id=? AND user_id=?")
         .get(id, userId),
     );
+  }
+  /** How much each live channel is used, by item key, as of `now`: starts, then seconds watched. */
+  function channelUse(profileId, now = Date.now()) {
+    return Object.fromEntries(db.prepare("SELECT item_key,plays,seconds,updated_at FROM channel_use WHERE profile_id=?").all(profileId)
+      .map((row) => [row.item_key, {
+        plays: Math.round(decayed(row.plays, row.updated_at, now) * 100) / 100,
+        seconds: Math.round(decayed(row.seconds, row.updated_at, now)),
+      }]));
   }
   function favorites(profileId) {
     return db
@@ -489,9 +501,25 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
           `DELETE FROM ${table} WHERE profile_id IN (SELECT id FROM profiles WHERE user_id=?) AND json_extract(item,'$.connectionId')=?`,
         ).run(userId, id);
     },
+    /** Adds a start and/or seconds watched to a channel's totals and returns the new totals. */
+    recordChannelUse(profileId, item, { plays = 0, seconds = 0 }, now = Date.now()) {
+      const key = itemKey(item);
+      const row = db.prepare("SELECT plays,seconds,updated_at FROM channel_use WHERE profile_id=? AND item_key=?").get(profileId, key);
+      const totals = {
+        plays: (row ? decayed(row.plays, row.updated_at, now) : 0) + plays,
+        seconds: (row ? decayed(row.seconds, row.updated_at, now) : 0) + seconds,
+      };
+      db.prepare("INSERT INTO channel_use (profile_id,item_key,plays,seconds,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(profile_id,item_key) DO UPDATE SET plays=excluded.plays,seconds=excluded.seconds,updated_at=excluded.updated_at")
+        .run(profileId, key, totals.plays, totals.seconds, now);
+      db.prepare("DELETE FROM channel_use WHERE profile_id=? AND item_key NOT IN (SELECT item_key FROM channel_use WHERE profile_id=? ORDER BY updated_at DESC LIMIT 500)")
+        .run(profileId, profileId);
+      return { plays: Math.round(totals.plays * 100) / 100, seconds: Math.round(totals.seconds) };
+    },
+    channelUse,
     libraryState(profileId) {
       return {
         favorites: favorites(profileId),
+        channelUse: channelUse(profileId),
         progress: db
           .prepare(
             "SELECT item,seconds,duration,updated_at FROM progress WHERE profile_id=? ORDER BY updated_at DESC LIMIT 500",

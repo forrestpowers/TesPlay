@@ -41,3 +41,13 @@ test('movies, episodes and videos play from their card; only a series opens its 
   const source = await readFile(new URL('../src/components.tsx', import.meta.url), 'utf8');
   assert.match(source, /const hasDetails = !!details && !youtube && \(item\.type === "series" \|\| item\.type === "folder" && !!item\.seriesId\);/);
 });
+
+test('the Live TV list puts the most-started channels first, then the most watched, others in saved order', () => {
+  const channel = id => ({ id, title: id, type: 'live', connectionId: 'c' });
+  const saved = ['a', 'b', 'c', 'd', 'e', 'f'].map(channel);
+  const key = item => `c:live:${item.id}`;
+  const use = { 'c:live:c': { plays: 4, seconds: 60 }, 'c:live:e': { plays: 1, seconds: 9000 }, 'c:live:b': { plays: 4, seconds: 600 }, 'c:live:f': { plays: 4, seconds: 600 } };
+  // Starts first; watch time breaks ties; equal totals and never-played channels keep their saved order.
+  assert.deepEqual(myList.mostPlayedFirst(saved, use, key).map(item => item.id), ['b', 'f', 'c', 'e', 'a', 'd']);
+  assert.deepEqual(myList.mostPlayedFirst(saved, undefined, key).map(item => item.id), ['a', 'b', 'c', 'd', 'e', 'f']);
+});

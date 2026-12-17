@@ -136,12 +136,14 @@ export class ProfileLibrary {
     // A new account session never inherits queued writes from an earlier login.
     const pending = previous.catch(() => {}).then(async () => {
       if (!this.isCurrentAccount(identity)) return;
-      await this.dependencies.request('/library/progress', {
+      const saved = await this.dependencies.request<{ channelUse?: { plays: number; seconds: number } }>('/library/progress', {
         item, seconds, duration, state, profileId: identity.profileId,
       }, undefined, undefined, true);
       if (!this.isCurrent(identity)) return;
+      const use = saved?.channelUse;
       this.update(identity, library => ({
         ...library,
+        ...(use ? { channelUse: { ...library.channelUse, [itemKey(item)]: use } } : {}),
         progress: [
           { item, seconds, duration, updatedAt: this.dependencies.now?.() || new Date().toISOString() },
           ...library.progress.filter(progress => itemKey(progress.item) !== itemKey(item)),

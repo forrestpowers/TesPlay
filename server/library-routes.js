@@ -84,6 +84,29 @@ export function registerLibraryRoutes(
   { store, ctx, getProfileId, visibleLibrary, ownedItem },
 ) {
   app.get("/api/library/state", (req, res) => res.json(visibleLibrary(req)));
+  // Live channels have no position to resume; their checkpoints count how often each channel
+  // is started, and for how long it plays, from the checkpoints the player already sends:
+  // one when playback starts, then every 10 s while playing, and one when it stops.
+  // - A start: a "playing" checkpoint for a channel this browser has not reported for
+  //   2 minutes (so the player restarting its stream, or zapping straight back, is not
+  //   another start), or 30 minutes after an earlier run that never said it stopped.
+  // - Watch time: the time between two checkpoints when the first said "playing"; a longer
+  //   gap than 30 s (sleep, lost connection) counts as one 10 s interval at most.
+  const RESTART_MS = 2 * 60_000, ABANDONED_MS = 30 * 60_000, WATCH_INTERVAL_MS = 10_000, WATCH_GAP_MS = 30_000, CHECKPOINTS = 2000;
+  const checkpoints = new Map();
+  function countChannelUse(req, profileId, item, state, now = Date.now()) {
+    if (item.type !== "live") return undefined;
+    const key = `${req.session?.id ?? ""}:${profileId}:${item.connectionId ?? ""}:${item.id}`;
+    const previous = checkpoints.get(key);
+    checkpoints.delete(key);
+    checkpoints.set(key, { at: now, state });
+    while (checkpoints.size > CHECKPOINTS) checkpoints.delete(checkpoints.keys().next().value);
+    const gap = previous ? now - previous.at : Infinity;
+    const started = state === "playing" && (!previous || gap > ABANDONED_MS || (previous.state === "stopped" && gap > RESTART_MS));
+    const elapsed = previous?.state === "playing" && gap > 0 ? Math.min(gap, gap > WATCH_GAP_MS ? WATCH_INTERVAL_MS : gap) : 0;
+    if (!started && !elapsed) return undefined;
+    return store.recordChannelUse(profileId, item, { plays: started ? 1 : 0, seconds: elapsed / 1000 }, now);
+  }
   function verifyProfile(req) {
     if (
       req.body?.profileId !== undefined &&
@@ -126,7 +149,9 @@ export function registerLibraryRoutes(
         "Playback progress must be a valid position and duration in seconds.",
       );
     store.saveProgress(getProfileId(req), item, seconds, duration);
-    res.json({ ok: true });
+    const state = ["playing", "paused", "stopped"].includes(req.body.state) ? req.body.state : "stopped";
+    const channelUse = countChannelUse(req, getProfileId(req), item, state);
+    res.json({ ok: true, ...(channelUse ? { channelUse } : {}) });
   });
   app.post("/api/library/stars", (req, res) => {
     verifyProfile(req);

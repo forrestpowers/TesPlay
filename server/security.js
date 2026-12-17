@@ -13,7 +13,7 @@ import { resolve } from "node:path";
 const scrypt = promisify(scryptCallback);
 const SCRYPT_OPTIONS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 export const SESSION_COOKIE = "aperture_session";
-export const SESSION_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+export const SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 
 export function httpError(status, message) {
   const error = new Error(message);
