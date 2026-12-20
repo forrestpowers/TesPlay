@@ -1,63 +1,65 @@
+/* The same glyphs as the original TrueType files, in the WOFF2 container (60–70% smaller).
+   Referenced relatively so the build gives each file a content-hashed name that browsers keep for a year. */
 @font-face {
   font-family: "DM Sans";
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url(/fonts/font-0.ttf) format("truetype");
+  src: url(./fonts/dm-sans-400.woff2) format("woff2");
 }
 @font-face {
   font-family: "DM Sans";
   font-style: normal;
   font-weight: 500;
   font-display: swap;
-  src: url(/fonts/font-1.ttf) format("truetype");
+  src: url(./fonts/dm-sans-500.woff2) format("woff2");
 }
 @font-face {
   font-family: "DM Sans";
   font-style: normal;
   font-weight: 600;
   font-display: swap;
-  src: url(/fonts/font-2.ttf) format("truetype");
+  src: url(./fonts/dm-sans-600.woff2) format("woff2");
 }
 @font-face {
   font-family: "DM Sans";
   font-style: normal;
   font-weight: 700;
   font-display: swap;
-  src: url(/fonts/font-3.ttf) format("truetype");
+  src: url(./fonts/dm-sans-700.woff2) format("woff2");
 }
 @font-face {
   font-family: "Manrope";
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url(/fonts/font-4.ttf) format("truetype");
+  src: url(./fonts/manrope-400.woff2) format("woff2");
 }
 @font-face {
   font-family: "Manrope";
   font-style: normal;
   font-weight: 500;
   font-display: swap;
-  src: url(/fonts/font-5.ttf) format("truetype");
+  src: url(./fonts/manrope-500.woff2) format("woff2");
 }
 @font-face {
   font-family: "Manrope";
   font-style: normal;
   font-weight: 600;
   font-display: swap;
-  src: url(/fonts/font-6.ttf) format("truetype");
+  src: url(./fonts/manrope-600.woff2) format("woff2");
 }
 @font-face {
   font-family: "Manrope";
   font-style: normal;
   font-weight: 700;
   font-display: swap;
-  src: url(/fonts/font-7.ttf) format("truetype");
+  src: url(./fonts/manrope-700.woff2) format("woff2");
 }
 @font-face {
   font-family: "Manrope";
   font-style: normal;
   font-weight: 800;
   font-display: swap;
-  src: url(/fonts/font-8.ttf) format("truetype");
+  src: url(./fonts/manrope-800.woff2) format("woff2");
 }
