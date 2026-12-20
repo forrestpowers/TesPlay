@@ -20,7 +20,35 @@ async function playlist(raw: string, signal: AbortSignal) {
   if (!response.ok) throw new TesPlaySourceError(`The stream playlist could not load (HTTP ${response.status}). Reopen the title or check its connection.`);
   const text = await readBoundedText(response, MAX_HLS_PLAYLIST_BYTES, "Stream playlist");
   if (!text.trimStart().startsWith('#EXTM3U')) throw new TesPlaySourceError('The source did not return a valid stream playlist. Sign in again if your session expired, then reopen this title.');
-  return { text, base: response.url || url.href };
+  return { text, base: response.url || url.href, contentType: response.headers.get('content-type') || 'application/vnd.apple.mpegurl', at: performance.now() };
+}
+
+/** How long the server answers a playlist from one copy: a read this recent would be repeated word for word. */
+export const PLAYLIST_REPLAY_MS = 1000;
+type PlaylistRead = { url: string; text: string; contentType: string; at: number };
+/**
+ * A fetch for the player engine. Opening a stream, the adapter reads its playlist to learn the
+ * stream's kind and tracks, and a moment later the engine reads the same address again. That
+ * second read is answered here from the text already in hand: one round trip to the server less
+ * before the first picture, which on a mobile connection is 150 ms or more. It stands in once,
+ * for that address only, and only while the server would still have sent the same copy.
+ */
+export function replayingFetch(read: () => PlaylistRead | undefined, used: () => void, network: typeof fetch = tesPlayFetch, now: () => number = () => performance.now()): typeof fetch {
+  return async (input, init) => {
+    const saved = read();
+    if (saved && typeof input === 'string' && (!init?.method || init.method === 'GET')) {
+      let same = false;
+      try { same = new URL(input, location.href).href === saved.url; } catch { /* Not an address: the network reports it. */ }
+      if (same) {
+        used();
+        if (now() - saved.at < PLAYLIST_REPLAY_MS) {
+          init?.signal?.throwIfAborted();
+          return new Response(saved.text, { status: 200, headers: { 'Content-Type': saved.contentType } });
+        }
+      }
+    }
+    return network(input, init);
+  };
 }
 
 /** A host-side contract adapter over TesPlay's existing authenticated media URLs. */
@@ -42,6 +70,8 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   // Car mode already delivers AAC, so it never needs audio conversion as well.
   let audioRemuxed = playback.compatibility === 'audio' || playback.compatibility === 'video';
   let compatibilityFailure: string | undefined;
+  // The media playlist `prepare` read last, for the engine's first read of it (see replayingFetch).
+  let startPlaylist: PlaylistRead | undefined;
   async function prepare(p: Playback, qualityId = 'auto', operationSignal = signal, audioId = selectedAudio, useDefaults = false): Promise<PlaybackSession> {
     for (const raw of [p.url, p.audioUrl]) {
       if (!raw) continue;
@@ -116,6 +146,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       kind = inspected.text.includes('#EXT-X-MAP:') ? 'hls-fmp4' : live ? 'hls-live-ts' : 'hls-vod-ts';
       if (/METHOD=AES-128(?:,|\s|$)/.test(inspected.text)) protection = 'hls-aes-128';
       if (/METHOD=SAMPLE-AES/.test(inspected.text)) throw new Error('This stream uses unsupported protected playback.');
+      startPlaylist = { url, text: inspected.text, contentType: inspected.contentType, at: inspected.at };
     }
     if (p.type !== 'hls' && kind === 'direct-file') {
       if(!fileTracks){const catalogue=await discoverAudioTracks(audio || url,audio?'sound':'picture',operationSignal).catch(reason=>{operationSignal.throwIfAborted();if(reason instanceof AccessSessionExpiredError)throw reason;return {tracks:[],representationId:null};});fileTracks=catalogue.tracks;representationId=catalogue.representationId || undefined;}
@@ -180,5 +211,6 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       throw new Error(compatibilityFailure || 'This source needs a supported codec.');
     },
   };
-  return { session: current, services, get compatibilityFailure() { return compatibilityFailure; } };
+  const fetchForEngine = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; });
+  return { session: current, services, fetch: fetchForEngine, get compatibilityFailure() { return compatibilityFailure; } };
 }

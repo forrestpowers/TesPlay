@@ -1,6 +1,6 @@
 import { remotePlayback, type RemotePlayback } from './remote-state';
 import {playbackBufferLimits} from './playback-buffer-limits';
-import { api, clearMediaError, recentMediaError, tesPlayFetch } from './api';
+import { api, clearMediaError, recentMediaError } from './api';
 import SutroIcon from "./SutroIcon";
 import LiveIndicator from "./LiveIndicator";
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -23,6 +23,20 @@ const time = (seconds: number) => {
   return whole >= 3600 ? `${Math.floor(whole / 3600)}:${String(Math.floor(whole / 60) % 60).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}` : `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 };
 const INITIAL_MESSAGE = 'Press play to begin';
+/**
+ * What this browser can decode. Finding out asks the browser about ten codecs one after another
+ * and opens a graphics and a sound context, so it is done once per page, not for every title or
+ * channel change. A probe that failed is tried again next time.
+ */
+let capabilityProbe: ReturnType<typeof probeMediaCapabilities> | undefined;
+function browserCapabilities() {
+  if (!capabilityProbe) {
+    const probe = probeMediaCapabilities();
+    capabilityProbe = probe;
+    probe.catch(() => { if (capabilityProbe === probe) capabilityProbe = undefined; });
+  }
+  return capabilityProbe;
+}
 // What the player last changed on its own, shown for a few seconds after the stream reopens.
 let adaptNotice: { text: string; until: number } | null = null;
 // Automatic YouTube sizes go no smaller than this.
@@ -193,16 +207,19 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     const task = setupQueue.current.then(async () => {
       if (controller.signal.aborted) return;
       try {
-        const [capabilities,preferences] = await Promise.all([probeMediaCapabilities(),playback.defaults || api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).catch(()=>subtitlePreferences.current)]);
+        // The stream is looked up (a round trip to the server or more) while this browser's decoders are probed, not after.
+        const adapterReady = createTesPlayAdapter(playback, options.current.item, controller.signal);
+        adapterReady.catch(() => { /* Reported below, after the checks that come first. */ });
+        const [capabilities,preferences] = await Promise.all([browserCapabilities(),playback.defaults || api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).catch(()=>subtitlePreferences.current)]);
         subtitlePreferences.current=preferences;
         captionsWanted = preferences.subtitlesEnabled && playback.settings?.subtitleTrackId !== 'off';
         if (controller.signal.aborted) return;
         if (!capabilities.canvas2d || (playback.type !== 'audio' && !capabilities.webCodecs.videoDecoder)) throw new Error('Canvas playback is unavailable.');
-        const adapter = await createTesPlayAdapter(playback, options.current.item, controller.signal);
+        const adapter = await adapterReady;
         adapterRef.current = adapter;
         if (controller.signal.aborted || !canvas.current) return;
         const audioContext = getAudioContext();
-        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: tesPlayFetch },
+        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: adapter.fetch },
           policy: { ...DEFAULT_PLAYER_POLICY, ...playbackBufferLimits(navigator.userAgent), halfFrameRate, directProbeTimeoutMs: 10000, progressTimeoutMs: 30000, softStallMs: 30000, hardStallMs: 90000, startupTimeoutMs: { direct: 30000, provider: 60000, compatibility: 120000 } },
         });
         engine.current = active;
