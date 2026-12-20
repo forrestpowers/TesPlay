@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Play, Tv } from 'lucide-react';
 import { api } from './api';
 import { Modal } from './components';
-import { clockTime, guideWindow, halfHourMarks, placePrograms, windowMinutes } from './live-guide';
+import { clockTime, guideWindow, halfHourMarks, placePrograms, shimmerDelay, windowMinutes } from './live-guide';
 import type { GuideProgram } from './live-guide';
 import type { MediaItem } from './types';
 import './live-guide.css';
@@ -74,6 +74,11 @@ export default function LiveGuide({ items, onOpen }: { items: MediaItem[]; onOpe
         const key = (entry.target as HTMLElement).dataset.key || '', item = itemsByKey.current.get(key);
         if (!item) continue;
         if (entry.isIntersecting) { visible.current.add(key); want(item); } else visible.current.delete(key);
+        // A row shimmers only once it has come near the screen, which is also when its
+        // schedule is asked for. A row far down the list is never asked for, and its
+        // shimmer would be repainted every frame for as long as the guide is open.
+        const shimmer = entry.isIntersecting && entry.target.querySelector<HTMLElement>('.guide-empty.loading:not([data-near])');
+        if (shimmer) { shimmer.style.animationDelay = shimmerDelay(performance.now()); shimmer.setAttribute('data-near', ''); }
       }
     }, { root: container.current, rootMargin: '400px 0px' });
     return () => {

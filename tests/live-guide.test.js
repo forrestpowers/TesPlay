@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 const code = ts.transpileModule(readFileSync(new URL('../src/live-guide.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
-const { guideWindow, halfHourMarks, placePrograms, windowMinutes, onAir } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+const { guideWindow, halfHourMarks, placePrograms, windowMinutes, onAir, shimmerDelay, SHIMMER_MS } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const at = (hhmm) => Date.parse(`2026-12-04T${hhmm}:00Z`);
 const program = (title, start, end) => ({ title, start: new Date(at(start)).toISOString(), end: new Date(at(end)).toISOString() });
@@ -36,4 +36,13 @@ test('programs are cut to the window, the one on air is marked, and overlaps are
   assert.equal(third.offset, 90); assert.equal(third.length, 30);
   assert.equal(onAir([program('A', '19:00', '20:00')], now).title, 'A');
   assert.equal(onAir([program('A', '20:00', '21:00')], now), undefined);
+});
+
+test('loading rows that appear at different moments shimmer in step', () => {
+  // Where a row is in its sweep at time t, having started at time s with the delay for s.
+  const phase = (t, s) => (t - s - parseFloat(shimmerDelay(s))) % SHIMMER_MS;
+  for (const t of [9000, 12345, 20000]) assert.equal(phase(t, 100), phase(t, 3777));
+  assert.equal(shimmerDelay(0), '0ms');
+  assert.equal(shimmerDelay(SHIMMER_MS * 3 + 250), '-250ms');
+  assert.match(readFileSync(new URL('../src/live-guide.css', import.meta.url), 'utf8'), new RegExp(`guide-loading ${SHIMMER_MS / 1000}s`));
 });

@@ -64,3 +64,11 @@ export function onAir(programs: GuideProgram[], now: number): GuideProgram | und
 export function clockTime(at: number | string): string {
   return new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
+
+/** One sweep of the "loading" shimmer; the stylesheet uses the same length. */
+export const SHIMMER_MS = 1400;
+/**
+ * Rows start shimmering when they come near the screen, at different moments. Starting each
+ * one part-way through, by the clock, keeps all of them moving together.
+ */
+export const shimmerDelay = (nowMs: number) => `${-Math.round(((nowMs % SHIMMER_MS) + SHIMMER_MS) % SHIMMER_MS)}ms`;
