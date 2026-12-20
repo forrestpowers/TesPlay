@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Browsing a large IPTV library is fast. Films, series, channels, search and the guide are answered from a catalogue prepared once per refresh instead of re-reading every title on every request. Measured with 130,000 films and 37,000 series: a page of films went from about 0.8 s to about 5 ms, a search across everything from about 1.3 s to about 6 ms, and the server's memory use roughly halved. Long provider lists are read on a second thread, so video relay no longer pauses while someone browses. The first request after this update converts the lists already saved, once (about a second).
+- "Load all categories" works with very large providers; lists above 16 MB were refused.
+- Changing which categories are loaded keeps the lists already downloaded.
+- New optional setting `CATALOG_MEMORY_MB` (default 256) caps the memory the prepared catalogues may use.
 - Closed captions on live TV. Broadcast channels carry CEA-608 captions inside the picture (the CC1 to CC4 a television offers); the player now reads them. The Subtitles menu lists each caption channel the stream has shown text on as "Closed captions CC1", "CC3" and so on, a moment after its first caption arrives. Captions are drawn on the broadcaster's 32-column grid, so roll-up captions grow from the left and pop-on captions keep their centring. Choosing one turns subtitles on for the profile and remembers the channel in this browser; captions then come up by themselves on every channel that has them, until you choose Off. Reading them needs no extra requests and about a third of a millisecond of work per second of 1080p60 video.
 - Captions survive car mode. A passed-through picture keeps them untouched. A converted picture keeps them when the transcoder runs FFmpeg 6.1 or newer, so the transcoder image now builds on Debian 13 (FFmpeg 7) instead of Debian 12 (FFmpeg 5.1, which dropped them): rebuild the transcoder to get this. `--build-arg NODE_IMAGE=node:22-bookworm-slim` goes back.
 - On a phone held upright, subtitles sit lower in the small picture instead of across its middle.

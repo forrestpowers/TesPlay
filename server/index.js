@@ -154,6 +154,11 @@ export async function createApp(options = {}) {
     canAccess(req,c,value) { try { if (!categoryLoaded(c,value)) return false; assertAllowed(c.access,value); return true; } catch { return false; } },
     readProviderCatalog: (...args) => store.readProviderCatalog(...args),
     writeProviderCatalog: (...args) => store.writeProviderCatalog(...args),
+    readProviderCatalogBytes: (...args) => store.readProviderCatalogBytes(...args),
+    deleteProviderCatalog: (...args) => store.deleteProviderCatalog(...args),
+    readCatalogPart: (...args) => store.readCatalogPart(...args),
+    writeCatalogPart: (...args) => store.writeCatalogPart(...args),
+    deleteCatalogParts: (...args) => store.deleteCatalogParts(...args),
     sealMedia: (value) => store.sealMedia(value),
     openMedia: (token) => store.openMedia(token),
   };

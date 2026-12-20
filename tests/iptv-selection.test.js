@@ -50,6 +50,7 @@ test('IPTV setup previews unsaved categories without storing credentials, connec
   assert.ok(calls.every(c => c.action.endsWith('_categories')));
   assert.deepEqual((await f.owner('/api/connections')).data.connections,[]);
   assert.equal(f.store.db.prepare('SELECT count(*) AS count FROM provider_catalog_cache').get().count,0);
+  assert.equal(f.store.db.prepare('SELECT count(*) AS count FROM provider_catalog_parts').get().count,0);
   assert.ok(!JSON.stringify(result.data).includes('private-fixture'));
   const c = await f.add({...config,loadedCategories:['live:0','movie:1']});
   assert.deepEqual(c.loadedCategories,['live:0','movie:1']);
@@ -96,6 +97,7 @@ test('IPTV setup preserves provider failure messages through gateways without sa
   assert.equal(unexpected.data.error,'The server could not complete this request.');
   assert.deepEqual((await f.owner('/api/connections')).data.connections,[]);
   assert.equal(f.store.db.prepare('SELECT count(*) AS count FROM provider_catalog_cache').get().count,0);
+  assert.equal(f.store.db.prepare('SELECT count(*) AS count FROM provider_catalog_parts').get().count,0);
 });
 
 test('independent accounts manage only their own IPTV categories and retain category filtering', async t => {

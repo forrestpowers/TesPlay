@@ -11,6 +11,8 @@ import {
   loadEncryptionKey,
   encryptJSON,
   decryptJSON,
+  encryptBytes,
+  decryptBytes,
   hashToken,
   httpError,
   SESSION_LIFETIME_MS,
@@ -54,6 +56,9 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     'INSERT INTO profile_player_preferences (profile_id,subtitle_language,subtitles_enabled,audio_language,quality_id) VALUES (?,?,?,?,?) ON CONFLICT(profile_id) DO UPDATE SET subtitle_language=excluded.subtitle_language,subtitles_enabled=excluded.subtitles_enabled,audio_language=excluded.audio_language,quality_id=excluded.quality_id',
   ).run(profileId, value.subtitleLanguage, Number(value.subtitlesEnabled), value.audioLanguage, value.qualityId);
   const browsers = installBrowserSessions(db);
+  const readPart = db.prepare('SELECT parts,generation,fingerprint,encrypted_value FROM provider_catalog_parts WHERE connection_id=? AND resource=? AND part=?');
+  const writePart = db.prepare('INSERT INTO provider_catalog_parts(connection_id,resource,part,parts,generation,fingerprint,encrypted_value,stored_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(connection_id,resource,part) DO UPDATE SET parts=excluded.parts,generation=excluded.generation,fingerprint=excluded.fingerprint,encrypted_value=excluded.encrypted_value,stored_at=excluded.stored_at');
+  const deleteParts = db.prepare('DELETE FROM provider_catalog_parts WHERE connection_id=? AND resource=? AND part>=?');
 
   function profiles(userId) {
     return db
@@ -332,6 +337,33 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
       const encrypted = encryptJSON(value, key, `provider-catalog:v1:${connectionId}:${resource}`);
       db.prepare('INSERT INTO provider_catalog_cache(connection_id,resource,fingerprint,encrypted_value,stored_at) VALUES(?,?,?,?,?) ON CONFLICT(connection_id,resource) DO UPDATE SET fingerprint=excluded.fingerprint,encrypted_value=excluded.encrypted_value,stored_at=excluded.stored_at').run(connectionId, resource, fingerprint, encrypted, Date.now());
       db.prepare("DELETE FROM provider_catalog_cache WHERE connection_id=? AND resource IN (SELECT resource FROM provider_catalog_cache WHERE connection_id=? AND resource LIKE 'series:%' ORDER BY stored_at DESC LIMIT -1 OFFSET 128)").run(connectionId,connectionId);
+    },
+    /** A saved provider answer as its JSON text in bytes, not yet read into objects. */
+    readProviderCatalogBytes(connectionId, resource, fingerprint) {
+      const row = db.prepare('SELECT fingerprint,encrypted_value FROM provider_catalog_cache WHERE connection_id=? AND resource=?').get(connectionId, resource);
+      if (!row || row.fingerprint !== fingerprint) return undefined;
+      try { return decryptBytes(Buffer.from(row.encrypted_value, 'base64'), key, `provider-catalog:v1:${connectionId}:${resource}`); }
+      catch { return undefined; }
+    },
+    deleteProviderCatalog(connectionId, resource) {
+      db.prepare('DELETE FROM provider_catalog_cache WHERE connection_id=? AND resource=?').run(connectionId, resource);
+    },
+    // Film, series and channel lists are kept as prepared parts (see catalog-index.js), each
+    // encrypted on its own. A list's parts share a generation, so a half-replaced list is never used.
+    readCatalogPart(connectionId, resource, part) {
+      const row = readPart.get(connectionId, resource, part);
+      if (!row) return undefined;
+      try {
+        return { fingerprint: row.fingerprint, parts: row.parts, generation: row.generation,
+          bytes: decryptBytes(row.encrypted_value, key, `provider-catalog-part:v1:${connectionId}:${resource}:${part}`) };
+      } catch { return undefined; }
+    },
+    writeCatalogPart(connectionId, resource, part, { fingerprint, parts, generation }, bytes) {
+      writePart.run(connectionId, resource, part, parts, generation, fingerprint,
+        encryptBytes(bytes, key, `provider-catalog-part:v1:${connectionId}:${resource}:${part}`), Date.now());
+    },
+    deleteCatalogParts(connectionId, resource, from = 0) {
+      deleteParts.run(connectionId, resource, from);
     },
     sealMedia(value) {
       const sealed = Buffer.from(

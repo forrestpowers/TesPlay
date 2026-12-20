@@ -2,7 +2,8 @@ import { plainText, mediaDate } from "./text.js";
 import { createYouTubeResolver } from "./youtube.js";
 import { createInnertubeService, registerInnertubeRoutes, youtubeHeight, YOUTUBE_HEIGHTS } from "./youtube-innertube.js";
 import { createSabrBridge } from "./youtube-sabr.js";
-import { createProviderCache } from "./provider-cache.js";
+import { createProviderCache, readSlabs } from "./provider-cache.js";
+import { queryIndexes, tmdbSized, TMDB_CARD, TMDB_STILL, TMDB_BACKDROP } from "./catalog-index.js";
 import { categoryLoaded } from './iptv-selection.js';
 import { validateConnection } from './connection-routes.js';
 import { lightEnough } from "./transcoder.js";
@@ -12,6 +13,7 @@ import path from "node:path";
 import {
   createMediaService,
   remoteData,
+  requestRemote,
   validateRemoteUrl,
   providerError,
 } from "./media.js";
@@ -139,11 +141,6 @@ const episodeNumber = (value, fallback) => {
 };
 
 /**
- * TMDB serves every picture in several widths, named in the address (/t/p/<size>/<file>).
- * Providers usually link the full-size original (often 0.2 to 0.5 MB); cards need far less.
- * Other addresses are returned unchanged.
- */
-/**
  * Program guide text: base64 on most Xtream panels, plain on some. Decoded only when the
  * result is readable text, so a plain title that happens to look like base64 is kept.
  */
@@ -173,19 +170,9 @@ export function epgPrograms(data) {
     }));
 }
 
-export function tmdbSized(url, size) {
-  if (!url || typeof url !== "string") return url;
-  try {
-    const u = new URL(url);
-    if (u.hostname !== "image.tmdb.org") return url;
-    const match = /^\/t\/p\/[^/]+\/([^/]+)$/.exec(u.pathname);
-    if (!match) return url;
-    u.pathname = `/t/p/${size}/${match[1]}`;
-    return u.toString();
-  } catch { return url; }
-}
-export const TMDB_CARD = "w342", TMDB_STILL = "w300", TMDB_BACKDROP = "w1280";
-const firstUrl = (value) => (Array.isArray(value) ? value : [value]).find((v) => typeof v === "string" && /^https?:\/\//i.test(v));
+export { tmdbSized, TMDB_CARD, TMDB_STILL, TMDB_BACKDROP };
+// A provider's whole film list can run to tens of megabytes; it is read on a second thread.
+const LISTING_MAX_BYTES = 256 * 1024 * 1024;
 
 export function parseXtreamEpisodes(data, connectionId) {
   const seriesId = numeric(data.series_id || data.info?.series_id || "0");
@@ -231,7 +218,10 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   const fetchData = dependencies.remoteData || remoteData;
   const media = ctx.media || createMediaService(ctx);
   const resolveYouTube = dependencies.resolveYouTube || createYouTubeResolver();
-  const { cached, cacheKey, catalogCached } = createProviderCache(ctx);
+  const { catalogCached, catalogIndex, forget } = createProviderCache(ctx);
+  // Settings that change or remove a connection drop what is held in memory for it.
+  ctx.forgetCatalog = forget;
+  const request = dependencies.requestRemote || requestRemote;
   const route = (fn) => (req, res, next) =>
     Promise.resolve(fn(req, res)).catch(next);
   const connection = (req, id, type) => {
@@ -280,7 +270,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     providerType: c.type,
     ...data,
   });
-  async function xtream(c, action, params = {}) {
+  function xtreamUrl(c, action, params = {}) {
     const u = validateRemoteUrl(c.config.url);
     u.pathname = u.pathname.replace(
       /\/?(?:player_api\.php)?$/,
@@ -292,12 +282,32 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       ...(action ? { action } : {}),
       ...params,
     }).toString();
-    const result = await fetchData(u, {
+    return u;
+  }
+  async function xtream(c, action, params = {}) {
+    const result = await fetchData(xtreamUrl(c, action, params), {
       allowedPrivateHosts: privateHosts(c.config.url),
     });
     if (result?.user_info && String(result.user_info.auth) !== "1")
       throw providerError("The IPTV provider rejected these credentials.");
     return result;
+  }
+  /**
+   * A film, series or channel list as the provider sends it. Its bytes are kept as they
+   * arrive and read on a second thread, because a long list would otherwise hold up
+   * every other request while it is being read.
+   */
+  async function xtreamListing(c, action, params = {}) {
+    if (dependencies.remoteData) return { value: await xtream(c, action, params) };
+    const response = await request(xtreamUrl(c, action, params), { allowedPrivateHosts: privateHosts(c.config.url) });
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      response.resume();
+      throw providerError(
+        `Provider returned HTTP ${response.statusCode}. Check the connection and permissions.`,
+        response.statusCode === 401 || response.statusCode === 403 ? 400 : 502,
+      );
+    }
+    return readSlabs(response, LISTING_MAX_BYTES, () => providerError("The provider response is too large.", 502), Number(response.headers?.["content-length"]) || 0);
   }
   async function readPlaylist(c) {
     return parseM3U(
@@ -318,20 +328,16 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   const iptvOnDemand = dependencies.iptvOnDemand ?? process.env.IPTV_ON_DEMAND === '1';
   const IPTV_KINDS = iptvOnDemand ? ['live', 'movie', 'series'] : ['live'];
   const iptvOnDemandOff = () => providerError('IPTV movies and series are not available.', 404);
-  async function xtreamCatalog(c, kind, force = false) {
+  /** The prepared list of one kind of title; see catalog-index.js. Made once, then read from memory. */
+  function xtreamIndex(c, kind, force = false) {
     const action = xtreamActions[kind];
     const selected = c.config.loadedCategories;
-    if (!Array.isArray(selected)) return array(await catalogCached(c, action, () => xtream(c, action), force));
-    const ids = selected.filter(id => id.startsWith(`${kind}:`));
-    // Limit simultaneous requests for providers with large category lists.
-    const result = [];
-    for (let i = 0; i < ids.length; i += 4) {
-      const batches = await Promise.all(ids.slice(i, i + 4).map(id =>
-        catalogCached(c, `${action}:${id}`, () => xtream(c, action, { category_id: id.split(':')[1] }), force)));
-      result.push(...batches.flatMap(array));
-    }
-    return [...new Map(result.filter(x => selected.includes(`${kind}:${x?.category_id ?? ''}`))
-      .map(x => [String(x.series_id ?? x.stream_id), x])).values()];
+    if (!Array.isArray(selected))
+      return catalogIndex(c, kind, [{ name: action, load: () => xtreamListing(c, action) }], { force });
+    const ids = [...new Set(selected.filter(id => id.startsWith(`${kind}:`)))];
+    return catalogIndex(c, kind, ids.map(id => ({
+      name: `${action}:${id}`, load: () => xtreamListing(c, action, { category_id: id.split(':')[1] }),
+    })), { selected, force });
   }
   async function iptvCategories(c, kinds, force = false, draft = false) {
     const read = (resource, get) => draft ? get() : catalogCached(c, resource, get, force);
@@ -360,10 +366,9 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   }
   async function ensureXtream(req,c,kind,id) {
     if(!c.access && !Array.isArray(c.config.loadedCategories)) { const value={type:kind};ensure(req,c,value);return value; }
-    const items=await xtreamCatalog(c,kind);
-    const x=array(items).find(x=>String(x.series_id??x.stream_id)===String(id));
-    if(!x) throw providerError('This title is not available.',404);
-    const value={type:kind,category:`${kind}:${x.category_id??''}`};ensure(req,c,value);return value;
+    const category=(await xtreamIndex(c,kind)).categoryOf(String(id));
+    if(category===undefined) throw providerError('This title is not available.',404);
+    const value={type:kind,category};ensure(req,c,value);return value;
   }
   async function xtreamEpisodes(req, c, seriesId, force = false) {
     const access=await ensureXtream(req,c,"series",seriesId);
@@ -508,44 +513,29 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         if(kind!=="all" && c.access && !c.access.kinds.includes(kind)) throw providerError("This content type is not shared with your account.",403);
         if (kinds.some((k) => !["movie", "series", "live"].includes(k)))
           throw providerError("Unsupported IPTV catalog.");
-        const batches = await Promise.all(
-          kinds.map(async (k) => {
-            const raw = await xtreamCatalog(c, k, force);
-            return array(raw)
-              .filter((x) => x && (x.stream_id != null || x.series_id != null) && permitted(req,c,{type:k,category:`${k}:${x.category_id??""}`}))
-              .map((x) =>
-                itemBase(c, {
-                  id: String(x.series_id || x.stream_id),
-                  title: cleanText(x.name),
-                  addedAt: mediaDate(x.added || x.last_modified),
-                  type: k,
-                  poster: k === "live" ? x.stream_icon : tmdbSized(x.stream_icon || x.cover, TMDB_CARD),
-                  ...(k === "series" && firstUrl(x.backdrop_path) ? { backdrop: tmdbSized(firstUrl(x.backdrop_path), TMDB_BACKDROP) } : {}),
-                  description: cleanText(x.plot),
-                  year: String(x.year || x.releaseDate?.slice(0, 4) || ""),
-                  category: `${k}:${String(x.category_id ?? "")}`,
-                }),
-              );
-          }),
-        );
         const category =
           p.category && !p.category.includes(":") && kinds.length === 1
             ? `${kinds[0]}:${p.category}`
             : p.category;
-        const catalogItems = batches.flat().filter(item => !category || item.category === category);
+        // Access is decided once per category, then titles are read from the prepared lists.
+        const sources = await Promise.all(kinds.map(async (k) => {
+          const index = await xtreamIndex(c, k, force);
+          return { index, mask: Uint8Array.from(index.catIds, (id) => ((!category || id === category) && permitted(req, c, { type: k, category: id }) ? 1 : 0)) };
+        }));
         // Home previews should show the most recent titles whose provider supplied
         // valid artwork. Keep the complete catalog and an empty-artwork fallback.
-        const withArtwork = req.query.artwork === 'prefer' && kinds.every(k => k !== 'live')
-          ? catalogItems.filter(item => {
-              if (!item.poster) return false;
-              try { validateRemoteUrl(item.poster); return true; } catch { return false; }
-            }) : [];
-        const paged = paginate(withArtwork.length ? withArtwork : catalogItems, { ...req.query, category });
-        paged.items = paged.items.map((item) => ({
-          ...item,
-          poster: art(req, c, item.poster),
-          ...(item.backdrop ? { backdrop: art(req, c, item.backdrop) } : {}),
-        }));
+        const { hits, hasMore } = queryIndexes(sources, {
+          q: p.q, page: p.page, limit: p.limit, sortRecent: req.query.sort === "recent",
+          preferArtwork: req.query.artwork === 'prefer' && kinds.every(k => k !== 'live'),
+        });
+        const paged = { items: hits.map(({ source, position }) => {
+          const item = itemBase(c, source.index.item(position));
+          return {
+            ...item,
+            poster: art(req, c, item.poster),
+            ...(item.backdrop ? { backdrop: art(req, c, item.backdrop) } : {}),
+          };
+        }), hasMore };
         const categories = (
           await Promise.all(
             kinds.map(async (k) => {

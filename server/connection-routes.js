@@ -145,17 +145,19 @@ export function registerConnectionRoutes(app, { store, ctx, requireOwner }) {
       safeUpdate.tvRefreshToken = null;
       safeUpdate.tvExpiresAt = 0;
     }
-    res.json({
-      connection: ctx.saveConnection(req, {
-        ...req.body,
-        ...(config !== undefined ? { config: safeUpdate } : {}),
-        id: req.params.id,
-      }),
+    const connection = ctx.saveConnection(req, {
+      ...req.body,
+      ...(config !== undefined ? { config: safeUpdate } : {}),
+      id: req.params.id,
     });
+    // The catalogue held in memory was prepared for the settings before this change.
+    ctx.forgetCatalog?.(req.params.id);
+    res.json({ connection });
   });
   app.delete("/api/connections/:id", requireOwner, (req, res) => {
     ctx.getManagedConnection(req, req.params.id);
     store.deleteConnection(req.user.id, req.params.id);
+    ctx.forgetCatalog?.(req.params.id);
     res.json({ ok: true });
   });
 }

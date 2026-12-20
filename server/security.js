@@ -120,6 +120,26 @@ export function decryptJSON(value, key, scope) {
   );
 }
 
+/** Encrypts a block of bytes. The result is the nonce, the tag and the ciphertext, in that order. */
+export function encryptBytes(bytes, key, scope) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(Buffer.from(scope));
+  const encrypted = cipher.update(bytes), rest = cipher.final();
+  return Buffer.concat([nonce, cipher.getAuthTag(), encrypted, rest]);
+}
+
+/** Opens a block made by `encryptBytes`; throws when it was altered or belongs to another scope. */
+export function decryptBytes(value, key, scope) {
+  const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  if (bytes.length < 28) throw new Error("Encrypted data is incomplete.");
+  const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
+  decipher.setAAD(Buffer.from(scope));
+  decipher.setAuthTag(bytes.subarray(12, 28));
+  const opened = decipher.update(bytes.subarray(28)), rest = decipher.final();
+  return rest.length ? Buffer.concat([opened, rest]) : opened;
+}
+
 export function validateEmail(value) {
   const email = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
