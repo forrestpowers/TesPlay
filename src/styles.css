@@ -1895,7 +1895,10 @@ form {
 .sutro-player .tesplayer-meta { display:none; }
 .tesplayer-touch-zones { position:absolute; inset:0 0 85px; display:flex; z-index:2; touch-action:manipulation; }
 .tesplayer-touch-zones > div { flex:1; }
-.sutro-player .tesplayer-captions { bottom:100px; z-index:3; }
+.sutro-player .tesplayer-captions { bottom:min(100px, 20%); z-index:3; }
+/* Broadcast closed captions keep their place on the 32-column caption grid, as a television shows them. */
+.tesplayer-captions.closed-captions { left:50%; right:auto; width:32ch; max-width:92%; transform:translateX(-50%); align-items:flex-start; gap:0; font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace; font-size:clamp(13px, 3.1vw, 34px); }
+.tesplayer-captions.closed-captions span { white-space:pre; font-size:inherit; line-height:1.3; padding:1px .35ch; border-radius:0; text-align:left; }
 .tesplayer-settings { position:absolute; bottom:calc(var(--player-controls-height, 132px) + 8px); right:16px; z-index:6; display:flex; flex-direction:column; gap:9px; padding:16px; border-radius:12px; background:#1c1c1ced; backdrop-filter:blur(16px); border:1px solid #ffffff16; min-width:min(280px, calc(100% - 32px)); max-width:calc(100% - 32px); max-height:calc(100% - var(--player-controls-height, 132px) - 24px); overflow:auto; overscroll-behavior:contain; }
 .tesplayer-settings > * { flex-shrink:0; }
 .player-settings-heading { display:flex; align-items:center; justify-content:space-between; gap:24px; font-size:13px; }

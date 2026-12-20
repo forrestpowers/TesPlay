@@ -152,10 +152,15 @@ export const SubtitleTrackSchema = z.object({
   resourceId: z.string().min(1).max(256).optional(),
   label: z.string().min(1).max(256),
   language: LanguageCodeSchema.nullable(),
-  format: z.enum(['webvtt', 'srt', 'ttml', 'ass', 'mov_text', 'unknown']),
-  origin: z.enum(['external', 'demuxed', 'server-extracted', 'hls-rendition']),
-  deliveryFormat: z.enum(['webvtt', 'hls-webvtt']),
-  url: RelativeApiUrlSchema,
+  // TesPlay patch: 'cea608' / 'in-band' describe closed captions the player
+  // decodes from the video stream itself; such a track has no address. Other
+  // tracks may also point at TesPlay's own media relay (/api/media/<token>).
+  format: z.enum(['webvtt', 'srt', 'ttml', 'ass', 'mov_text', 'unknown', 'cea608']),
+  origin: z.enum(['external', 'demuxed', 'server-extracted', 'hls-rendition', 'in-band']),
+  deliveryFormat: z.enum(['webvtt', 'hls-webvtt', 'in-band']),
+  url: z
+    .union([RelativeApiUrlSchema, z.string().regex(/^\/api\/media\/[A-Za-z0-9_-]{1,512}$/u)])
+    .optional(),
   default: z.boolean(),
   forced: z.boolean(),
   // Catalogue-only demuxed tracks retain this selector after extraction, so

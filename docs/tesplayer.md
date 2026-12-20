@@ -31,3 +31,9 @@ The host details panel discovers tracks without instantiating a player. Explicit
 `TesPlayer` exposes audio beside subtitles and previous/next beside play/pause. The host handles series/queue order and the selector below the player. Timeline checkpoints include play/pause/stop state, and a completed engine generation sends only one completion checkpoint.
 
 Implementation references: [YouTube video metadata](https://developers.google.com/youtube/v3/docs/videos), and [YouTube's three-minute Shorts criteria](https://support.google.com/youtube/answer/15424877).
+
+## Closed captions
+
+`vendor/tesplayer/packages/player/src/cea608.ts` (a local patch, see `vendor/tesplayer/UPSTREAM.md`) reads CEA-608 captions from the video stream. `readCaptionData` finds ATSC A/53 `cc_data` in H.264 and HEVC SEI messages of each encoded packet (Annex B or length-prefixed), `EmbeddedCaptions` holds the byte pairs until their picture comes up for display (packets arrive in decode order), and `Cea608Decoder` runs the line-21 protocol for the four channels: pop-on, roll-up and paint-on modes, preamble codes, tab offsets, backspace, special and extended characters. Field 2's programme information (XDS) and the text services (T1 to T4) are skipped; CEA-708 service blocks are not decoded (broadcasts carry the 608 pairs alongside them).
+
+The engine lists a channel in `subtitleTracks` as `cea608-cc1`…`cea608-cc4` once it has shown text, and `select-subtitle-track` switches to it without any request. `src/closed-captions.ts` holds the player's side: menu labels, the remembered channel, and when to switch captions on by themselves. `tests/closed-captions.test.js` covers the decoder, the packet reader, a real demuxed fixture with reordered frames, and captions surviving a car-mode conversion (`scripts/make-caption-fixture.mjs` builds such streams).

@@ -10,6 +10,14 @@ export {
   probeTrackDecoderConfig,
 } from './capabilities.js';
 export { MediaClock, presentationDelaySeconds } from './clock.js';
+export {
+  Cea608Decoder,
+  EmbeddedCaptions,
+  captionPacketFormat,
+  embeddedCaptionChannel,
+  embeddedCaptionTrack,
+  readCaptionData,
+} from './cea608.js';
 export { computeVideoLayout } from './geometry.js';
 export { MAX_HLS_PLAYLIST_BYTES, selectHlsVariant, validateHlsPlaylist } from './hls.js';
 export { detectMpegAudioLayer, inspectAlignedMpegAudioFrame, Mp2Decoder } from './mp2.js';
@@ -29,6 +37,7 @@ export type {
   VideoDecoderLike,
 } from './engine.js';
 export type { CapabilityProbeOptions } from './capabilities.js';
+export type { CaptionChannel, CaptionDecoderConfig, CaptionPacketFormat } from './cea608.js';
 export type { HlsPlaylistSummary, HlsResourceKind, HlsResourceReference } from './hls.js';
 export type {
   DecodedPcm,

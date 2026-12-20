@@ -15,6 +15,7 @@ import type { PlayerEngine, PlayerSnapshot, PlayerCommand } from '@canvas-stream
 import type { MediaItem, Playback, PlayerPreferences, YouTubeQuality } from './types';
 import { defaultPlayerPreferences, preferredSubtitleTrack } from './player-preferences';
 import { createTesPlayAdapter, TesPlaySourceError } from './tesplayer-adapter';
+import { captionChannel, captionRows, captionsToSwitchOn, readCaptionChannel, subtitleLabel, writeCaptionChannel } from './closed-captions';
 import { registerAacMainRelabelDecoder } from './aac-main-decoder';
 
 const time = (seconds: number) => {
@@ -98,6 +99,8 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   const freshRetry=useRef(onRetry);freshRetry.current=onRetry;
   const [subtitleMenu,setSubtitleMenu]=useState(false),[audioMenu,setAudioMenu]=useState(false);
   const subtitlePreferences=useRef<PlayerPreferences>(defaultPlayerPreferences);
+  // Closed captions are switched on by themselves when subtitles are on, until the viewer picks something in the menu.
+  const subtitlesChosen=useRef(false);
   const [scrub, setScrub] = useState<number | null>(null);
   const surface=useRef<HTMLDivElement>(null);
   const controls=useRef<HTMLDivElement>(null);
@@ -186,11 +189,13 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     // Changing the frame-rate setting rebuilds the engine at the current place.
     const resumeAt = restartAt.current ?? options.current.resume;
     restartAt.current = null;
+    let captionsWanted = false, captionsSeenAt: number | undefined;
     const task = setupQueue.current.then(async () => {
       if (controller.signal.aborted) return;
       try {
         const [capabilities,preferences] = await Promise.all([probeMediaCapabilities(),playback.defaults || api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).catch(()=>subtitlePreferences.current)]);
         subtitlePreferences.current=preferences;
+        captionsWanted = preferences.subtitlesEnabled && playback.settings?.subtitleTrackId !== 'off';
         if (controller.signal.aborted) return;
         if (!capabilities.canvas2d || (playback.type !== 'audio' && !capabilities.webCodecs.videoDecoder)) throw new Error('Canvas playback is unavailable.');
         const adapter = await createTesPlayAdapter(playback, options.current.item, controller.signal);
@@ -206,6 +211,11 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
           if (event.type === 'state') {
             const state = event.snapshot;
             setSnapshot(state);
+            if (captionsWanted && !subtitlesChosen.current && !state.selectedSubtitleTrackId && state.subtitleTracks.some(track => captionChannel(track.id))) {
+              captionsSeenAt ??= performance.now();
+              const trackId = captionsToSwitchOn({ enabled: true, selectedId: null, tracks: state.subtitleTracks, preferred: readCaptionChannel(), waitedMs: performance.now() - captionsSeenAt });
+              if (trackId) { captionsWanted = false; void active?.dispatch({ type: 'select-subtitle-track', trackId }).catch(() => {}); }
+            }
             if(state.phase==='playing'||state.phase==='paused'){const shown=timeline(state);lastPosition.current=shown.positionSeconds;lastDuration.current=shown.durationSeconds||lastDuration.current;}
             if(state.phase==='error')return;
             setBusy(['loading', 'seeking', 'stalled'].includes(state.phase));
@@ -298,7 +308,8 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     const now=performance.now();if(lastTap.current.side===side && now-lastTap.current.time<350){lastTouchSeek.current=now;skip(side);lastTap.current={time:0,side:''};}else lastTap.current={time:now,side};
   };
   const chooseSubtitle=async(trackId:string|null)=>{
-    const track=snapshot?.subtitleTracks.find(s=>s.id===trackId);setSubtitleMenu(false);
+    const track=snapshot?.subtitleTracks.find(s=>s.id===trackId);setSubtitleMenu(false);subtitlesChosen.current=true;
+    const channel=captionChannel(trackId);if(channel)writeCaptionChannel(channel);
     try{await engine.current?.dispatch({type:'select-subtitle-track',trackId});const value={subtitleLanguage:track?.language||subtitlePreferences.current.subtitleLanguage,subtitlesEnabled:!!trackId};subtitlePreferences.current=await api<PlayerPreferences>('/player/preferences',value,'PATCH');}catch(reason){error(reason);}
   };
   const subtitleToggle=()=>{setSubtitleMenu(open=>!open);setAudioMenu(false);setSettings(false);};
@@ -329,7 +340,9 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
       </div>}
       {showStats && <PlaybackStats getSnapshot={getEngineSnapshot} />}
       {notice && <div className="tesplayer-notice" role="status">{notice}</div>}
-      {captions.length > 0 && <div className="tesplayer-captions" aria-live="off">{captions.map((cue, index) => <span key={`${cue.id}-${index}`}>{cue.text}</span>)}</div>}
+      {captions.length > 0 && (captionChannel(snapshot?.selectedSubtitleTrackId)
+        ? <div className="tesplayer-captions closed-captions" aria-live="off">{captionRows(captions[captions.length-1].text).map((row, index) => <span key={index} style={{marginLeft:`${row.indent}ch`}}>{row.text}</span>)}</div>
+        : <div className="tesplayer-captions" aria-live="off">{captions.map((cue, index) => <span key={`${cue.id}-${index}`}>{cue.text}</span>)}</div>)}
     {!remoteOnly&&<div ref={controls} className="tesplayer-controls" onFocusCapture={reveal}>
       <div className="tesplayer-timeline">
         {isLive ? <LiveIndicator playing={snapshot?.phase === 'playing'} /> : <>
@@ -366,7 +379,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
 
         </div>}
       {!remoteOnly&&audioMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Audio tracks"><strong>Audio</strong>{snapshot?.audioTracks.length?snapshot.audioTracks.map(track=><button className="player-choice" key={track.id} disabled={busy} aria-pressed={snapshot.selectedAudioTrackId===track.id} onClick={()=>{setAudioMenu(false);void dispatch({type:'select-audio-track',trackId:track.id});}}>{track.label||track.language||'Audio'}</button>):<p>This source supplies its default audio track only.</p>}<button className="text-button" onClick={()=>setAudioMenu(false)}>Close</button></div>}
-      {!remoteOnly&&subtitleMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Subtitle languages"><strong>Subtitles</strong><button className="player-choice" aria-pressed={!snapshot?.selectedSubtitleTrackId} onClick={()=>void chooseSubtitle(null)}>Off</button>{snapshot?.subtitleTracks.length?snapshot.subtitleTracks.map(track=><button className="player-choice" key={track.id} aria-pressed={snapshot.selectedSubtitleTrackId===track.id} onClick={()=>void chooseSubtitle(track.id)}>{track.label}</button>):<p>No subtitle tracks available for this title.</p>}<button className="text-button" onClick={()=>setSubtitleMenu(false)}>Close</button></div>}
+      {!remoteOnly&&subtitleMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Subtitle languages"><strong>Subtitles</strong><button className="player-choice" aria-pressed={!snapshot?.selectedSubtitleTrackId} onClick={()=>void chooseSubtitle(null)}>Off</button>{snapshot?.subtitleTracks.length?snapshot.subtitleTracks.map(track=><button className="player-choice" key={track.id} aria-pressed={snapshot.selectedSubtitleTrackId===track.id} onClick={()=>void chooseSubtitle(track.id)}>{subtitleLabel(track)}</button>):<p>No subtitle tracks available for this title.</p>}<button className="text-button" onClick={()=>setSubtitleMenu(false)}>Close</button></div>}
     </div>
   </div>;
 }

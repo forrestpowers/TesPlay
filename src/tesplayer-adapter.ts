@@ -66,7 +66,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       for(const [index,a] of lines.filter(line=>line.startsWith('#EXT-X-MEDIA:')).map(attributes).filter(a=>a.TYPE==='SUBTITLES' && a.URI).slice(0,128).entries()) {
         const subtitleUrl=readableUrl(a.URI,masterBase);
         if(subtitleUrl.origin!==location.origin || !/^\/api\/media\/[A-Za-z0-9_-]+$/.test(subtitleUrl.pathname))continue;
-        subtitles.push({id:`hls-subtitle-${index}`,label:a.NAME || a.LANGUAGE || `Subtitles ${index+1}`,language:a.LANGUAGE || null,format:'webvtt',origin:'hls-rendition',deliveryFormat:'hls-webvtt',url:subtitleUrl.pathname.replace(/^\/api\/media\//,'/api/v1/media/'),default:a.DEFAULT==='YES',forced:a.FORCED==='YES'});
+        subtitles.push({id:`hls-subtitle-${index}`,label:a.NAME || a.LANGUAGE || `Subtitles ${index+1}`,language:a.LANGUAGE || null,format:'webvtt',origin:'hls-rendition',deliveryFormat:'hls-webvtt',url:subtitleUrl.pathname,default:a.DEFAULT==='YES',forced:a.FORCED==='YES'});
       }
       const audioRenditions = lines.filter(line=>line.startsWith('#EXT-X-MEDIA:')).map(attributes).filter(a=>a.TYPE==='AUDIO' && a.URI).slice(0,128);
       tracks = audioRenditions.map((a,index)=>({id:`hls-audio-${a.LANGUAGE||'und'}-${encodeURIComponent(a.NAME||String(index))}`,kind:'audio' as const,codec:'aac',language:a.LANGUAGE || null,label:a.NAME || a.LANGUAGE || `Audio ${index+1}`,default:a.DEFAULT==='YES',forced:false,selector:{kind:'endpoint' as const,resourceId:'sound',role:'audio' as const}}));

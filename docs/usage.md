@@ -54,6 +54,16 @@ Click a poster/title or its **ⓘ** to open the cinematic information modal, wit
 
 Available tracks depend on the source. Direct files expose their container audio tracks; HLS exposes advertised audio, subtitle and quality renditions. Unsupported/absent tracks are not manufactured.
 
+### Closed captions on live TV
+
+North American channels carry closed captions inside the picture itself (CEA-608, the "CC1" to "CC4" a television offers). The player reads them as the channel plays. Open **Subtitles** in the player (the captions button): each caption channel the stream has shown text on is listed as **Closed captions CC1**, **CC3** and so on. CC1 is the programme's main language; CC3 is usually a second language such as Spanish. A channel appears in the list a moment after its first caption arrives, so the list can be empty for the first seconds, during silence, or on channels that send none.
+
+Captions are drawn as a television draws them: on the broadcaster's 32-column grid, so roll-up captions grow from the left and pop-on captions keep their centring.
+
+Choosing a caption channel turns subtitles on for the profile and remembers the channel in this browser. From then on captions come up by themselves on every channel that has them, on the remembered channel if the stream carries it, otherwise on the one it does carry. **Off** turns that off again.
+
+Captions also work in car mode. A picture that is passed through keeps them as they are; a picture that is converted keeps them when the transcoder runs FFmpeg 6.1 or newer (the transcoder image does).
+
 Account creation includes **Playback defaults** for audio language, subtitles and quality. Change them later under **Settings → Playback** for the selected profile. Direct playback applies these defaults, and the information modal preselects the matching available options. A title's selections take priority. Missing languages fall back to the source's audio or no subtitles; unavailable HLS resolutions use the nearest supported quality, and direct files retain their original resolution. Existing profiles keep their subtitle preferences while audio and quality begin at Automatic / Auto.
 
 

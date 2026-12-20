@@ -44,6 +44,7 @@ import { CanvasRenderer, type CanvasSample } from './canvas-renderer.js';
 import { HlsResources } from './hls-resources.js';
 import { detectMpegAudioLayer, Mp2Decoder } from './mp2.js';
 import { BoundedAsyncQueue, waitForDelay } from './queue.js';
+import { EmbeddedCaptions, embeddedCaptionChannel } from './cea608.js';
 import {
   activeCuesAt,
   loadSubtitleResource,
@@ -314,6 +315,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
   private request: PlayerLoadRequest | null = null;
   private session: PlaybackSession | null = null;
   private subtitleCues: PlayerSubtitleCue[] = [];
+  // TesPlay patch: closed captions decoded from the video stream (CC1 to CC4).
+  private readonly captions = new EmbeddedCaptions();
   private lastProgressMonotonic = 0;
   private nextInvocationId = 0;
   private destroyed = false;
@@ -661,6 +664,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
     const operation = this.replaceOperation(outerSignal, invocation);
     this.ensureInvocationCurrent(invocation);
     this.renderer.clearPicture();
+    const sameSource = this.session?.id === request.session.id;
     this.request = request;
     this.session = request.session;
     this.subtitleCues = [];
@@ -679,11 +683,16 @@ export class CanvasPlayerEngine implements PlayerEngine {
     )
       throw new EngineFault('BAD_REQUEST', 'Requested audio track is unavailable');
     const requestedSubtitle = request.preferredSubtitleTrackId;
+    // TesPlay patch: a closed-caption channel is a valid choice before the stream has shown it.
+    const requestedCaptions = embeddedCaptionChannel(requestedSubtitle);
     if (
       requestedSubtitle !== null &&
+      requestedCaptions === null &&
       !request.session.subtitles.some((track) => track.id === requestedSubtitle)
     )
       throw new EngineFault('BAD_REQUEST', 'Requested subtitle track is unavailable');
+    this.captions.select(requestedCaptions, 0);
+    if (!sameSource) this.captions.forget();
 
     const initialStart = resetPosition
       ? (request.resumePositionSeconds ?? 0)
@@ -705,7 +714,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       selectedQualityId: null,
       audioTracks: request.session.tracks.filter((track) => track.kind === 'audio'),
       selectedAudioTrackId: null,
-      subtitleTracks: request.session.subtitles,
+      subtitleTracks: [...request.session.subtitles, ...this.captions.tracks()],
       selectedSubtitleTrackId: requestedSubtitle,
       activeSubtitleCues: [],
       diagnostics: {
@@ -1113,12 +1122,29 @@ export class CanvasPlayerEngine implements PlayerEngine {
     invocation: InvocationAuthority,
   ): Promise<void> {
     const operation = invocation.operation;
+    // TesPlay patch: closed captions come from the video already playing; nothing is fetched.
+    const captionChannel = embeddedCaptionChannel(trackId);
+    if (captionChannel !== null) {
+      operation.subtitleEpoch++;
+      operation.subtitleController?.abort();
+      operation.subtitleController = null;
+      this.state.selectedSubtitleTrackId = trackId;
+      this.captions.select(captionChannel, this.state.positionSeconds);
+      this.publishEmbeddedCaptions();
+      this.state.activeSubtitleCues = activeCuesAt(
+        this.subtitleCues,
+        this.state.positionSeconds,
+      );
+      this.emitState();
+      return;
+    }
     const selected =
       trackId === null
         ? undefined
         : this.session?.subtitles.find((track) => track.id === trackId);
     if (trackId !== null && selected === undefined)
       throw new EngineFault('BAD_REQUEST', 'Requested subtitle track is unavailable');
+    this.captions.select(null, 0);
     if (selected?.origin === 'demuxed') {
       await this.extractSubtitles(invocation, selected.id);
       return;
@@ -1207,7 +1233,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       session: replacement,
       preferredSubtitleTrackId: extracted.id,
     };
-    this.state.subtitleTracks = replacement.subtitles;
+    this.state.subtitleTracks = [...replacement.subtitles, ...this.captions.tracks()];
     await this.selectSubtitle(extracted.id, invocation);
   }
 
@@ -1804,6 +1830,9 @@ export class CanvasPlayerEngine implements PlayerEngine {
         this.ensureCurrent(operation);
         if (!config)
           throw new EngineFault('DECODE_FAILED', 'Video decoder config is unavailable');
+        // TesPlay patch: closed captions are read from this run's packets.
+        this.captions.start(config);
+        this.publishEmbeddedCaptions();
         const controller = new BoundedVideoDecoderController({
           createDecoder: (init) => this.dependencies.createVideoDecoder(init),
           signal: operation.controller.signal,
@@ -1875,6 +1904,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
           const duration = Number.isFinite(packet.duration)
             ? Math.max(0, Math.round(packet.duration * 1_000_000))
             : undefined;
+          this.captions.collect(packet.timestamp, packet.data);
           await controller.submit(
             new EncodedVideoChunk({
               type: packet.type,
@@ -1912,6 +1942,9 @@ export class CanvasPlayerEngine implements PlayerEngine {
             operation,
           );
           this.handlePtsDiscontinuity(mediaTimestamp, start, operation);
+          // TesPlay patch: caption bytes are decoded in the order their pictures are shown.
+          if (this.captions.advance(sample.timestamp, mediaTimestamp - sample.timestamp))
+            this.publishEmbeddedCaptions();
           // Decoder preroll is needed for reference frames, not presentation.
           if (!this.state.isLive && mediaTimestamp < start) continue;
           // TesPlay patch: the first frame at the start position is decoded; audio may begin.
@@ -2607,6 +2640,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
     const cleanup = (): void => {
       operation.controller.signal.removeEventListener('abort', abort);
     };
+    if (selected.url === undefined)
+      throw new EngineFault('DEMUX_FAILED', 'Subtitle track has no address');
     const url = new URL(selected.url, browserBaseUrl()).href;
     const credentials: RequestCredentials =
       new URL(url).origin === new URL(browserBaseUrl()).origin ? 'same-origin' : 'omit';
@@ -2674,6 +2709,17 @@ export class CanvasPlayerEngine implements PlayerEngine {
     } finally {
       if (!refreshing) cleanup();
     }
+  }
+
+  /** TesPlay patch: lists the caption channels found so far and hands over the selected one's cues. */
+  private publishEmbeddedCaptions(): void {
+    const session = this.session;
+    if (!session) return;
+    const tracks = this.captions.tracks();
+    if (this.state.subtitleTracks.length !== session.subtitles.length + tracks.length)
+      this.state.subtitleTracks = [...session.subtitles, ...tracks];
+    if (embeddedCaptionChannel(this.state.selectedSubtitleTrackId) !== null)
+      this.subtitleCues = this.captions.cues;
   }
 
   private updatePosition(): void {
