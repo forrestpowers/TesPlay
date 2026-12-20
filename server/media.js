@@ -708,8 +708,10 @@ export function createMediaService(ctx) {
           );
         // Until this viewer has asked for a segment the stream is still starting:
         // hand out the list from where playback begins (see trimLivePlaylist).
-        // Later refreshes carry the provider's whole window again.
-        if (!item.segmentsStarted) manifest = trimLivePlaylist(manifest) ?? manifest;
+        // Later refreshes carry the provider's whole window again. Playlists
+        // reached through a list of qualities or audio tracks stay whole: they
+        // can be opened in the middle of playback and must line up with each other.
+        if (!item.segmentsStarted && !item.hlsChild) manifest = trimLivePlaylist(manifest) ?? manifest;
         // Xtream start URLs can create a new HLS session on every GET. Follow
         // the validated redirect once, then refresh that same rolling playlist.
         // Preserve the redirect's credential boundary on subsequent requests.

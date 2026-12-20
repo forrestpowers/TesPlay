@@ -63,6 +63,7 @@ test('the relay shortens a live playlist only until the viewer has asked for a s
   let first = 100, playlistReads = 0;
   const provider = http.createServer((request, response) => {
     if (request.url === '/live.m3u8') { playlistReads++; response.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); response.end(rolling(first, 6)); }
+    else if (request.url === '/master.m3u8') { response.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); response.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000\n/live.m3u8\n'); }
     else if (request.url === '/film.m3u8') { response.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); response.end(rolling(0, 6) + '#EXT-X-ENDLIST\n'); }
     else { response.writeHead(200, { 'Content-Type': 'video/mp2t' }); response.end(request.url); }
   });
@@ -102,6 +103,10 @@ test('the relay shortens a live playlist only until the viewer has asked for a s
     const second = await read(service.register(req, null, { url: 'http://203.0.113.21/live.m3u8', kind: 'hls' }));
     assert.match(second, /#EXT-X-MEDIA-SEQUENCE:105\n/);
     assert.equal(segments(second).length, 2);
+    // A playlist reached through a list of qualities is relayed whole, as before.
+    const quality = segments(await read(service.register(req, null, { url: 'http://203.0.113.21/master.m3u8', kind: 'hls' })));
+    assert.equal(quality.length, 1);
+    assert.equal(segments(await read(quality[0])).length, 6);
     // A finished playlist is relayed whole.
     assert.equal(segments(await read(service.register(req, null, { url: 'http://203.0.113.21/film.m3u8', kind: 'hls' }))).length, 6);
   } finally {
