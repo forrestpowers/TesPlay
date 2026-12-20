@@ -3,18 +3,35 @@ import { categoryLoaded } from './iptv-selection.js';
 import { cleanText, httpError, validateMediaItem } from "./security.js";
 import { isRetiredConnection } from "./connection-routes.js";
 export function createLibraryContext(store, { getProfileId, getConnection }) {
+  /**
+   * Looks a connection up for this request, once. A library holds many titles of a few
+   * connections, and each lookup decrypts the connection's settings; one request used to
+   * repeat it three times per saved title.
+   */
+  const connections = (req) => {
+    const opened = new Map();
+    return (id) => {
+      let entry = opened.get(id);
+      if (!entry) {
+        try { entry = { connection: store.visibleConnection(req.user.id, id) }; }
+        catch (error) { entry = { error }; }
+        opened.set(id, entry);
+      }
+      if (entry.error) throw entry.error;
+      return entry.connection;
+    };
+  };
   // Saved titles and stars of a connection type TesPlay no longer offers stay
   // in the database but are not shown: they can no longer be opened.
-  const usable = (req, item) => {
+  const usable = (connectionOf, item) => {
     if (!item?.connectionId) return true;
-    try { return !isRetiredConnection(store.visibleConnection(req.user.id, item.connectionId)); }
+    try { return !isRetiredConnection(connectionOf(item.connectionId)); }
     catch { return true; }
   };
-  const visible = (req, item) => store.visibleItem(req.user.id, item) && usable(req, item);
-  const stars = (req) =>
+  const stars = (req, connectionOf = connections(req)) =>
     store.stars(getProfileId(req)).filter((s) => {
       try {
-        const c = store.visibleConnection(req.user.id, s.connectionId);
+        const c = connectionOf(s.connectionId);
         if (isRetiredConnection(c)) return false;
         if (
           s.kind === "category" &&
@@ -36,10 +53,10 @@ export function createLibraryContext(store, { getProfileId, getConnection }) {
     });
   function visibleLibrary(req) {
     const state = store.libraryState(getProfileId(req));
+    const connectionOf = connections(req);
+    const visible = (item) => store.visibleItem(req.user.id, item, connectionOf) && usable(connectionOf, item);
     const normalize = (i) => {
-      const c = i.connectionId
-        ? store.visibleConnection(req.user.id, i.connectionId)
-        : null;
+      const c = i.connectionId ? connectionOf(i.connectionId) : null;
       return {
         ...i,
         ...(c
@@ -52,16 +69,14 @@ export function createLibraryContext(store, { getProfileId, getConnection }) {
     };
     return {
       ...state,
-      favorites: state.favorites
-        .filter((i) => visible(req, i))
-        .map(normalize),
+      favorites: state.favorites.filter(visible).map(normalize),
       progress: state.progress
-        .filter((p) => visible(req, p.item))
+        .filter((p) => visible(p.item))
         .map((p) => ({ ...p, item: normalize(p.item) })),
-      stars: stars(req),
+      stars: stars(req, connectionOf),
       queue: store
         .queue(getProfileId(req))
-        .filter((i) => visible(req, i))
+        .filter(visible)
         .map(normalize),
     };
   }

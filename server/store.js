@@ -261,10 +261,11 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     });
     return [...listConnections(userId,decrypted), ...shared];
   }
-  function visibleItem(userId, item) {
+  /** `connectionOf`, when given, looks a connection up for this user (a caller's per-request memo). */
+  function visibleItem(userId, item, connectionOf) {
     // Old saved demo entries are not part of a connected library.
     if (!item.connectionId && item.source?.toLowerCase() === 'open cinema') return false;
-    try { if (!item.connectionId) return Boolean(db.prepare("SELECT id FROM users WHERE id=? AND (role='owner' OR independent=1)").get(userId)); const c=visibleConnection(userId,item.connectionId); return categoryLoaded(c,item) && allows(c.access,item); }
+    try { if (!item.connectionId) return Boolean(db.prepare("SELECT id FROM users WHERE id=? AND (role='owner' OR independent=1)").get(userId)); const c=connectionOf?connectionOf(item.connectionId):visibleConnection(userId,item.connectionId); return categoryLoaded(c,item) && allows(c.access,item); }
     catch { return false; }
   }
   function queue(profileId) { return db.prepare('SELECT item FROM watch_queue WHERE profile_id=? ORDER BY position,rowid').all(profileId).map(r=>JSON.parse(r.item)); }

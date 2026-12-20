@@ -247,6 +247,27 @@ test('allowed series episodes retain their provider category in saved progress a
   const saved=await m.request('/api/library/state');assert.equal(saved.data.favorites.length,1);assert.equal(saved.data.progress.length,1);
 });
 
+test('the saved library opens each connection once per request, for owners and members alike',async t=>{
+  const f=await fixture(t,{remoteData:async input=>{const u=new URL(input),action=u.searchParams.get('action');if(action==='get_live_streams')return Array.from({length:12},(_,n)=>({stream_id:n+1,name:`Channel ${n+1}`,category_id:n<8?10:11}));if(action==='get_live_categories')return[{category_id:10,category_name:'Shared'},{category_id:11,category_name:'Private'}];throw Error('Unexpected request');}});
+  const c=f.connection('xtream',{url:'https://iptv.example.test',username:'fixture',password:'fixture'}),m=await f.member([grant(c.id,['live'],{categories:['live:10']})]);
+  const channels=(await f.owner(`/api/catalog?connectionId=${c.id}&kind=live`)).data.items;assert.equal(channels.length,12);
+  for(const item of channels){assert.equal((await f.owner('/api/library/favorites',{item})).status,200);assert.equal((await f.owner('/api/library/progress',{item,seconds:10,duration:0})).status,200);}
+  const shared=(await m.request(`/api/catalog?connectionId=${c.id}&kind=live`)).data.items;assert.equal(shared.length,8);
+  for(const item of shared)assert.equal((await m.request('/api/library/favorites',{item})).status,200);
+  const lookup=f.store.visibleConnection;let lookups=0;f.store.visibleConnection=(...args)=>{lookups++;return lookup(...args);};
+  const own=(await f.owner('/api/library/state')).data;
+  assert.equal(own.favorites.length,12);assert.equal(own.progress.length,12);assert.equal(own.favorites[0].providerType,'xtream');
+  assert.equal(lookups,1,'24 saved entries of one connection');
+  lookups=0;
+  const theirs=(await m.request('/api/library/state')).data;
+  assert.equal(theirs.favorites.length,8);assert.ok(theirs.favorites.every(item=>item.category==='live:10'));
+  assert.equal(lookups,1);
+  // A connection that is gone is looked up once too, and its titles are left out.
+  f.store.deleteConnection(f.store.findUser('owner@tesplay.test').id,c.id);lookups=0;
+  const after=(await f.owner('/api/library/state')).data;
+  assert.equal(after.favorites.length,0);assert.equal(after.progress.length,0);assert.ok(lookups<=1);
+});
+
 test('resetting a member password also revokes a previously approved sign-in QR',async t=>{
   const f=await fixture(t),m=await f.member(),screen=f.client();
   const init=await screen('/api/auth/qr/init',{});const token=new URLSearchParams(new URL(init.data.verificationUrl).hash.slice(1)).get('token');
