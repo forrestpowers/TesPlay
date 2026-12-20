@@ -18,6 +18,9 @@
 .live-indicator[data-playing="true"] .live-indicator-dot {
   animation: live-indicator-pulse 1.8s ease-in-out infinite;
 }
+/* The player fades its controls out while a channel plays. The dot inside them is then
+   unseen, and a pulse nobody sees would still wake the browser on every frame. */
+.sutro-player:not(.controls-visible) .live-indicator .live-indicator-dot { animation-play-state: paused; }
 @keyframes live-indicator-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: .4; }
