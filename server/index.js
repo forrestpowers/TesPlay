@@ -7,6 +7,7 @@ import { rateLimit } from "express-rate-limit";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
+import { brotliCompressSync, gzipSync, constants as zlibConstants } from "node:zlib";
 import { createStore } from "./store.js";
 import { compressJson } from "./api-compression.js";
 import { assertAllowed } from "./access.js";
@@ -255,21 +256,38 @@ export async function createApp(options = {}) {
   const distDir = options.distDir ?? resolve(rootDir, "dist");
   if (existsSync(resolve(distDir, "index.html"))) {
     const shell = readFileSync(resolve(distDir, "index.html"), "utf8");
-    const serveShell = (_req, res) => {
+    const serveShell = (req, res) => {
       res.set("Cache-Control", "no-store");
-      res.type("html").send(production ? shell.replace(/<script\b/g, `<script nonce="${res.locals.cspNonce}"`) : shell);
+      const page = production ? shell.replace(/<script\b/g, `<script nonce="${res.locals.cspNonce}"`) : shell;
+      // The page carries the opening screen and the start-up script and is sent on every visit,
+      // so it travels compressed. It is a few kilobytes: compressing it takes well under a millisecond.
+      const accepted = String(req.headers["accept-encoding"] || "");
+      const encoding = page.length < 1024 ? null : /\bbr\b/.test(accepted) ? "br" : /\bgzip\b/.test(accepted) ? "gzip" : null;
+      res.type("html").vary("Accept-Encoding");
+      if (!encoding) return res.send(page);
+      const body = encoding === "br"
+        ? brotliCompressSync(page, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5, [zlibConstants.BROTLI_PARAM_SIZE_HINT]: Buffer.byteLength(page) } })
+        : gzipSync(page, { level: 6 });
+      res.set("Content-Encoding", encoding).send(body);
     };
     app.get(["/", "/index.html"], serveShell);
     const assetCache=production ? resolve(options.dataDir??process.env.DATA_DIR??resolve(rootDir,"data"),"ui-assets") : null;
     // Hashed build output: compressed once, cached by browsers for a year.
-    app.use("/assets", compressedAssets([resolve(distDir,"assets"), assetCache]));
+    const hashedAssets = compressedAssets([resolve(distDir,"assets"), assetCache]);
+    app.use("/assets", hashedAssets);
+    // Fonts and files too small to compress carry a content hash in their name as well:
+    // a browser that has one never needs to ask for it again.
+    const hashedFiles = { index: false, maxAge: production ? "1y" : 0, immutable: production };
+    app.use("/assets", express.static(resolve(distDir,"assets"), hashedFiles));
     app.use(
       express.static(distDir, { index: false, maxAge: production ? "1h" : 0 }),
     );
     if(production) {
       const assets=resolve(distDir,"assets");
       if(existsSync(assets))retainUiAssets(assets,assetCache);
-      app.use("/assets",express.static(assetCache,{index:false,maxAge:"1h"}));
+      app.use("/assets",express.static(assetCache,hashedFiles));
+      // Compress the current build now, so the first visitor after a restart does not wait for it.
+      if(options.warmAssets!==false)void hashedAssets.warm().catch(()=>{});
     }
     app.use("/assets",(req,res)=>res.sendStatus(404));
     app.get("/{*path}", serveShell);

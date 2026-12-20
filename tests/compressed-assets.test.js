@@ -49,3 +49,55 @@ test('built scripts are served compressed with a year of caching, falling back t
   assert.equal((await get('/assets/missing-1.js', 'br')).status, 404);
   assert.equal((await get('/assets/..%2Fsecret.js', 'br')).status, 404, 'paths cannot leave the asset directory');
 });
+
+test('the first answer is compressed quickly, then replaced by the smallest version, which warm-up prepares ahead of visitors', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tesplay-compressed-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const current = join(root, 'assets'), retained = join(root, 'retained');
+  mkdirSync(current); mkdirSync(retained);
+  // Text with enough variety that the slow, thorough compression is measurably smaller.
+  let seed = 7; const next = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff);
+  const words = ['const', 'player', 'return', 'function', 'episode', 'channel', 'await', 'catalog', 'library', 'remote', '=>', '{', '}', '(', ')', ';'];
+  let script = ''; while (script.length < 200_000) script += words[next() % words.length] + (next() % 7 ? ' ' : `${next() % 997}\n`);
+  writeFileSync(join(current, 'index-abc123.js'), script);
+  writeFileSync(join(current, 'index-abc123.css'), script);
+  writeFileSync(join(current, 'font-1.woff2'), Buffer.alloc(4096));
+  writeFileSync(join(retained, 'index-old999.js'), script);
+  const assets = compressedAssets([current, retained]);
+  const app = express();
+  app.use('/assets', assets);
+  const server = http.createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const get = (path, encoding) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: server.address().port, path, headers: { 'Accept-Encoding': encoding } }, res => {
+    const parts = []; res.on('data', part => parts.push(part)); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(parts) }));
+  }).on('error', reject));
+
+  const first = await get('/assets/index-abc123.js', 'br');
+  assert.equal(brotliDecompressSync(first.body).toString(), script);
+  await assets.idle();
+  const best = await get('/assets/index-abc123.js', 'br');
+  assert.equal(brotliDecompressSync(best.body).toString(), script, 'the smaller version is the same file');
+  assert.ok(best.body.length < first.body.length, `the background pass is smaller (${best.body.length} < ${first.body.length})`);
+  assert.equal(best.headers['content-length'], String(best.body.length));
+  assert.equal(best.headers['cache-control'], 'public, max-age=31536000, immutable');
+  assert.equal((await get('/assets/index-abc123.js', 'br')).body.length, best.body.length, 'and it is kept');
+
+  // Warm-up covers the current build without a request, so the first visitor already gets the smallest version.
+  await assets.warm();
+  const styles = await get('/assets/index-abc123.css', 'br');
+  assert.equal(styles.body.length, best.body.length);
+  assert.equal(brotliDecompressSync(styles.body).toString(), script);
+  // Chunks kept from earlier deployments are compressed only when an old tab asks for one.
+  const old = await get('/assets/index-old999.js', 'br');
+  assert.equal(old.body.length, first.body.length);
+  await assets.idle();
+  assert.equal((await get('/assets/index-old999.js', 'br')).body.length, best.body.length);
+  assert.equal((await get('/assets/font-1.woff2', 'br')).status, 404, 'compressed font files are left to the plain file handler');
+});
+
+test('warming an asset folder that does not exist yet is harmless', async () => {
+  const assets = compressedAssets(['/nonexistent/tesplay/assets']);
+  await assets.warm();
+  await assets.idle();
+});
