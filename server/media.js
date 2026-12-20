@@ -268,6 +268,66 @@ export function rewriteHls(text, base, register) {
     .join("\n");
 }
 
+// The player joins a live channel this many segments behind its newest one
+// (the engine's liveEdgeTargetDurations policy). Keep the two in step.
+export const LIVE_START_SEGMENTS = 2;
+const PLAIN_LIVE_TAG = /^#(?:EXTM3U$|EXT-X-VERSION:|EXT-X-TARGETDURATION:|EXT-X-MEDIA-SEQUENCE:|EXT-X-INDEPENDENT-SEGMENTS$|EXT-X-ALLOW-CACHE:|EXTINF:|EXT-X-PROGRAM-DATE-TIME:)/;
+
+/**
+ * A live playlist as a viewer who is only starting should see it: its newest
+ * `keep` segments, with the media sequence moved up to match.
+ *
+ * The player starts `keep` segments behind the newest one. Given the provider's
+ * whole window (often six or more segments) it first reads half a megabyte of
+ * the OLDEST segment to learn the stream's tracks and timing, and then, because
+ * a segment's first picture usually begins a few milliseconds after its first
+ * sound, reads the whole segment BEFORE its starting point to find a keyframe.
+ * On a mobile connection that is several megabytes, and several seconds, before
+ * the first picture. A list that begins where playback begins has neither cost:
+ * the first bytes fetched are the first bytes played.
+ *
+ * Returns null, leaving the playlist as it is, unless it is a plain rolling
+ * live list: no end marker, no event/VOD type, and no tag whose meaning depends
+ * on earlier lines (keys, init sections, byte ranges, discontinuities, parts).
+ */
+export function trimLivePlaylist(text, keep = LIVE_START_SEGMENTS) {
+  const lines = text.split(/\r?\n/);
+  const segments = [];
+  let blockStart = -1, sequenceLine = -1, sequence = 0, header = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (header < 0) {
+      if (line !== "#EXTM3U") return null;
+      header = i;
+      continue;
+    }
+    if (!line.startsWith("#")) {
+      if (blockStart < 0) return null;
+      segments.push(blockStart);
+      blockStart = -1;
+      continue;
+    }
+    if (!line.startsWith("#EXT")) continue;
+    if (!PLAIN_LIVE_TAG.test(line)) return null;
+    if (line.startsWith("#EXTINF:") || line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) {
+      if (blockStart < 0) blockStart = i;
+    } else if (segments.length || blockStart >= 0) return null;
+    else if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+      sequence = Number(line.slice("#EXT-X-MEDIA-SEQUENCE:".length));
+      if (sequenceLine >= 0 || !Number.isSafeInteger(sequence) || sequence < 0) return null;
+      sequenceLine = i;
+    }
+  }
+  const dropped = segments.length - keep;
+  if (keep < 1 || dropped < 1 || blockStart >= 0) return null;
+  const head = lines.slice(0, segments[0]);
+  const first = `#EXT-X-MEDIA-SEQUENCE:${sequence + dropped}`;
+  if (sequenceLine >= 0) head[sequenceLine] = first;
+  else head.splice(header + 1, 0, first);
+  return [...head, ...lines.slice(segments[dropped])].join("\n");
+}
+
 /** The car-mode transcoder, when both its address and a token of at least 24 characters are set. */
 export function carModeTranscoder(url, token, connectHost = "") {
   if (!url || typeof token !== "string" || token.length < 24) return null;
@@ -646,6 +706,10 @@ export function createMediaService(ctx) {
             "The provider did not return an HLS playlist.",
             502,
           );
+        // Until this viewer has asked for a segment the stream is still starting:
+        // hand out the list from where playback begins (see trimLivePlaylist).
+        // Later refreshes carry the provider's whole window again.
+        if (!item.segmentsStarted) manifest = trimLivePlaylist(manifest) ?? manifest;
         // Xtream start URLs can create a new HLS session on every GET. Follow
         // the validated redirect once, then refresh that same rolling playlist.
         // Preserve the redirect's credential boundary on subsequent requests.
@@ -690,6 +754,14 @@ export function createMediaService(ctx) {
           "The provider returned an unsupported media response.",
           502,
         );
+      }
+      // A segment (or key) of a playlist was asked for: that playlist's viewer is past start-up.
+      if (item.hlsChild) {
+        const parent = resources.get(item.parentToken);
+        if (parent && !parent.segmentsStarted) {
+          parent.segmentsStarted = true;
+          parent.manifest = undefined;
+        }
       }
       const totalMatch = /^bytes \d+-\d+\/(\d+)$/.exec(String(upstream.headers['content-range'] || ''));
       const total = totalMatch?.[1] || (upstream.statusCode === 200 ? upstream.headers['content-length'] : undefined);
