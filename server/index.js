@@ -8,6 +8,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
 import { createStore } from "./store.js";
+import { compressJson } from "./api-compression.js";
 import { assertAllowed } from "./access.js";
 import { createAuthContext } from "./auth-context.js";
 import { registerAuthRoutes, registerSessionRoutes } from "./auth-routes.js";
@@ -114,6 +115,7 @@ export async function createApp(options = {}) {
     res.set("Cache-Control", "no-store");
     next();
   });
+  app.use("/api", compressJson());
   app.use("/api", (req, res, next) => {
     const authenticated = store.getSession(req.cookies[SESSION_COOKIE]);
     req.user = authenticated?.user ?? null;

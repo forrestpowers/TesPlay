@@ -4,6 +4,7 @@
 
 - Browsing a large IPTV library is fast. Films, series, channels, search and the guide are answered from a catalogue prepared once per refresh instead of re-reading every title on every request. Measured with 130,000 films and 37,000 series: a page of films went from about 0.8 s to about 5 ms, a search across everything from about 1.3 s to about 6 ms, and the server's memory use roughly halved. Long provider lists are read on a second thread, so video relay no longer pauses while someone browses. The first request after this update converts the lists already saved, once (about a second).
 - The saved library (My list, continue watching, stars) that every app start asks for is answered about 14 times faster: each connection is opened once per request instead of three times per saved title (25 ms to under 2 ms with 60 saved channels and 30 in progress).
+- The app's data requests travel compressed (Brotli, or gzip for browsers without it): a page of 60 films is 20 KB on the wire instead of 45 KB, a search answer about a tenth of its size. Compression runs off the request thread and adds no measurable time; video, pictures and answers under 1 KB are sent as before.
 - "Load all categories" works with very large providers; lists above 16 MB were refused.
 - Changing which categories are loaded keeps the lists already downloaded.
 - New optional setting `CATALOG_MEMORY_MB` (default 256) caps the memory the prepared catalogues may use.
