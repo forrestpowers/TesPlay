@@ -69,3 +69,13 @@ export function remotePlayback(
     subtitlesEnabled: !!snapshot.selectedSubtitleTrackId,
   };
 }
+
+/**
+ * How long the screen waits before telling the server its playback state again. A phone
+ * needs the position every second only while it follows something playing. The rest of the
+ * time nothing changes between reports (a change is sent at once), so a slow beat is enough
+ * to keep the screen shown as online: phones mark it offline after 12 seconds of silence.
+ */
+export function remoteReportInterval(playerOpen: boolean, phonePaired: boolean): number {
+  return playerOpen && phonePaired ? 1000 : 4000;
+}

@@ -36,7 +36,7 @@ import { filterLibraryForYouTubeVisibility, filterYouTubeItems, visibleQueueNeig
 import type { LibraryIdentity } from "./profile-library";
 import { episodesPath, type EpisodeCatalog } from "./episodes";
 import { itemKey } from "./types";
-import { idleRemotePlayback, type RemotePlayback } from "./remote-state";
+import { idleRemotePlayback, remoteReportInterval, type RemotePlayback } from "./remote-state";
 import AuthScreen from "./Auth";
 // The phone remote, connection setup and device approval are fetched when first shown: the sign-in
 // and home screens do not need their code. Their styles stay in the main stylesheet, imported here
@@ -413,9 +413,10 @@ export default function App() {
       finally { pending = false; }
     };
     void publish();
-    const timer = window.setInterval(publish, 1000);
+    // Every second only while a paired phone follows something playing; otherwise a slow beat.
+    const timer = window.setInterval(publish, remoteReportInterval(!!player, screenPaired));
     return () => {controller.abort(); window.clearInterval(timer);};
-  }, [roomId, signedIn, player, showToast,remoteMode,approval]);
+  }, [roomId, signedIn, player, showToast,remoteMode,approval,screenPaired]);
   function navigate(next: View) {
     if(signedIn && ['history','list'].includes(next))void loadLibrary().catch(e=>showToast(errorMessage(e)));
     setBrowseParent(undefined);
