@@ -38,14 +38,30 @@ import { episodesPath, type EpisodeCatalog } from "./episodes";
 import { itemKey } from "./types";
 import { idleRemotePlayback, type RemotePlayback } from "./remote-state";
 import AuthScreen from "./Auth";
-import DeviceApproval from "./DeviceApproval";
-import Connections from "./Connections";
-import Remote, { PairRemote } from "./Remote";
+// The phone remote, connection setup and device approval are fetched when first shown: the sign-in
+// and home screens do not need their code. Their styles stay in the main stylesheet, imported here
+// in the position they always had, so no style rule changes its order.
+import "./live-indicator.css";
+import "./navigation/glass.css";
+import "./remote.css";
+import "./remote-layout.css";
 import { isTeslaRearScreen } from "./rear-screen";
 import { isPhoneBrowser } from './phone-device';
 import Navigation from './Navigation';
 import { isRetiredService } from './catalog';
 import { groupMyList } from "./my-list";
+import { blankLibrary } from "./profile-library";
+import { loadHomeConnection } from "./home-library";
+import { homeReads } from "./startup-requests";
+import { startupRequests } from "./startup";
+const loadRemote = () => import("./Remote");
+const Remote = lazy(loadRemote);
+const PairRemote = lazy(() => loadRemote().then(module => ({ default: module.PairRemote })));
+const loadConnections = () => import("./Connections");
+const Connections = lazy(loadConnections);
+const DeviceApproval = lazy(() => import("./DeviceApproval"));
+// A phone opening a remote link needs the remote at once: fetch it alongside the first request.
+if (/[?&](remote=|view=remote)/.test(location.search)) void loadRemote().catch(() => {});
 const RearScreen=lazy(()=>import("./RearScreen"));
 const MediaDetails = lazy(() => import("./MediaDetails"));
 const loadPlayer = () => import("./Player");
@@ -142,7 +158,8 @@ export default function App() {
     // The player is the largest part of the app. Fetch it while the home screen sits idle so the
     // first tap on a title does not also wait for the player code to download.
     const idle=(window as Window&{requestIdleCallback?:(callback:()=>void,options?:{timeout:number})=>number}).requestIdleCallback;
-    const load=()=>void loadPlayer().catch(()=>{});
+    // The phone remote (with "Pair phone") and connection setup follow, so they open without a wait too.
+    const load=()=>{void loadPlayer().catch(()=>{});void loadRemote().catch(()=>{});void loadConnections().catch(()=>{});};
     const timer=window.setTimeout(()=>idle?idle(load,{timeout:5000}):load(),1500);
     return ()=>window.clearTimeout(timer);
   },[auth?.user,remoteMode]);
@@ -279,6 +296,17 @@ export default function App() {
     loadLibrary,
     showToast,
   ]);
+  // Remember what this viewer's start-up reads, so the next visit can ask while the app's code loads.
+  const libraryLoaded = rawLibrary !== blankLibrary;
+  const starsKey = (rawLibrary.stars || []).map(star => `${star.connectionId}:${star.kind}:${star.id}`).join(",");
+  useEffect(() => {
+    if (!auth) return;
+    if (!auth.user) { startupRequests.forget(); return; }
+    if (!signedIn || !connectionsReady || connectionsError || !libraryLoaded) return;
+    let stale = false;
+    void homeReads(connections, rawLibrary.stars || [], loadHomeConnection).then(paths => { if (!stale) startupRequests.remember(paths); });
+    return () => { stale = true; };
+  }, [auth, signedIn, connectionsReady, connectionsError, connections, libraryLoaded, starsKey]);
   useEffect(() => {
     if (!signedIn) return;
     const refreshWhenVisible = () => {
@@ -608,8 +636,10 @@ export default function App() {
         }}
       />
     );
+  const opening = <div className="boot"><Brand /><Busy label="Opening your cinema" /></div>;
   if (approval && auth.user && !rearScreen)
     return (
+      <Suspense fallback={opening}>
       <DeviceApproval
         {...approval}
         onRemoteConnected={finishRemoteApproval}
@@ -619,8 +649,9 @@ export default function App() {
           setView("home");
         }}
       />
+      </Suspense>
     );
-  if(remoteMode)return <><Remote hideYouTubeShorts={hideYouTubeShorts} key={auth.activeProfileId} auth={auth} onAuth={setAuth} onExit={exitRemote} onSessionLost={reloadAuth} room={activeRemoteRoom} setRoom={setControllerRoom} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} onStar={star} onAddQueue={item=>updateQueue('add',item)} onClearQueue={()=>updateQueue('clear')} onRemoveQueue={item=>updateQueue('remove',item)} onReloadLibrary={loadLibrary}/>{toast&&<div className="toast" role="status">{toast}</div>}</>;
+  if(remoteMode)return <><Suspense fallback={opening}><Remote hideYouTubeShorts={hideYouTubeShorts} key={auth.activeProfileId} auth={auth} onAuth={setAuth} onExit={exitRemote} onSessionLost={reloadAuth} room={activeRemoteRoom} setRoom={setControllerRoom} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} onStar={star} onAddQueue={item=>updateQueue('add',item)} onClearQueue={()=>updateQueue('clear')} onRemoveQueue={item=>updateQueue('remove',item)} onReloadLibrary={loadLibrary}/></Suspense>{toast&&<div className="toast" role="status">{toast}</div>}</>;
   return (
     <MediaDetailsContext.Provider value={{onDetails:inspect,onPlay:open}}><div className="app-shell" data-navigation-overlay={view === "home" && !searchOpen && !controllerRoom}>
       {controllerRoom&&<div className="remote-casting-bar" role="status"><Smartphone size={16}/><span>Select a video to play on your paired screen</span><button className="text-button" onClick={()=>navigate('remote')}>Controls</button><button className="text-button" onClick={()=>setControllerRoom('')}>Disconnect</button></div>}
@@ -661,6 +692,7 @@ export default function App() {
         )}
         {view === "connections" && !(auth.user.canManageConnections ?? auth.user.role === "owner") && <section className="page-section"><div className="page-heading"><div><span className="eyebrow">Shared with you</span><h1>Your connections</h1><p>Your server owner manages these libraries and their settings.</p></div></div><div className="shared-connections">{connections.map(c=><button className="button ghost" key={c.id} onClick={()=>browse(c)}>{c.type==="youtube"?"YouTube":c.name}<ArrowRight size={17}/></button>)}</div>{!connections.length&&<Empty title="No libraries shared yet">Your server owner can give your account access in Accounts & access.</Empty>}</section>}
         {view === "connections" && (auth.user.canManageConnections ?? auth.user.role === "owner") && (
+          <Suspense fallback={<Busy label="Loading your connections…" />}>
           <Connections
             connections={connections}
             onRefresh={refreshManagedConnections}
@@ -670,6 +702,7 @@ export default function App() {
             preview={!signedIn}
             onSignIn={signIn}
           />
+          </Suspense>
         )}
         {["movies","series","live","catalog"].includes(view) && (
           <Suspense fallback={<Busy label="Loading your libraries…"/>}>
@@ -842,7 +875,9 @@ export default function App() {
       {details&&<Suspense fallback={<Busy label="Opening title details"/>}><MediaDetails key={itemKey(details)} item={details} saved={favorites.has(itemKey(details))} onClose={()=>setDetails(null)} onFavorite={favorite} onPlay={(item,settings)=>{open(item,settings);setDetails(null);}}/></Suspense>}
       {playerView}
       {pairOpen && (
-        <PairRemote onClose={() => setPairOpen(false)} onReady={setRoomId} />
+        <Suspense fallback={null}>
+          <PairRemote onClose={() => setPairOpen(false)} onReady={setRoomId} />
+        </Suspense>
       )}
       {deleteProfileId&&<Modal title="Remove this profile?" onClose={()=>{if(!profileBusy)setDeleteProfileId(null);}}><p>{auth.profiles.find(p=>p.id===deleteProfileId)?.name}’s viewing history, watchlist, playlist and saved preferences will be removed. This cannot be undone.</p><div className="form-actions"><button className="button danger" disabled={profileBusy} onClick={async()=>{setProfileBusy(true);try{await api(`/profiles/${deleteProfileId}`,{},'DELETE');if(deleteProfileId===auth.activeProfileId){setPlayer(null);setRoomId('');setControllerRoom('');setView('home');}await reloadAuth();setDeleteProfileId(null);showToast('Profile removed.');}catch(e){showToast(errorMessage(e));}finally{setProfileBusy(false);}}}>{profileBusy?'Removing…':'Remove profile'}</button><button className="button ghost" disabled={profileBusy} onClick={()=>setDeleteProfileId(null)}>Cancel</button></div></Modal>}
       {profileOpen && (

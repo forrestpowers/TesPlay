@@ -212,6 +212,8 @@ function initializeQr() {
   // A quick switch between QR and password views must not race binding cookies.
   if (qrInitialization) return qrInitialization;
   const promise = api<QrChallenge>("/auth/qr/init", {});
+  // Fetch the code that draws the QR picture while the server prepares the sign-in code, not after it.
+  void import("qrcode").catch(() => {});
   qrInitialization = promise;
   const clear = () => {
     if (qrInitialization === promise) qrInitialization = null;

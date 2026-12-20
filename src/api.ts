@@ -4,14 +4,24 @@ export class AccessSessionExpiredError extends Error {
   }
 }
 
+/** Reads that index.html started before this code had loaded (see startup-requests.ts). */
+type StartupSource = { take(path: string): Promise<Response> | undefined; note(path: string, method: string): void };
+let startup: StartupSource | undefined;
+export function connectStartupRequests(source: StartupSource | undefined): void { startup = source; }
+
 /** Ask a reverse proxy's sign-in layer for an HTTP error instead of following an HTML login redirect. */
-export const tesPlayFetch: typeof fetch = async (input, init) => {
+export const tesPlayFetch: typeof fetch = (input, init) => request(input, init);
+async function request(input: RequestInfo | URL, init?: RequestInit, started?: Promise<Response>): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : String(input), location.href);
   const ownApi = url.origin === location.origin && url.pathname.startsWith('/api/');
   if (!ownApi) return fetch(input, init);
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   headers.set('X-Requested-With', 'XMLHttpRequest');
-  const res = await fetch(input, { ...init, headers, redirect: 'manual' });
+  // An answer that was asked for early stands in for this request only if it succeeded;
+  // a failed or refused one is asked again here, so errors are handled exactly as before.
+  let res = started ? await started.then(early => (early.ok ? early : undefined), () => undefined) : undefined;
+  if (res) init?.signal?.throwIfAborted();
+  res ??= await fetch(input, { ...init, headers, redirect: 'manual' });
   if (res.type === 'opaqueredirect' || (res.status === 401 && !res.headers.get('content-type')?.includes('application/json')))
     throw new AccessSessionExpiredError();
   // The player only sees a failed status; keep the server's explanation for its error message.
@@ -24,7 +34,7 @@ export const tesPlayFetch: typeof fetch = async (input, init) => {
     return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers });
   }
   return res;
-};
+}
 
 let lastMediaError: { at: number; message: Promise<string | null> } | null = null;
 /** The explanation the server gave for the most recent failed media request, if it was recent. */
@@ -44,15 +54,17 @@ export async function api<T = Record<string, never>>(
   signal?: AbortSignal,
   keepalive = false,
 ): Promise<T> {
-  const res = await tesPlayFetch(`/api${path}`, {
-    method: method || (body === undefined ? "GET" : "POST"),
+  const verb = method || (body === undefined ? "GET" : "POST");
+  startup?.note(path, verb);
+  const res = await request(`/api${path}`, {
+    method: verb,
     credentials: "same-origin",
     headers:
       body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
     keepalive,
-  });
+  }, verb === "GET" && body === undefined ? startup?.take(path) : undefined);
   const data = await res.json().catch(() => {
     if (!res.ok && res.status >= 500)
       throw new Error(`The TesPlay server is temporarily unavailable (${res.status}). Please try again in a moment.`);

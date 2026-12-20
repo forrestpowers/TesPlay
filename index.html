@@ -10,9 +10,54 @@
     />
     <title>TesPlay — Your personal cinema</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script>
+      // Start the first requests now, while the app's code is still downloading; src/startup-requests.ts
+      // hands the answers to the app. A returning viewer's reads were remembered by their last visit.
+      (function () {
+        try {
+          var search = location.search;
+          if (/[?&](remote|screen-check)=/.test(search)) return;
+          var early = (window.__tesplayEarly = { at: Date.now(), requests: {} });
+          // The same pattern as REPLAYABLE in src/startup-requests.ts: change both together.
+          var allowed = /^\/(settings|connections|library\/state|catalog\?[\w=&%.*~+-]*|youtube\/[\w-]+\/feed)$/;
+          var view = (search.match(/[?&]view=([^&]*)/) || [])[1];
+          var home = (!view || view === "home") && !/[?&](approve|phone)=/.test(search);
+          var paths = ["/auth/status"];
+          var saved = JSON.parse(localStorage.getItem("tesplay:startup:v1") || "null");
+          if (saved && Array.isArray(saved.paths)) {
+            // A reload in the same tab still has Home's rows; only a new tab asks for them.
+            for (var i = 0; home && i < sessionStorage.length; i++)
+              if (sessionStorage.key(i).indexOf("tesplay:home:v1:") === 0) home = false;
+            saved.paths.slice(0, 12).forEach(function (path) {
+              if (typeof path === "string" && allowed.test(path) && (home || !/^\/(catalog|youtube)/.test(path)) && paths.indexOf(path) < 0)
+                paths.push(path);
+            });
+          }
+          // One tick later, so the page's own scripts and styles are requested first.
+          var tick = new Promise(function (resolve) { setTimeout(resolve, 0); });
+          paths.forEach(function (path) {
+            var request = tick.then(function () {
+              return fetch("/api" + path, { credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" }, redirect: "manual" });
+            });
+            request.catch(function () {});
+            early.requests[path] = request;
+          });
+        } catch (error) { /* The app asks for everything itself. */ }
+      })();
+    </script>
+    <style>
+      /* The opening screen below is drawn before any other file arrives. It repeats the rules of the
+         app's own opening screen (.boot, .brand and .busy in src/styles.css) so nothing moves when
+         the stylesheet and the app take over. */
+      @keyframes tesplay-shell-spin { to { transform: rotate(360deg); } }
+      @keyframes tesplay-shell-help { to { visibility: visible; opacity: 1; } }
+      #root > .boot > .brand { font-size: 27px; }
+      @media (max-width: 900px) { #root > .boot > .brand { font-size: 24px; } #root > .boot > .brand > svg { width: 25px; } }
+      @media (max-width: 680px) { #root > .boot > .brand { font-size: 25px; } }
+    </style>
   </head>
   <body style="margin:0;background:#101012">
-    <div id="root"><main style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;background:#101012;color:#f1eeed;font-family:system-ui;text-align:center;padding:24px"><h1>TesPlay.</h1><p>Opening your cinema…</p><p>If the page cannot load, check your connection and <a href="" style="color:#d1b98c">reload TesPlay</a>.</p></main></div>
+    <div id="root"><div class="boot" style="box-sizing:border-box;min-height:100vh;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:25px;padding:40px;color:#f0efed;font-family:'DM Sans',sans-serif;font-synthesis:none;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums"><div class="brand" style="display:flex;align-items:center;gap:10px;font-family:Manrope,sans-serif;font-weight:800;letter-spacing:-1px;white-space:nowrap"><svg xmlns="http://www.w3.org/2000/svg" width="29" height="29" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" style="color:#f56545"><polygon points="6 3 20 12 6 21 6 3"></polygon></svg><span>TesPlay<span style="color:#f56545">.</span></span></div><div class="busy" role="status" style="display:flex;align-items:center;justify-content:center;gap:12px;min-height:100px;color:#a9a2aa;font-size:15px"><svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="animation:tesplay-shell-spin 1s linear infinite"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></svg><span>Opening your cinema</span></div><p style="position:absolute;left:0;right:0;bottom:32px;margin:0;padding:0 24px;text-align:center;font-size:14px;color:#a9a2aa;visibility:hidden;opacity:0;animation:tesplay-shell-help .4s 6s forwards">If the page cannot load, check your connection and <a href="" style="color:#d1b98c">reload TesPlay</a>.</p></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
