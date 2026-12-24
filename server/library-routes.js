@@ -51,6 +51,9 @@ export function createLibraryContext(store, { getProfileId, getConnection }) {
         return false;
       }
     });
+  /** The favorite YouTube channels of the active profile for one connection, in the order they were added. */
+  const favoriteChannels = (req, connectionId) =>
+    store.stars(getProfileId(req)).filter((s) => s.kind === "channel" && s.connectionId === connectionId);
   function visibleLibrary(req) {
     const state = store.libraryState(getProfileId(req));
     const connectionOf = connections(req);
@@ -91,7 +94,7 @@ export function createLibraryContext(store, { getProfileId, getConnection }) {
       throw httpError(403, "Choose a title from a shared connection.");
     return item;
   }
-  return { stars, visibleLibrary, ownedItem };
+  return { stars, favoriteChannels, visibleLibrary, ownedItem };
 }
 
 export function registerLibraryRoutes(

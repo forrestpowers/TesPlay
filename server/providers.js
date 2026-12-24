@@ -386,7 +386,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     );
   }
   const youtubeSignInLimit = rateLimit({ windowMs: 60000, limit: 6, keyGenerator: (req) => req.user.id, standardHeaders: "draft-8", legacyHeaders: false, message: { error: "Too many Google sign-in attempts. Try again in a minute." } });
-  if (innertube) registerInnertubeRoutes(app, { connection, route, art, service: innertube, limiter: youtubeSignInLimit });
+  if (innertube) registerInnertubeRoutes(app, { connection, route, art, service: innertube, limiter: youtubeSignInLimit,
+    favorites: { list: (req, c) => ctx.favoriteChannels?.(req, c.id) || [] } });
   if (!ctx.media) {
     app.get("/api/media/:token", media.handler);
     app.delete("/api/media/:token", media.releaseHandler);

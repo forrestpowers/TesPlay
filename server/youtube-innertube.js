@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import { providerError, validateRemoteUrl } from './media.js';
 import { plainText } from './text.js';
 import { createLiveSession } from './youtube-live.js';
+import { createAnswerCache, gather, interleave } from './youtube-pages.js';
 import { allowLargeResponseHeaders } from './fetch-limits.js';
 
 // Google's documented endpoints for a client you create yourself ("TVs and Limited Input devices").
@@ -29,6 +30,10 @@ export const TV_SCOPES = ['http://gdata.youtube.com https://www.googleapis.com/a
 // versions (7.x) get server-ABR-only streaming data; yt-dlp calls this older one "tv_downgraded".
 export const TV_PLAYER_CLIENT = { clientVersion: '5.20260707', userAgent: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version' };
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/, CHANNEL_ID = /^UC[A-Za-z0-9_-]{22}$/, PLAYLIST_ID = /^(?:WL|LL|[A-Za-z0-9_-]{10,100})$/; // WL = Watch later, LL = Liked videos
+// What a tab of a channel page is called in a browse request.
+const CHANNEL_TAB = { videos: 'EgZ2aWRlb3PyBgQKAjoA', streams: 'EgdzdHJlYW1z8gYECgJ6AA==' };
+const LIVE_PAGE = { browseId: 'UC4R8DWoMoI7CAwX8_LjQHig', params: 'EgdsaXZldGFikgEDCKEK' }; // youtube.com/live
+const LIVE_CHECKS = 60; // favorite channels asked per page of the Live tab
 const SHORT_TYPES = new Set(['ReelItem', 'ShortsLockupView']);
 const text = value => plainText(value == null ? '' : typeof value === 'string' ? value : typeof value.text === 'string' ? value.text : typeof value.toString === 'function' ? value.toString() : '').trim();
 
@@ -63,9 +68,22 @@ function lockupParts(node) {
   const rows = node?.metadata?.metadata?.metadata_rows || [];
   return rows.flatMap(row => (row.metadata_parts || []).map(part => part.text).filter(Boolean));
 }
-function overlayBadges(node) {
-  const overlays = node?.content_image?.overlays || node?.header?.thumbnail_overlays || [];
-  return overlays.flatMap(o => (o.badges || []).map(b => text(b.text)).concat(o.text ? [text(o.text)] : []));
+/** What YouTube prints on a picture (the length, LIVE, Upcoming), with the style it gives it. */
+function overlayStates(node) {
+  const overlays = node?.content_image?.overlays || node?.header?.thumbnail_overlays || node?.thumbnail_overlays || [];
+  return overlays.flatMap(o => [...(o.badges || []).map(b => ({ text: text(b.text), style: String(b.badge_style || '') })), ...(o.text || o.style ? [{ text: text(o.text), style: String(o.style || '') }] : [])]);
+}
+const overlayBadges = node => overlayStates(node).map(state => state.text);
+/**
+ * 'live' only for a broadcast that is on air now. A finished one ("Streamed 3 days ago"), a
+ * scheduled one and a coming premiere are not. youtubei.js calls every video without a length
+ * live, so its own flag only counts for nodes that carry no picture overlays to look at.
+ */
+function airState(node, words) {
+  const states = overlayStates(node);
+  if (states.some(s => /(?:^|_)LIVE$/i.test(s.style) || /^LIVE$/i.test(s.text)) || (node.badges || []).some(b => b?.style === 'BADGE_STYLE_TYPE_LIVE_NOW')) return 'live';
+  if (node.is_upcoming || states.some(s => /(?:^|_)UPCOMING$/i.test(s.style) || /^(?:Upcoming|Premiere)/i.test(s.text)) || words.some(t => /^(?:Scheduled for|Premieres)\b|\bwaiting$/i.test(t))) return 'upcoming';
+  return node.is_live === true && !node.thumbnail_overlays ? 'live' : undefined;
 }
 /** Text lines of a TV-app Tile: ["Channel name", "9.7K views", "3 days ago", ...]. */
 const tileLines = node => (node?.metadata?.lines || []).flatMap(line => (line.items || []).map(item => text(item.text)).filter(Boolean));
@@ -82,11 +100,13 @@ export function videoItem(node, { connectionId, channel } = {}, now = Date.now()
   if (!title || ['Private video', 'Deleted video', '[Private video]', '[Deleted video]'].includes(title)) return null;
   const parts = lockupParts(node);
   const lines = type === 'Tile' ? tileLines(node) : [];
-  const author = node.author?.name ? text(node.author.name) : text(parts.find(t => runEndpointId(t, 'browseId'))) || (lines.length && !/\b(views|watching|ago)\b/i.test(lines[0]) ? lines[0] : '') || channel?.title || '';
-  const channelId = [node.author?.id, ...parts.map(t => runEndpointId(t, 'browseId')), channel?.id].find(v => CHANNEL_ID.test(String(v || '')));
+  const author = node.author?.name ? text(node.author.name) : text(parts.find(t => runEndpointId(t, 'browseId'))) || (lines.length && !/\b(?:views|watching|waiting|ago)\b|^(?:Scheduled for|Premieres)\b/i.test(lines[0]) ? lines[0] : '') || channel?.title || '';
+  const channelId = [node.author?.id, node.channel_id, ...parts.map(t => runEndpointId(t, 'browseId')), channel?.id].find(v => CHANNEL_ID.test(String(v || '')));
   const durationValue = node.duration?.seconds ?? (typeof node.duration === 'object' && node.duration ? clockDuration(text(node.duration)) : typeof node.duration === 'number' ? node.duration : undefined) ?? clockDuration(text(node.length_text)) ?? overlayBadges(node).map(clockDuration).find(Boolean);
   const publishedText = text(node.published) || [...parts.map(text), ...lines].find(t => /\bago\b/i.test(t)) || '';
-  const live = node.is_live === true || overlayBadges(node).some(t => /^LIVE$/i.test(t)) || /^(Streamed|Live)/i.test(publishedText) && !durationValue;
+  const words = [...parts.map(text), ...lines, publishedText, text(node.short_view_count), text(node.view_count)];
+  const air = airState(node, words);
+  const viewers = air === 'live' && words.map(t => /^([\d.,]+\s?[KMB]?)\s+watching\b/i.exec(t)?.[1]).find(Boolean);
   const short = SHORT_TYPES.has(type) || node.content_type === 'SHORT' || tileType(node) === 'SHORTS';
   const thumbnails = node.thumbnails || node.content_image?.image || node.content_image?.primary_thumbnail?.image || node.thumbnail?.image || node.header?.thumbnail || [];
   return {
@@ -97,7 +117,8 @@ export function videoItem(node, { connectionId, channel } = {}, now = Date.now()
     ...(channelId ? { channelId } : {}),
     ...(durationValue && durationValue <= 604800 ? { duration: durationValue } : {}),
     ...(relativeDate(publishedText, now) ? { publishedAt: relativeDate(publishedText, now) } : {}),
-    ...(short ? { contentKind: 'short' } : live ? { contentKind: 'live' } : {}),
+    ...(air === 'live' ? { contentKind: 'live' } : short ? { contentKind: 'short' } : air ? { contentKind: air } : {}),
+    ...(viewers ? { viewers } : {}),
   };
 }
 export function channelItem(node) {
@@ -145,6 +166,8 @@ export function rawTileNode(tile) {
   const metadata = tile?.metadata?.tileMetadataRenderer || {};
   return {
     type: 'Tile', content_id: tile?.contentId, content_type: tile?.contentType,
+    // The tile only prints the channel's name; its menu ("Go to channel") knows which one it is.
+    channel_id: rawFind(tile?.onLongPressCommand, 'browseEndpoint').map(e => e?.browseId).find(id => CHANNEL_ID.test(String(id || ''))),
     header: {
       thumbnail: header.thumbnail?.thumbnails || [],
       thumbnail_overlays: (header.thumbnailOverlays || []).map(overlay => overlay.thumbnailOverlayTimeStatusRenderer ? { text: rawText(overlay.thumbnailOverlayTimeStatusRenderer.text), style: overlay.thumbnailOverlayTimeStatusRenderer.style } : {}),
@@ -152,11 +175,54 @@ export function rawTileNode(tile) {
     metadata: { title: { text: rawText(metadata.title) }, lines: (metadata.lines || []).map(line => ({ items: (line.lineRenderer?.items || []).map(item => ({ text: { text: rawText(item.lineItemRenderer?.text) } })) })) },
   };
 }
+// Tokens grow with every page of a list; the third page's is already past 4 KB.
+const usableToken = token => typeof token === 'string' && token.length > 0 && token.length <= 16384 ? token : null;
 /** Tiles and the next continuation token of a raw TV browse response. */
 export function rawTvPage(data) {
   const tiles = rawFind(data, 'tileRenderer').map(rawTileNode);
   const continuation = rawFind(data, 'continuationCommand').map(c => c?.token).find(Boolean) || rawFind(data, 'nextContinuationData').map(c => c?.continuation).find(Boolean) || null;
-  return { tiles, continuation: typeof continuation === 'string' && continuation.length < 4096 ? continuation : null };
+  return { tiles, continuation: usableToken(continuation) };
+}
+
+/** The web app's lockupViewModel as the LockupView shape the item mappers understand. */
+export function rawLockupNode(lockup) {
+  const about = lockup?.metadata?.lockupMetadataViewModel || {}, picture = lockup?.contentImage?.thumbnailViewModel || {};
+  const part = value => ({ text: value?.content || '', runs: (value?.commandRuns || []).map(run => ({ endpoint: { payload: { browseId: run?.onTap?.innertubeCommand?.browseEndpoint?.browseId } } })) });
+  return {
+    type: 'LockupView', content_id: lockup?.contentId, content_type: String(lockup?.contentType || '').replace(/^LOCKUP_CONTENT_TYPE_/, ''),
+    metadata: { title: { text: about.title?.content }, metadata: { metadata_rows: (about.metadata?.contentMetadataViewModel?.metadataRows || []).map(row => ({ metadata_parts: (row.metadataParts || []).map(p => ({ text: part(p.text) })) })) } },
+    content_image: { image: picture.image?.sources || [], overlays: (picture.overlays || []).map(o => ({ badges: (o.thumbnailBottomOverlayViewModel?.badges || []).map(b => ({ text: b.thumbnailBadgeViewModel?.text, badge_style: b.thumbnailBadgeViewModel?.badgeStyle })) })) },
+  };
+}
+/** The web app's older videoRenderer as the Video shape the item mappers understand. */
+export function rawVideoNode(video) {
+  const owner = video?.ownerText || video?.longBylineText || video?.shortBylineText;
+  return {
+    type: 'Video', video_id: video?.videoId, title: { text: rawText(video?.title) }, description_snippet: { text: rawText(video?.descriptionSnippet) },
+    author: { id: owner?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId, name: rawText(owner) },
+    thumbnails: video?.thumbnail?.thumbnails || [], published: { text: rawText(video?.publishedTimeText) }, length_text: { text: rawText(video?.lengthText) }, short_view_count: { text: rawText(video?.shortViewCountText) },
+    thumbnail_overlays: (video?.thumbnailOverlays || []).map(o => o.thumbnailOverlayTimeStatusRenderer).filter(Boolean).map(o => ({ text: rawText(o.text), style: o.style })),
+  };
+}
+/** The open tab of a web channel page (or a further part of its list): which tab, its videos in order, how to go on. */
+export function rawWebPage(data) {
+  const tab = (data?.contents?.twoColumnBrowseResultsRenderer?.tabs || []).map(t => t?.tabRenderer).find(t => t?.selected);
+  // Only the list itself: the page around it has menus and panels with tokens of their own.
+  const list = tab?.content ?? data?.onResponseReceivedActions;
+  const nodes = [];
+  const walk = value => {
+    if (!value || typeof value !== 'object') return;
+    if (value.lockupViewModel) nodes.push(rawLockupNode(value.lockupViewModel));
+    else if (value.videoRenderer) nodes.push(rawVideoNode(value.videoRenderer));
+    else for (const child of Object.values(value)) walk(child);
+  };
+  walk(list);
+  const continuation = usableToken(rawFind(list, 'continuationItemRenderer').map(c => c?.continuationEndpoint?.continuationCommand?.token).find(Boolean));
+  const channel = data?.metadata?.channelMetadataRenderer;
+  return {
+    tab: String(tab?.endpoint?.commandMetadata?.webCommandMetadata?.url || '').split(/[?#]/)[0].split('/').at(-1), nodes, continuation,
+    channel: channel ? { title: text(channel.title), picture: thumbnailUrl(channel.avatar?.thumbnails) } : null,
+  };
 }
 
 /** Picture heights a viewer can ask for. YouTube offers H.264 up to 1080p; taller sizes are VP9 or AV1 only. */
@@ -268,6 +334,7 @@ export function createInnertubeService({
   const clients = new Map(); // `${connectionId}:${role}` -> { key, promise }; roles: browse (current TV client), player (TV_PLAYER_CLIENT)
   const pages = new Map(); // continuation token -> { feed, userId, connectionId, expires, map }
   const resolved = new Map(); // `${connectionId}:${videoId}` -> { result, expires }: stream URLs stay valid for hours
+  const onAir = createAnswerCache({ lifetime: 2 * 60000, max: 1000, now }); // what is on air, per channel
   let anonymous = null, anonymousExpires = 0, library = null;
   // A client the user created in Google Cloud wins; otherwise YouTube's own TV-app client, read
   // from youtube.com/tv by youtubei.js and remembered on the connection after a successful sign-in.
@@ -493,8 +560,12 @@ export function createInnertubeService({
     const entry = pages.get(token);
     if (!entry || entry.userId !== req.user.id || entry.connectionId !== c.id || entry.expires < now()) throw providerError('This page expired. Reload the list.', 410);
     pages.delete(token);
-    return entry.next();
+    try { return hand(req, c, await entry.next(req, c)); }
+    // Not delivered, so not spent: "Try again" asks for the same page once more.
+    catch (error) { pages.set(token, entry); throw error; }
   }
+  /** A page as sent: how it goes on (`next`) stays here, behind a token of its own for every copy handed out. */
+  const hand = (req, c, { next, ...page }) => ({ ...page, nextPageToken: pageToken(req, c, next) });
   const context = c => ({ connectionId: c.id });
   const mappers = {
     items: (c, nodes) => ({ items: uniqueBy(nodes.map(n => videoItem(n, context(c), now())), 'id') }),
@@ -510,9 +581,9 @@ export function createInnertubeService({
     const response = await guard(() => yt.actions.execute('/browse', args));
     const page = rawTvPage(await response.data);
     const result = mappers[kind](c, page.tiles);
-    return { ...result, nextPageToken: pageToken(req, c, page.continuation ? () => tvPage(req, c, { continuation: page.continuation }, kind) : null) };
+    return { ...result, next: page.continuation ? (r, own) => tvPage(r, own, { continuation: page.continuation }, kind) : null };
   }
-  const browse = (browseId, kind) => (req, c, token) => token ? continuation(req, c, token) : tvPage(req, c, { browseId }, kind);
+  const browse = (browseId, kind) => async (req, c, token) => token ? continuation(req, c, token) : hand(req, c, await tvPage(req, c, { browseId }, kind));
   const home = browse('FEwhat_to_watch', 'items');
   const subscriptionsFeed = browse('FEsubscriptions', 'items');
   const history = browse('FEhistory', 'items');
@@ -523,9 +594,9 @@ export function createInnertubeService({
     const q = String(query || '').trim().slice(0, 200);
     if (!q) return { items: [], channels: [], nextPageToken: null };
     if (token) return continuation(req, c, token);
-    const page = async feed => ({ ...mappers.items(c, feedNodes(feed)), nextPageToken: pageToken(req, c, feed.has_continuation ? async () => page(await guard(() => feed.getContinuation())) : null) });
+    const page = feed => ({ ...mappers.items(c, feedNodes(feed)), next: feed.has_continuation ? async () => page(await guard(() => feed.getContinuation())) : null });
     const [videos, mixed] = await Promise.all([guard(() => yt.search(q, { type: 'video' })), guard(() => yt.search(q)).catch(() => null)]);
-    return { ...await page(videos), channels: uniqueBy([...(mixed?.channels || []), ...feedNodes(mixed, 'channels')].map(channelItem), 'id').slice(0, 12) };
+    return { ...hand(req, c, page(videos)), channels: uniqueBy([...(mixed?.channels || []), ...feedNodes(mixed, 'channels')].map(channelItem), 'id').slice(0, 12) };
   }
   async function channelVideos(req, c, channelId, token) {
     if (!CHANNEL_ID.test(String(channelId))) throw providerError('Invalid YouTube channel.');
@@ -537,17 +608,81 @@ export function createInnertubeService({
       if (!channel.has_videos) throw providerError('This channel has no available uploads.', 404);
       const title = text(channel.metadata?.title);
       const map = feed => ({ items: uniqueBy(feedNodes(feed).map(n => videoItem(n, { connectionId: c.id, channel: { id: channelId, title } }, now())), 'id') });
-      const paged = async feed => ({ ...map(feed), nextPageToken: pageToken(req, c, feed.has_continuation ? async () => paged(await guard(() => feed.getContinuation())) : null) });
-      return paged(await guard(() => channel.getVideos()));
+      const paged = feed => ({ ...map(feed), next: feed.has_continuation ? async () => paged(await guard(() => feed.getContinuation())) : null });
+      return hand(req, c, paged(await guard(() => channel.getVideos())));
     } catch (error) {
       if (error?.status === 404) throw error;
-      return tvPage(req, c, { browseId: channelId, params: 'EgZ2aWRlb3PyBgQKAjoA' }, 'items');
+      return hand(req, c, await tvPage(req, c, { browseId: channelId, params: CHANNEL_TAB.videos }, 'items'));
     }
   }
   async function playlistVideos(req, c, playlistId, token) {
     if (!PLAYLIST_ID.test(String(playlistId))) throw providerError('Invalid YouTube playlist.');
     if (token) return continuation(req, c, token);
-    return tvPage(req, c, { browseId: `VL${playlistId}` }, 'items');
+    return hand(req, c, await tvPage(req, c, { browseId: `VL${playlistId}` }, 'items'));
+  }
+  /** A public page read without an account. Only playing needs YouTube's player script, which takes seconds to fetch and read. */
+  let publicReader = null;
+  async function publicPage(args, endpoint = '/browse') {
+    publicReader ??= build({ retrieve_player: false });
+    publicReader.catch(() => { publicReader = null; });
+    const yt = await publicReader;
+    const response = await guard(() => yt.actions.execute(endpoint, args));
+    return response.data;
+  }
+  const isLive = item => item?.contentKind === 'live';
+  const own = (c, items) => items.map(item => ({ ...item, connectionId: c.id }));
+  /**
+   * What a channel broadcasts right now, however long ago it started. YouTube sends /live of a
+   * channel on to the broadcast, or nowhere: a kilobyte that spares the channel page for most.
+   * It also sends on to a scheduled stream, so the list decides.
+   */
+  const broadcasts = (channelId, options) => onAir.load(`channel:${channelId}`, async () => {
+    const link = await publicPage({ url: `https://www.youtube.com/channel/${channelId}/live` }, '/navigation/resolve_url');
+    if (!VIDEO_ID.test(String(link?.endpoint?.watchEndpoint?.videoId || ''))) return [];
+    const page = rawWebPage(await publicPage({ browseId: channelId, params: CHANNEL_TAB.streams }));
+    const channel = { id: channelId, title: page.channel?.title };
+    return uniqueBy(page.nodes.map(n => videoItem(n, { channel }, now())), 'id').filter(item => isLive(item) && item.channelId === channelId);
+  }, options);
+  /** YouTube's own page of popular broadcasts. */
+  const popularBroadcasts = options => onAir.load('popular', async () => uniqueBy(rawWebPage(await publicPage(LIVE_PAGE)).nodes.map(n => videoItem(n, {}, now())), 'id').filter(isLive), options);
+  /**
+   * Broadcasts on air now: the favorite channels (each asked directly), then the subscriptions,
+   * then the rest. One part that fails or stays silent leaves a page marked `partial`.
+   */
+  async function live(req, c, token, { favorites = [], fresh = false } = {}) {
+    if (token) return continuation(req, c, token);
+    const signed = innertubeSignedIn(c);
+    const [checks, [subscribed, home, popular]] = await Promise.all([
+      liveChecks(c, favorites, fresh),
+      gather([
+        ...(signed ? ['FEsubscriptions', 'FEwhat_to_watch'].map(browseId => async () => (await tvPage(req, c, { browseId }, 'items')).items.filter(isLive)) : [async () => [], async () => []]),
+        async () => own(c, await popularBroadcasts({ fresh })),
+      ], ask => ask()),
+    ]);
+    const parts = [subscribed, home, popular];
+    // With nothing at all to show, the reason is more useful than an empty page.
+    if (!checks.items.length && parts.every(part => !part?.value?.length) && parts.some(part => part?.error)) throw parts.find(part => part?.error).error;
+    const starred = new Set(favorites.map(f => f.id)), seen = new Set();
+    const group = (id, items) => ({ id, items: items.filter(item => !seen.has(item.id) && seen.add(item.id)) });
+    const feed = parts.flatMap(part => part?.value || []);
+    const groups = [
+      group('favorites', [...checks.items, ...feed.filter(item => starred.has(item.channelId))]),
+      group('subscriptions', subscribed?.value || []),
+      group('more', feed),
+    ].filter(value => value.items.length);
+    // An account that has to sign in again is worth saying, even though the public part still works.
+    const reason = [subscribed, home].map(part => part?.error).find(error => error?.status === 409);
+    return hand(req, c, { groups, partial: checks.partial || parts.some(part => !part?.value), ...(reason ? { notice: reason.message } : {}), next: checks.next });
+  }
+  /** Asks one page of favorite channels whether they are on air; the rest follow with "Load more". */
+  async function liveChecks(c, favorites, fresh) {
+    const asked = favorites.slice(0, LIVE_CHECKS), rest = favorites.slice(LIVE_CHECKS);
+    const answers = await gather(asked, channel => broadcasts(channel.id, { fresh }));
+    return {
+      items: own(c, interleave(answers.map(answer => answer?.value || []))),
+      partial: answers.some(answer => !answer?.value && answer?.error?.status !== 404),
+      next: rest.length ? async (_req, current) => { const { items, ...more } = await liveChecks(current, rest, fresh); return { groups: items.length ? [{ id: 'favorites', items }] : [], ...more }; } : null,
+    };
   }
   async function test(req, c) {
     if (!innertubeSignedIn(c)) throw providerError(SIGN_IN_REQUIRED, 409);
@@ -721,17 +856,21 @@ export function createInnertubeService({
     log.warn?.(`YouTube InnerTube could not resolve ${videoId} (${lastReason}); falling back to yt-dlp.`);
     return null;
   }
-  return { mode: isInnertubeMode, signedIn: innertubeSignedIn, configured, potConfigured, startSignIn, signInStatus, cancelSignIn, signOut, home, subscriptionsFeed, history, channels, playlists, search, channelVideos, playlistVideos, test, resolve, forget, warm,
+  return { mode: isInnertubeMode, signedIn: innertubeSignedIn, configured, potConfigured, startSignIn, signInStatus, cancelSignIn, signOut, home, live, subscriptionsFeed, history, channels, playlists, search, channelVideos, playlistVideos, test, resolve, forget, warm,
     _internal: { pending, pages, clients, resolved } };
 }
 
 /** Express routes under /api/youtube/:connectionId for YouTube connections. */
-export function registerInnertubeRoutes(app, { connection, route, art, service, limiter = (req, res, next) => next() }) {
+export function registerInnertubeRoutes(app, { connection, route, art, service, favorites = { list: () => [] }, limiter = (req, res, next) => next() }) {
   const root = '/api/youtube/:connectionId';
   const token = req => { const value = String(req.query.pageToken || ''); if (value.length > 64 || !/^[A-Za-z0-9_-]*$/.test(value)) throw providerError('Invalid YouTube page.'); return value || undefined; };
+  // The Refresh button asks YouTube; opening a page may use an answer from the last few minutes.
+  const refresh = req => req.query.refresh === '1';
+  const pictured = (req, c, items) => items.map(item => ({ ...item, poster: art(req, c, item.poster) }));
   const withArt = (req, c, result) => ({
     ...result,
-    ...(result.items ? { items: result.items.map(item => ({ ...item, poster: art(req, c, item.poster) })) } : {}),
+    ...(result.items ? { items: pictured(req, c, result.items) } : {}),
+    ...(result.groups ? { groups: result.groups.map(group => ({ ...group, items: pictured(req, c, group.items) })) } : {}),
     ...(result.channels ? { channels: result.channels.map(ch => ({ ...ch, thumbnail: art(req, c, ch.thumbnail) })) } : {}),
     ...(result.playlists ? { playlists: result.playlists.map(pl => ({ ...pl, thumbnail: art(req, c, pl.thumbnail) })) } : {}),
   });
@@ -747,6 +886,7 @@ export function registerInnertubeRoutes(app, { connection, route, art, service, 
   app.post(root + '/signin/cancel', only(async (req, res, c) => { owner(req, c); service.cancelSignIn(req, c); res.json({ status: 'none' }); }));
   app.post(root + '/signout', only(async (req, res, c) => { owner(req, c); await service.signOut(req, c); res.json({ ok: true }); }));
   app.get(root + '/home', only(async (req, res, c) => { service.warm?.(req, c); res.json(withArt(req, c, await service.home(req, c, token(req)))); }));
+  app.get(root + '/live', only(async (req, res, c) => res.json(withArt(req, c, await service.live(req, c, token(req), { favorites: favorites.list(req, c), fresh: refresh(req) })))));
   app.get(root + '/history', only(async (req, res, c) => res.json(withArt(req, c, await service.history(req, c, token(req))))));
   app.get(root + '/feed', only(async (req, res, c) => res.json({ ...withArt(req, c, await service.subscriptionsFeed(req, c, token(req))), channelRows: [], basis: 'subscriptions' })));
   app.get(root + '/subscriptions', only(async (req, res, c) => res.json(withArt(req, c, await service.channels(req, c, token(req))))));

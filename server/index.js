@@ -153,6 +153,7 @@ export async function createApp(options = {}) {
     getProfileId,
     libraryState: (req) => visibleLibrary(req),
     stars: library.stars,
+    favoriteChannels: library.favoriteChannels,
     assertAccess(req,c,value) { if (!categoryLoaded(c,value)) throw httpError(403,'This category is not loaded. Enable it in IPTV settings.'); assertAllowed(c.access,value); req.mediaAccess=value; },
     canAccess(req,c,value) { try { if (!categoryLoaded(c,value)) return false; assertAllowed(c.access,value); return true; } catch { return false; } },
     readProviderCatalog: (...args) => store.readProviderCatalog(...args),

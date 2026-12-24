@@ -38,6 +38,15 @@ test('item mappers read youtubei.js nodes into MediaItem shapes and reject malfo
   assert.equal(videoItem(lockup('MF1qEhBSfq4', 'Clip', [], { type: 'SHORT' }), {}, NOW).contentKind, 'short');
   assert.equal(videoItem({ type: 'ShortsLockupView', on_tap_endpoint: { payload: { videoId: 'MF1qEhBSfq4' } }, overlay_metadata: { primary_text: run('A short') } }, {}, NOW).contentKind, 'short');
   assert.equal(videoItem({ type: 'Video', video_id: 'MF1qEhBSfq4', title: run('Live now'), is_live: true }, {}, NOW).contentKind, 'live');
+  // A broadcast that ended is a video like any other, also when YouTube has no length for it yet; so is a scheduled one.
+  assert.equal(videoItem(lockup('MF1qEhBSfq4', 'Over', ['12K views', 'Streamed 3 days ago'], { badge: '' }), {}, NOW).contentKind, undefined);
+  assert.equal(videoItem(lockup('MF1qEhBSfq4', 'Over', ['12K views', 'Streamed 3 days ago'], { badge: '1:10:00' }), {}, NOW).contentKind, undefined);
+  assert.equal(videoItem(lockup('MF1qEhBSfq4', 'Later', ['4 waiting', 'Scheduled for 12/28/26, 11:00 AM'], { badge: 'Upcoming' }), {}, NOW).contentKind, 'upcoming');
+  assert.equal(videoItem(lockup('MF1qEhBSfq4', 'Premiere', ['Premieres 12/28/26, 11:00 AM'], { badge: '' }), {}, NOW).contentKind, 'upcoming');
+  assert.equal(videoItem({ type: 'Video', video_id: 'MF1qEhBSfq4', title: run('No length given'), is_live: true, thumbnail_overlays: [], published: run('2 days ago') }, {}, NOW).contentKind, undefined, 'youtubei.js calls every video without a length live');
+  const onAir = videoItem(lockup('MF1qEhBSfq4', 'On air', ['5.2K watching'], { badge: 'LIVE' }), {}, NOW);
+  assert.equal(onAir.contentKind, 'live'); assert.equal(onAir.viewers, '5.2K'); assert.equal(onAir.duration, undefined);
+  assert.equal(videoItem(lockup('MF1qEhBSfq4', 'Upright broadcast', ['12 watching'], { type: 'SHORT', badge: 'LIVE' }), {}, NOW).contentKind, 'live', 'a broadcast is never a Short');
   assert.equal(videoItem({ type: 'Video', video_id: 'short', title: run('bad') }, {}, NOW), null);
   assert.equal(videoItem({ type: 'Video', video_id: 'MF1qEhBSfq4', title: run('[Private video]') }, {}, NOW), null);
   assert.equal(videoItem(lockup('MF1qEhBSfq4', 'Not a video', [], { type: 'PLAYLIST' }), {}, NOW), null);
@@ -345,7 +354,8 @@ test('rawTvPage reads tiles and continuation tokens out of a TV browse response'
   const item = videoItem(page.tiles[0], { connectionId: 'c1' }, NOW);
   assert.equal(item.title, 'Tile title'); assert.equal(item.subtitle, 'Author'); assert.equal(item.duration, 3600);
   assert.deepEqual(rawTvPage({ contents: {} }), { tiles: [], continuation: null });
-  assert.equal(rawTvPage({ continuationCommand: { token: 'x'.repeat(5000) } }).continuation, null);
+  assert.equal(rawTvPage({ continuationCommand: { token: 'x'.repeat(5000) } }).continuation?.length, 5000, 'tokens grow with every page of a list');
+  assert.equal(rawTvPage({ continuationCommand: { token: 'x'.repeat(20000) } }).continuation, null);
 });
 
 test('browsing without a completed sign-in asks for it, and a revoked refresh token asks to reconnect', async () => {
