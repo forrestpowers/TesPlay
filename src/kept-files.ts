@@ -14,6 +14,11 @@ import { tesPlayFetch } from './api';
 
 /** The most kept of one file. Reading beyond it goes to the network each time, as it always did. */
 export const MAX_KEPT_BYTES = 24 * 1024 * 1024;
+/**
+ * The front of the file is kept as far as this also once it plays. Every opening of a Matroska file
+ * reads its first cluster, often some megabytes, to learn at what time the film begins.
+ */
+const HEAD_BYTES = 8 * 1024 * 1024;
 /** A read-ahead index that stops arriving for this long is given up on. */
 const SILENCE_MS = 10_000;
 
@@ -39,6 +44,12 @@ class Pieces {
   list: { start: number; bytes: Uint8Array }[] = [];
   private size = 0;
 
+  /** How far the file is here without a gap from its first byte. */
+  get head() {
+    let end = 0;
+    for (const piece of this.list) { if (piece.start !== end) break; end += piece.bytes.length; }
+    return end;
+  }
   /** Keeps what is not here yet, up to the limit. */
   add(start: number, bytes: Uint8Array) {
     const end = start + bytes.length;
@@ -73,6 +84,8 @@ class KeptFile {
   keeping = true;
   pieces = new Pieces();
 
+  /** Whether what is read at `start` is worth keeping: part of the index, or more of the front. */
+  wants(start: number) { return this.keeping || (!!this.facts && start < HEAD_BYTES && start === this.pieces.head); }
   forget() { if (last?.pieces === this.pieces) last = null; this.release(); }
   release() { this.pieces = new Pieces(); this.facts = null; this.keeping = false; }
 
@@ -143,14 +156,14 @@ export function keepFiles(network: typeof fetch = tesPlayFetch) {
     // A different file now, or one that cannot be recognised: nothing kept of it may be mixed in.
     if (!facts || (file.facts && file.facts.identity !== facts.identity)) { file.forget(); return response; }
     file.facts ??= facts;
-    if (!file.keeping || !response.body) return response;
+    if (!file.wants(start) || !response.body) return response;
     const reader = response.body.getReader();
     let at = start;
     return located(new Response(new ReadableStream<Uint8Array>({
       async pull(controller) {
         const { done, value } = await reader.read();
         if (done) return controller.close();
-        if (file.keeping) file.pieces.add(at, value);
+        if (file.wants(at)) file.pieces.add(at, value);
         at += value.length;
         controller.enqueue(value);
       },
@@ -204,7 +217,7 @@ export function keepFiles(network: typeof fetch = tesPlayFetch) {
       } catch { signal.throwIfAborted(); }
       finally { clearTimeout(timer); silence.abort(); }
     },
-    /** The index has been read: what follows is picture and sound, which is not kept. */
+    /** The index has been read: what follows is picture and sound, of which only the front is kept. */
     settle(url: string) { const file = files.get(address(url) ?? ''); if (file) file.keeping = false; },
     release() { for (const file of files.values()) file.release(); files.clear(); },
   };

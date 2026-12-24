@@ -75,8 +75,22 @@ test('bytes read once are answered from memory as an exact range, and the rest c
   }
   assert.equal(film.requests.length, 1);
   // What was not read before comes from the server, and is not kept: it is picture and sound.
-  for (let i = 0; i < 2; i++) assert.deepEqual(await take(await ask(files.fetch, 'bytes=5000-'), 2000), Buffer.from(film.bytes.subarray(5000, 7000)));
-  assert.deepEqual(film.requests.map(request => request.range), ['bytes=0-', 'bytes=5000-', 'bytes=5000-']);
+  for (let i = 0; i < 2; i++) assert.deepEqual(await take(await ask(files.fetch, 'bytes=6000-'), 2000), Buffer.from(film.bytes.subarray(6000, 8000)));
+  assert.deepEqual(film.requests.map(request => request.range), ['bytes=0-', 'bytes=6000-', 'bytes=6000-']);
+});
+
+test('the front of the file, which every opening reads, is kept further than the index, up to a limit', async () => {
+  const film = server(content(9 * 1024 * 1024)), files = keepFiles(film.fetch);
+  files.keep(url);
+  await take(await ask(files.fetch, 'bytes=0-'), 5000);
+  files.settle(url);
+  await take(await ask(files.fetch, 'bytes=5000-'), 3000);
+  assert.equal((await ask(files.fetch, 'bytes=100-')).headers.get('content-range'), `bytes 100-7999/${film.bytes.length}`);
+  assert.ok((await take(await ask(files.fetch, 'bytes=8000-'), film.bytes.length)).equals(Buffer.from(film.bytes.subarray(8000))));
+  const front = await ask(files.fetch, 'bytes=0-'), length = Number(front.headers.get('content-length'));
+  assert.ok(length >= 8 * 1024 * 1024 && length < 8 * 1024 * 1024 + 1000);
+  assert.ok(Buffer.from(await front.arrayBuffer()).equals(Buffer.from(film.bytes.subarray(0, length))));
+  assert.equal(film.requests.length, 3);
 });
 
 test('separate and overlapping pieces are kept once and joined only where they touch', async () => {
@@ -194,6 +208,7 @@ test('the index the server read ahead answers every read of it; the rest comes f
     assert.equal(film.requests.length, 0);
     await take(await ask(files.fetch, 'bytes=5000-'), 1000);
     assert.deepEqual(film.requests.map(request => request.range), ['bytes=5000-']);
+    files.release();
   }
 });
 
