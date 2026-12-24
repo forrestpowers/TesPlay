@@ -11,7 +11,7 @@ function moduleUrl(path, replacements = {}) {
   for (const [name, url] of Object.entries(replacements)) code = code.replaceAll(`'${name}'`, `'${url}'`).replaceAll(`"${name}"`, `"${url}"`);
   return 'data:text/javascript;base64,' + Buffer.from(code).toString('base64');
 }
-const { keepFiles, MAX_KEPT_BYTES } = await import(moduleUrl('../src/kept-files.ts', { mediabunny: import.meta.resolve('mediabunny'), './api': moduleUrl('../src/api.ts'), './fragment-index': moduleUrl('../src/fragment-index.ts') }));
+const { keepFiles, MAX_KEPT_BYTES } = await import(moduleUrl('../src/kept-files.ts', { './interleaved': moduleUrl('../src/interleaved.ts'), mediabunny: import.meta.resolve('mediabunny'), './api': moduleUrl('../src/api.ts'), './fragment-index': moduleUrl('../src/fragment-index.ts') }));
 globalThis.location ??= { origin: 'https://tesplay.test', href: 'https://tesplay.test/' };
 
 // The film opened last is remembered for ten minutes; the tests do not wait for that.
@@ -233,7 +233,24 @@ test('the engine is told when the film begins instead of reading for it, if the 
   assert.equal(film.asked.at(-1), 'begins');
 });
 
-test('the engine reads a film in one place at a time where the provider wants it', async () => {
+test('the engine reads a film in one place at a time where that is as quick, or where the provider wants it', async () => {
+  const number = (...values) => { const out = Buffer.alloc(values.length * 4); values.forEach((value, index) => out.writeUInt32BE(value, index * 4)); return out; };
+  const box = (type, ...parts) => { const body = Buffer.concat(parts); return Buffer.concat([number(8 + body.length), Buffer.from(type), body]); };
+  // Ten seconds, one sample a second, each in its own chunk.
+  const trak = (kind, place) => box('trak', box('mdia', box('mdhd', number(0, 0, 0, 1, 10, 0)), box('hdlr', number(0, 0), Buffer.from(kind), Buffer.alloc(13)), box('minf', box('stbl',
+    box('stts', number(0, 1, 10, 1)), box('stsc', number(0, 1, 1, 1, 1)), box('stsz', number(0, 100, 10)), box('stco', number(0, 10, ...Array.from({ length: 10 }, (_, second) => place(second))))))));
+  const film = far => Buffer.concat([box('ftyp', Buffer.from('isom0000')), Buffer.concat([number(1), Buffer.from('mdat'), number(0, 5016), Buffer.alloc(5000)]),
+    box('moov', trak('vide', second => second * 200), trak('soun', second => second * 200 + far)), Buffer.alloc(3000)]);
+  for (const [far, expected] of [[100, 1], [2_000_000, 2]]) {
+    const { fetch, keep, settle, readsAtOnce } = keepFiles(server(film(far)).fetch);
+    keep(url);
+    await take(await ask(fetch, 'bytes=0-'), 1000);
+    assert.equal(readsAtOnce(), 2);
+    // The index at the end, read from the middle of a piece on.
+    await take(await ask(fetch, 'bytes=5000-'), 2000);
+    settle(url);
+    assert.equal(readsAtOnce(), expected);
+  }
   const refusing = server(content(), { headers: { 'x-tesplay-one-at-a-time': '1' } }), files = keepFiles(refusing.fetch);
   assert.equal(files.readsAtOnce(), 2);
   await ask(files.fetch, 'bytes=0-9');

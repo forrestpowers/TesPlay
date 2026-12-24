@@ -1,6 +1,7 @@
 import { Input } from 'mediabunny';
 import { tesPlayFetch } from './api';
 import { fragmentIndex } from './fragment-index';
+import { interleaved } from './interleaved';
 
 /*
  * Opening a film means reading its index: where every picture and sound sits in the file, about 5 MB
@@ -54,6 +55,27 @@ class Pieces {
     for (const piece of this.list) { if (piece.start !== end) break; end += piece.bytes.length; }
     return end;
   }
+  /** A copy in one piece, or null when not all of it is here. */
+  copy(start: number, end: number) {
+    const out = new Uint8Array(end - start);
+    let at = start;
+    for (const piece of this.list) {
+      if (piece.start > at || at === end) break;
+      const part = piece.bytes.subarray(at - piece.start, end - piece.start);
+      out.set(part, at - start); at += part.length;
+    }
+    return at === end ? out : null;
+  }
+  /** The content of an MP4 film's index, when it is here. */
+  get moov() {
+    for (let at = 0, head; (head = this.copy(at, at + 16));) {
+      const view = new DataView(head.buffer), short = view.getUint32(0), size = short === 1 ? Number(view.getBigUint64(8)) : short;
+      if (size < 8 || size > Number.MAX_SAFE_INTEGER) break;
+      if (view.getUint32(4) === 0x6d6f6f76) return size > MAX_KEPT_BYTES ? null : this.copy(at + (short === 1 ? 16 : 8), at + size);
+      at += size;
+    }
+    return null;
+  }
   /** Keeps what is not here yet, up to the limit. */
   add(start: number, bytes: Uint8Array) {
     const end = start + bytes.length;
@@ -89,6 +111,8 @@ class KeptFile {
   pieces = new Pieces();
   /** At what second each of the film's tracks begins, by track number, when the server said so. */
   starts: Starts | null = null;
+  /** Whether the engine may read this film in one place at a time without waiting for it (see interleaved.ts). */
+  interleaved = false;
   /** The table added after the last byte (see fragment-index.ts), null when there is none; undefined until known. */
   table: Uint8Array | null | undefined;
 
@@ -269,7 +293,13 @@ export function keepFiles(ask: typeof fetch = tesPlayFetch) {
       finally { clearTimeout(timer); silence.abort(); }
     },
     /** The index has been read: what follows is picture and sound, of which only the front is kept. */
-    settle(url: string) { const file = files.get(address(url) ?? ''); if (file) file.keeping = false; },
+    settle(url: string) {
+      const file = files.get(address(url) ?? '');
+      if (!file?.keeping) return;
+      file.keeping = false;
+      const index = file.pieces.moov;
+      file.interleaved = !!index && interleaved(index);
+    },
     /**
      * Opens the film for the engine. It asks at what second the film begins before it goes to any
      * place in it, for which the demuxer reads a whole cluster of a Matroska file.
@@ -282,8 +312,8 @@ export function keepFiles(ask: typeof fetch = tesPlayFetch) {
       };
       return input;
     },
-    /** In how many places the engine reads a film at once: one, if the provider was seen to refuse a second. */
-    readsAtOnce: () => oneAtATime ? 1 : 2,
+    /** In how many places the engine reads a film at once: one if that is as quick, or if the provider was seen to refuse a second. */
+    readsAtOnce: () => oneAtATime || [...files.values()].some(file => file.interleaved) ? 1 : 2,
     release() { for (const file of files.values()) file.release(); files.clear(); },
   };
 }
