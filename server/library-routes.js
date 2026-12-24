@@ -3,21 +3,8 @@ import { categoryLoaded } from './iptv-selection.js';
 import { cleanText, httpError, validateMediaItem } from "./security.js";
 import { isRetiredConnection } from "./connection-routes.js";
 export function createLibraryContext(store, { getProfileId, getConnection, artwork = () => undefined }) {
-  /**
-   * A favorite channel's picture as a link of this server; the address it was found at stays here.
-   * The same picture keeps the same link while the server runs, so browsers load it once.
-   */
-  const links = new Map();
-  const picture = (req, c, url) => {
-    if (!url) return undefined;
-    const key = `${req.user.id}:${getProfileId(req)}:${c.id}:${url}`;
-    let link = links.get(key);
-    if (!link && (link = artwork(req, c, url))) {
-      links.set(key, link);
-      if (links.size > 2000) links.delete(links.keys().next().value);
-    }
-    return link;
-  };
+  /** A favorite channel's picture as a link of this server; the address it was found at stays here. */
+  const picture = (req, c, url) => url ? artwork(req, c, url) : undefined;
   /**
    * Looks a connection up for this request, once. A library holds many titles of a few
    * connections, and each lookup decrypts the connection's settings; one request used to

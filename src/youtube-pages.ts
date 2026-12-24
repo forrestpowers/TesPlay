@@ -60,8 +60,3 @@ export function forgetKeptPages(connectionId = '', storage: Pick<Storage, 'lengt
     for (const key of keys) if (key.startsWith(KEPT) && key.includes(connectionId)) storage.removeItem(key);
   } catch { /* Storage may be disabled. */ }
 }
-/** Every answer has new addresses for the same pictures; those already on screen are not loaded a second time. */
-export function keepPictures<T extends { id: string }>(shown: T[], fresh: T[], field: keyof T): T[] {
-  const known = new Map(shown.map(value => [value.id, value[field]]));
-  return fresh.map(value => value[field] && known.get(value.id) ? { ...value, [field]: known.get(value.id) } : value);
-}

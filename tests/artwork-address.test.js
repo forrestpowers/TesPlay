@@ -94,7 +94,10 @@ test('only a whole picture may be kept by the browser; anything else is asked fo
   assert.equal((await get(address('/part.jpg'), null, { headers: { Range: 'bytes=0-2003' } })).cache, 'private, no-store');
   host.answer = (_req, res) => send(res, picture('live'));
   assert.equal((await get(address('/vi/abc/hq720_live.jpg'))).cache, 'private, no-store', 'the still of a live broadcast is not kept');
-  assert.notEqual(address('/vi/abc/hq720_live.jpg'), address('/vi/abc/hq720_live.jpg'), 'nor shown again from the open page');
+  const now = Date.now, at = now(); t.after(() => { Date.now = now; });
+  Date.now = () => at; const still = address('/vi/abc/hq720_live.jpg'); assert.equal(address('/vi/abc/hq720_live.jpg'), still, 'cards do not flicker when a tab is opened again');
+  Date.now = () => at + 300000; assert.notEqual(address('/vi/abc/hq720_live.jpg'), still, 'nor is an old one shown from the open page for long');
+  Date.now = now;
   assert.equal((await get(address('/vi/abc/hq720.jpg'))).cache, kept);
   for (const bytes of [[0x89, 0x50, 0x4e, 0x47], 'GIF89a', 'RIFF\n\r\x00\x00WEBPVP8 ', '\x00\x00\x00 ftypavif'].map((value) => Buffer.from(value, 'latin1'))) assert.equal(startsLikePicture(bytes), true);
   assert.equal(startsLikePicture(Buffer.from('<svg xmlns=')), false);

@@ -420,7 +420,7 @@ export function startsLikePicture(bytes) {
   return text.startsWith("\xff\xd8\xff") || text.startsWith("\x89PNG") || text.startsWith("GIF8") ||
     /^RIFF[^]{4}WEBP/.test(text) || /^[^]{4}ftyp(?:avi|mif1|msf1)/.test(text);
 }
-/** YouTube's still of a broadcast in progress: only right for the moment, so it is asked for every time. */
+/** YouTube's still of a broadcast in progress: only right for the moment, so no browser keeps it. */
 const isLiveStill = (url) => /_live\.\w+(?:\?|$)/.test(url);
 /** The tag of a kept picture carries what its host offered for a later check: a tag, a date or nothing. */
 function pictureTag(headers) {
@@ -464,7 +464,8 @@ export function createMediaService(ctx) {
   const artworkAddress = (token, url) => {
     const failed = failedArtwork.get(token);
     if (failed?.missing) failed.again = newEnding();
-    const again = isLiveStill(url) ? newEnding() : failed?.again;
+    // An open page shows a live still again without asking: every five minutes it gets a new address.
+    const again = isLiveStill(url) && !failed?.missing ? Math.floor(Date.now() / 300000).toString(36) : failed?.again;
     return `/api/media/${token}${again ? `?again=${again}` : ""}`;
   };
   // The app knows this stand-in by its size, 482 by 723 (CardArtwork in src/components.tsx).

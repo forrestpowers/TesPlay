@@ -6,7 +6,7 @@ import { Busy, Card, Empty, RefreshButton, YouTubeLogo } from './components';
 import type { Connection, Library, MediaItem, Starred } from './types';
 import { itemKey } from './types';
 import { filterLibraryForYouTubeVisibility, filterYouTubeItems } from './youtube-visibility';
-import { LIVE_TITLES, append, isOnAir, keepPictures, mergeLiveGroups, newestFirst, readKeptPage, recentlySeen, writeKeptPage } from './youtube-pages';
+import { LIVE_TITLES, append, isOnAir, mergeLiveGroups, newestFirst, readKeptPage, recentlySeen, writeKeptPage } from './youtube-pages';
 import type { LiveGroup, SeenLive } from './youtube-pages';
 import YouTubeSignIn from './YouTubeSignIn';
 type Pane = 'home' | 'live' | 'favorites' | 'suggestions' | 'subscriptions' | 'playlists' | 'history' | 'search';
@@ -76,10 +76,9 @@ export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeSh
       const onAir=[...(r.live||[]),...(r.items||[]).filter(isOnAir)],group=selection?undefined:seenOn[pane];
       if(group&&onAir.length)setSeen(previous=>[...previous,{group,at:Date.now(),items:onAir}]);
       setResult(previous=>{
-        const before=token?previous:blank(screen),known=previous.screen===screen?previous:before,all=[...known.items,...known.live,...known.groups.flatMap(group=>group.items)];
-        const videos=(list:MediaItem[]=[])=>keepPictures(all,list,'poster'),items=append(before.items,videos(r.items));
-        return {screen,first:!token,items:before.waiting?newestFirst(items):items,collections:append(before.collections,keepPictures(known.collections,r.channels||r.playlists||[],'thumbnail')),
-          groups:[...before.groups,...(r.groups||[]).map(group=>({...group,items:videos(group.items)}))],live:append(before.live,videos(r.live)),
+        const before=token?previous:blank(screen),items=append(before.items,r.items);
+        return {screen,first:!token,items:before.waiting?newestFirst(items):items,collections:append(before.collections,r.channels||r.playlists||[]),
+          groups:[...before.groups,...(r.groups||[])],live:append(before.live,r.live),
           next:r.nextPageToken||null,partial:!!r.partial,notice:r.notice||'',waiting:r.waiting||0,starred:token?before.starred:starred.current};
       });
     }).catch(e=>{if(!controller.signal.aborted)setError(errorMessage(e));}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});

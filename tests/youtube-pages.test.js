@@ -55,12 +55,6 @@ test('a tab shows what it showed last, without broadcasts that may be over by no
   assert.doesNotThrow(() => pages.writeKeptPage('u', 'c1/home', page, { setItem() { throw new Error('full'); } }, now));
 });
 
-test('pictures already on screen keep their address when the same videos come back', () => {
-  const shown = [video('a', { poster: '/api/media/a_1' }), video('c')];
-  assert.deepEqual(pages.keepPictures(shown, [video('a', { poster: '/api/media/a_2', title: 'new' }), video('b', { poster: '/api/media/a_3' }), video('c', { poster: '/api/media/a_4' }), video('d')], 'poster').map(i => [i.id, i.title, i.poster]),
-    [['a', 'new', '/api/media/a_1'], ['b', 'b', '/api/media/a_3'], ['c', 'c', '/api/media/a_4'], ['d', 'd', undefined]]);
-});
-
 test('the hub calls YouTube channels favorites and leaves IPTV category stars as they are', () => {
   const hub = source('../src/YouTube.tsx');
   assert.doesNotMatch(hub, /Unstar|Star the channels/);
