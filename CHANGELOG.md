@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Films and episodes start much sooner on a slow connection. In a test that imitates a car's mobile connection, an MP4 film began after 2.2 instead of 8.0 seconds and resumed after 3.0 instead of 9.3; an MKV film resumed after 2.9 instead of 3.9. The server now reads the film's index from your provider and sends it compressed, and the player keeps it.
+- Seeking in an MP4 film, going on after a pause and switching its sound track take about 1.5 seconds or less in the same test instead of about 5, because the index is not downloaded again each time.
+- Jumping within a YouTube video goes straight to that part: 1.7 instead of 7 seconds in a test with files laid out like YouTube's.
+- Resuming an MP4 film works with IPTV accounts that allow only one connection at a time, and starting a film opens one connection at the provider instead of up to two.
+- When playback breaks off and the video cannot be opened again, you get a message with "Try again" instead of an endless "Finding your place".
 - Posters, channel logos and thumbnails are kept by your browser. Opening Movies again, or reloading, no longer downloads them again (before: 36 posters, about 4.5 MB, on every visit to Movies). On a simulated mobile connection Movies is complete in 0.7 instead of 2.8 seconds when you come back to it. A first visit is as fast as before. The server still checks every request it gets and keeps no pictures itself.
 - A poster that failed to load is asked for again the next time you see it, and after a lost connection Refresh brings missing posters back. The placeholder was kept for five minutes before, and on Home until the page's content was refreshed.
 - YouTube has a Live tab: what is on air right now, first from your favorite channels, then from your subscriptions, then the rest of YouTube, with the number of viewers. Favorite channels are asked directly, so a broadcast that began days ago is found too. The YouTube Home and Latest tabs show videos only and say how many broadcasts are live; on TesPlay's own Home they have a row of their own. Streams that have ended or have not started no longer count as live.
