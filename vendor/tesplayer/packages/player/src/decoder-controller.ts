@@ -68,6 +68,12 @@ export interface BoundedVideoDecoderControllerOptions {
   readonly onFrame: (frame: OwnedVideoFrame) => void;
   readonly onTerminal?: (error: DecoderControllerError) => void;
   readonly observe?: (metrics: Readonly<DecoderControllerMetrics>) => void;
+  /**
+   * TesPlay patch: how many submissions still wait for their frame, on every
+   * change. `observe` builds a full metrics snapshot for each of its calls,
+   * eight or more per frame; admission needs only this number.
+   */
+  readonly onAcceptedSubmissions?: (count: number) => void;
   readonly signal?: AbortSignal;
   readonly maxAcceptedSubmissions: number;
   /** Includes a frame currently entering the output callback. */
@@ -249,6 +255,7 @@ export class BoundedVideoDecoderController {
   private readonly onTerminal: ((error: DecoderControllerError) => void) | undefined;
   private readonly observeHook:
     ((metrics: Readonly<DecoderControllerMetrics>) => void) | undefined;
+  private readonly onAcceptedSubmissions: ((count: number) => void) | undefined;
   private readonly maxAcceptedSubmissions: number;
   private readonly maxFrameHandles: number;
   private readonly reconciliationTimeoutMs: number;
@@ -311,6 +318,7 @@ export class BoundedVideoDecoderController {
     this.onFrame = options.onFrame;
     this.onTerminal = options.onTerminal;
     this.observeHook = options.observe;
+    this.onAcceptedSubmissions = options.onAcceptedSubmissions;
     this.outerSignal = options.signal;
     this.terminalPromise = new Promise((resolve) => {
       this.resolveTerminal = resolve;
@@ -645,6 +653,7 @@ export class BoundedVideoDecoderController {
       this.metrics.peakAcceptedSubmissions,
       this.metrics.acceptedSubmissions,
     );
+    this.onAcceptedSubmissions?.(this.metrics.acceptedSubmissions);
   }
 
   private waitForAdmission(signal?: AbortSignal): Promise<void> {

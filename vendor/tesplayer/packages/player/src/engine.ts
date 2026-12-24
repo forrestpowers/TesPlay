@@ -59,6 +59,10 @@ import {
 const VIDEO_READY_TIMEOUT_MS = 8000;
 /** TesPlay patch: the furthest a keyframe-snapped skip lands from the time asked for. */
 const KEYFRAME_SNAP_MAX_SECONDS = 5;
+/** TesPlay patch: the longest a frame waits before its due time is worked out again. */
+const MAX_FRAME_WAIT_MS = 50;
+/** TesPlay patch: how far a full audio queue drains before it is filled up again. */
+const AUDIO_REFILL_SECONDS = 0.25;
 const ADAPTIVE_MIN_INTERVAL_SECONDS = 1 / 40;
 const ADAPTIVE_WARMUP_FRAMES = 60;
 const ADAPTIVE_WINDOW_FRAMES = 120;
@@ -321,6 +325,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
   // TesPlay patch: closed captions decoded from the video stream (CC1 to CC4).
   private readonly captions = new EmbeddedCaptions();
   private lastProgressMonotonic = 0;
+  /** Epoch milliseconds, written as text only when a snapshot is taken. */
+  private lastProgressAt: number | null = null;
   private nextInvocationId = 0;
   private destroyed = false;
   private destroyPromise: Promise<void> | null = null;
@@ -362,6 +368,10 @@ export class CanvasPlayerEngine implements PlayerEngine {
 
   getSnapshot(): PlayerSnapshot {
     this.updatePosition();
+    if (this.lastProgressAt !== null) {
+      this.state.diagnostics.lastProgressAt = new Date(this.lastProgressAt).toISOString();
+      this.lastProgressAt = null;
+    }
     return structuredClone(this.state);
   }
 
@@ -702,6 +712,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       ? (request.resumePositionSeconds ?? 0)
       : this.state.positionSeconds;
     this.clock.seek(initialStart, this.services.now());
+    this.lastProgressAt = null;
     this.state = {
       ...this.initialSnapshot(),
       generation: operation.generation,
@@ -1816,12 +1827,30 @@ export class CanvasPlayerEngine implements PlayerEngine {
     start: number,
     operation: Operation,
   ): Promise<void> {
+    // Frames decoded but not shown yet, plus packets the decoder still owes a frame for.
     let liveFrames = 0;
     let acceptedSubmissions = 0;
+    let wakeProducer: (() => void) | null = null;
     const updateVideoQueueDepth = (): void => {
       if (this.isCurrent(operation))
         this.state.diagnostics.videoQueueDepth = liveFrames + acceptedSubmissions;
+      if (liveFrames + acceptedSubmissions < this.policy.maxVideoFrames) wakeProducer?.();
     };
+    /**
+     * TesPlay patch: resolves when a frame was shown or the decoder stopped. With
+     * a full queue, the normal state of playback, polling every millisecond woke
+     * the page 100 to 200 times a second for nothing.
+     */
+    const waitForVideoRoom = (): Promise<void> =>
+      new Promise((resolve) => {
+        wakeProducer = (): void => {
+          wakeProducer = null;
+          resolve();
+        };
+      });
+    operation.controller.signal.addEventListener('abort', () => wakeProducer?.(), {
+      once: true,
+    });
     const queue = new BoundedAsyncQueue<OwnedVideoSample>(
       this.policy.maxVideoFrames,
       (sample) => {
@@ -1855,8 +1884,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
             this.policy.hardStallMs,
           ),
           flushTimeoutMs: this.policy.hardStallMs,
-          observe: (metrics) => {
-            acceptedSubmissions = metrics.acceptedSubmissions;
+          onAcceptedSubmissions: (count) => {
+            acceptedSubmissions = count;
             updateVideoQueueDepth();
           },
           onFrame: (owned) => {
@@ -1874,6 +1903,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
           },
           onTerminal: (error) => {
             queue.close(error);
+            wakeProducer?.();
           },
         });
         videoController = controller;
@@ -1899,11 +1929,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
           verifyKeyPackets: true,
         })) {
           this.ensureCurrent(operation);
-          while (
-            liveFrames + controller.snapshot.acceptedSubmissions >=
-            this.policy.maxVideoFrames
-          ) {
-            await waitForDelay(1, operation.controller.signal);
+          while (liveFrames + acceptedSubmissions >= this.policy.maxVideoFrames) {
+            await waitForVideoRoom();
             this.ensureCurrent(operation);
             if (controller.state === 'failed' || controller.state === 'closed') {
               throw new EngineFault(
@@ -2039,6 +2066,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
         // not close frames that are still waiting for their presentation time.
         operation.videoDecoderControllers.delete(controller);
         controller.close();
+        (wakeProducer as (() => void) | null)?.();
       }
       if (this.isCurrent(operation)) this.state.diagnostics.videoQueueDepth = 0;
     }
@@ -2077,9 +2105,11 @@ export class CanvasPlayerEngine implements PlayerEngine {
         due = this.presentationNow();
       }
       const delayMs = (due - this.presentationNow()) * 1000;
-      if (delayMs <= 0) return due;
+      // TesPlay patch: timers count whole milliseconds, so one more wake for the last fraction of
+      // one brings nothing, and one wait covers a whole frame down to 24 fps instead of two.
+      if (delayMs < 1) return due;
       await waitForDelay(
-        Math.min(delayMs, 25, this.policy.decodeLookaheadMs),
+        Math.min(delayMs, MAX_FRAME_WAIT_MS, this.policy.decodeLookaheadMs),
         operation.controller.signal,
       );
     }
@@ -2325,14 +2355,20 @@ export class CanvasPlayerEngine implements PlayerEngine {
     this.ensureCurrent(operation);
   }
 
+  /**
+   * TesPlay patch: with a full queue, sleep until it has room for AUDIO_REFILL_SECONDS and
+   * then fill it in one go. Waiting for room buffer by buffer woke the page 47 times a second.
+   */
   private async waitForAudioCapacity(operation: Operation): Promise<void> {
-    while (
-      this.audioContext &&
-      operation.nextAudioTime - this.audioContext.currentTime >
-        this.policy.maxAudioSeconds
-    ) {
+    while (this.audioContext) {
+      const excess =
+        operation.nextAudioTime -
+        this.audioContext.currentTime -
+        this.policy.maxAudioSeconds;
+      if (excess <= 0) return;
       this.ensureCurrent(operation);
-      await waitForDelay(25, operation.controller.signal);
+      const refill = Math.min(AUDIO_REFILL_SECONDS, this.policy.maxAudioSeconds / 4);
+      await waitForDelay((excess + refill) * 1000, operation.controller.signal);
     }
   }
 
@@ -2406,8 +2442,9 @@ export class CanvasPlayerEngine implements PlayerEngine {
       operation.gain = gain;
       gain.connect(context.destination);
       this.ensureCurrent(operation);
+      // Volume and mute changes apply themselves; only a new node needs the current level.
+      this.applyGain(operation);
     }
-    this.applyGain(operation);
     return gain;
   }
 
@@ -2755,7 +2792,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
   private markPresentedProgress(mediaTimestamp: number, operation: Operation): void {
     if (!this.isCurrent(operation)) return;
     this.lastProgressMonotonic = this.services.now();
-    this.state.diagnostics.lastProgressAt = isoNow();
+    this.lastProgressAt = Date.now();
     const clock = this.clock.now(this.services.now(), this.audioContext?.currentTime);
     this.state.diagnostics.measuredAvDriftMs = Math.round(
       (mediaTimestamp - clock) * 1000,
