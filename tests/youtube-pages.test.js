@@ -31,6 +31,36 @@ test('videos of favorites that were read later take their place by date; undated
   assert.deepEqual(pages.append([video('a'), video('b')], [video('b', { title: 'new' }), video('c')]).map(i => i.title), ['a', 'new', 'c']);
 });
 
+const storage = () => { const map = new Map(); return { getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key), key: index => [...map.keys()][index] ?? null, get length() { return map.size; } }; };
+test('a tab shows what it showed last, without broadcasts that may be over by now', () => {
+  const store = storage(), now = 1_000_000_000, minute = 60000;
+  const page = { items: [video('a'), video('b', { contentKind: 'live' })], collections: [{ id: 'c', title: 'C' }], groups: [], live: [video('d', { contentKind: 'live' })] };
+  pages.writeKeptPage('user:profile', 'c1/home', { ...page, next: 'spent token', starred: new Set() }, store, now);
+  assert.deepEqual(pages.readKeptPage('user:profile', 'c1/home', store, now + 9 * minute), page);
+  assert.doesNotMatch(store.getItem(store.key(0)), /spent token/, 'page tokens are not kept');
+  const later = pages.readKeptPage('user:profile', 'c1/home', store, now + 11 * minute);
+  assert.deepEqual([later.items.map(i => i.id), later.live], [['a'], []]);
+  assert.equal(pages.readKeptPage('user:profile', 'c1/home', store, now + 13 * 60 * minute), undefined, 'not for ever');
+  for (const [identity, screen] of [['user:other', 'c1/home'], ['', 'c1/home'], ['user:profile', 'c2/home']]) assert.equal(pages.readKeptPage(identity, screen, store, now), undefined);
+  pages.writeKeptPage('user:profile', 'c1/live', { ...page, items: [], groups: [{ id: 'more', items: [video('d', { contentKind: 'live' })] }] }, store, now);
+  assert.equal(pages.readKeptPage('user:profile', 'c1/live', store, now + minute).groups.length, 1);
+  assert.equal(pages.readKeptPage('user:profile', 'c1/live', store, now + 11 * minute), undefined, 'an old Live tab says nothing');
+  // Searches, channels, playlists and the watch history are not kept.
+  for (const screen of ['c1/search?cats', 'c1/channel/UC1/videos', 'c1/playlists', 'c1/history']) { pages.writeKeptPage('user:profile', screen, page, store, now); assert.equal(pages.readKeptPage('user:profile', screen, store, now), undefined); }
+  store.setItem('tesplay:youtube:v1:user:profile:c1/feed', '{"at":1000000000,"page":{}}'); assert.equal(pages.readKeptPage('user:profile', 'c1/feed', store, now), undefined, 'damaged');
+  pages.writeKeptPage('user:profile', 'c2/home', page, store, now); store.setItem('tesplay:home:v1:user', '{}');
+  pages.forgetKeptPages('c1', store);
+  assert.deepEqual(Array.from({ length: store.length }, (_, i) => store.key(i)), ['tesplay:youtube:v1:user:profile:c2/home', 'tesplay:home:v1:user'], 'another account on this connection');
+  pages.forgetKeptPages('', store); assert.equal(store.length, 1);
+  assert.doesNotThrow(() => pages.writeKeptPage('u', 'c1/home', page, { setItem() { throw new Error('full'); } }, now));
+});
+
+test('pictures already on screen keep their address when the same videos come back', () => {
+  const shown = [video('a', { poster: '/api/media/a_1' }), video('c')];
+  assert.deepEqual(pages.keepPictures(shown, [video('a', { poster: '/api/media/a_2', title: 'new' }), video('b', { poster: '/api/media/a_3' }), video('c', { poster: '/api/media/a_4' }), video('d')], 'poster').map(i => [i.id, i.title, i.poster]),
+    [['a', 'new', '/api/media/a_1'], ['b', 'b', '/api/media/a_3'], ['c', 'c', '/api/media/a_4'], ['d', 'd', undefined]]);
+});
+
 test('the hub calls YouTube channels favorites and leaves IPTV category stars as they are', () => {
   const hub = source('../src/YouTube.tsx');
   assert.doesNotMatch(hub, /Unstar|Star the channels/);

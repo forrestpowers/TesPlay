@@ -464,6 +464,7 @@ export default function Remote({
                   library={rawLibrary}
                   hideYouTubeShorts={hideYouTubeShorts}
                   remoteOnly={auth.scope === "remote"}
+                  cacheIdentity={`${auth.user?.id}:${auth.activeProfileId}`}
                   onOpen={open}
                   onFavorite={onFavorite}
                   onStar={onStar}

@@ -12,6 +12,7 @@ export default function RemoteLibrary({
   library,
   hideYouTubeShorts = false,
   remoteOnly = false,
+  cacheIdentity,
   onOpen,
   onFavorite,
   onStar,
@@ -23,6 +24,7 @@ export default function RemoteLibrary({
   library: Library;
   hideYouTubeShorts?: boolean;
   remoteOnly?: boolean;
+  cacheIdentity?: string;
   onOpen: (item: MediaItem) => void;
   onFavorite: (item: MediaItem) => void;
   onStar: (value: Starred) => void;
@@ -136,6 +138,7 @@ export default function RemoteLibrary({
             initialChannel={channel}
             library={library}
             remoteOnly={remoteOnly}
+            cacheIdentity={cacheIdentity}
             hideYouTubeShorts={hideYouTubeShorts}
             onOpen={open}
             onFavorite={onFavorite}

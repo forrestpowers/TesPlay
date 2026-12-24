@@ -32,7 +32,7 @@ export async function loadHomeConnection(c: Connection, request: Request, signal
     if (c.type === 'youtube') {
       // The latest uploads from your subscriptions, once the connection is signed in.
       if (!c.oauthAuthorized) return { shelves, issues: [] };
-      const data = await request(`/youtube/${encodeURIComponent(c.id)}/feed`, signal);
+      const data = await request(`/youtube/${encodeURIComponent(c.id)}/feed${force ? '?refresh=1' : ''}`, signal);
       signal.throwIfAborted();
       shelf('subscriptions', 'YouTube · Latest from your subscriptions', data.items || []);
       return { shelves, issues };

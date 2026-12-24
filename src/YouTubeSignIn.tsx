@@ -3,6 +3,7 @@ import { LoaderCircle, RefreshCw } from 'lucide-react';
 import { api, ApiError, errorMessage } from './api';
 import { YouTubeLogo } from './components';
 import QrCode from './QrCode';
+import { forgetKeptPages } from './youtube-pages';
 import type { DeviceSignInStatus } from './YouTubeDeviceSignIn';
 import type { Connection } from './types';
 
@@ -51,7 +52,7 @@ export default function YouTubeSignIn({ connection, canManage, onSignedIn, onCre
         const next = await api<DeviceSignInStatus>(`/youtube/${encodeURIComponent(connectionId)}/signin/status`);
         if (dead) return;
         setState(next);
-        if (next.status === 'authorized') await onSignedIn();
+        if (next.status === 'authorized') { forgetKeptPages(connectionId); await onSignedIn(); }
       } catch (e) {
         if (!dead) { setError(e instanceof ApiError && e.status === 403 ? 'Only the server owner can sign in here.' : errorMessage(e)); setState({ status: 'none' }); }
       }

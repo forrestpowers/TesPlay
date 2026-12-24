@@ -33,6 +33,7 @@ import type {
 import useProfileLibrary from "./useProfileLibrary";
 import useAccountPreferences from "./useAccountPreferences";
 import { filterLibraryForYouTubeVisibility, filterYouTubeItems, visibleQueueNeighbors } from "./youtube-visibility";
+import { forgetKeptPages } from "./youtube-pages";
 import type { LibraryIdentity } from "./profile-library";
 import { episodesPath, type EpisodeCatalog } from "./episodes";
 import { itemKey } from "./types";
@@ -828,13 +829,13 @@ export default function App() {
         )}
         {view === "apps" && (
           <Suspense fallback={<Busy label="Loading YouTube…" />}>
-            <YouTubeHub hideYouTubeShorts={hideYouTubeShorts} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"} onReloadConnections={reloadConnections}
+            <YouTubeHub key={auth.activeProfileId || "preview"} hideYouTubeShorts={hideYouTubeShorts} cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"} onReloadConnections={reloadConnections}
               onConnect={() => connect(connections.some(c => c.type === "youtube") ? undefined : "youtube")} initialConnectionId={selectedConnection?.type === "youtube" ? selectedConnection.id : undefined} initialChannel={youtubeChannel} onStar={star} onClearQueue={()=>void updateQueue("clear").catch(e=>showToast(errorMessage(e)))} onRemoveQueue={item=>void updateQueue("remove",item).catch(e=>showToast(errorMessage(e)))} />
           </Suspense>
         )}
         {view === "settings" && <Suspense fallback={<Busy label="Loading settings…"/>}><SettingsDashboard preferencesReady={preferencesReady} onHideYouTubeShorts={updateYouTubeShorts} onReloadPreferences={reloadPreferences} auth={auth} connections={allConnections} preferences={preferences} preferencesBusy={preferencesBusy} profileBusy={profileBusy} onAutoplay={updateAutoplay} onCarMode={updateCarMode} onRemovedCurrent={reloadAuth} onReloadConnections={refreshManagedConnections} onBrowse={browse} onManageProfiles={()=>setProfileOpen(true)} onSwitchProfile={async id=>{
           setProfileBusy(true);try{await api(`/profiles/${id}/select`,{});await reloadAuth();setPlayer(null);}catch(e){showToast(errorMessage(e));}finally{setProfileBusy(false);}
-        }} phone={phone} onFullscreen={openFullscreen} onRemote={()=>navigate('remote')} onPairPhone={pairPhone} onHistory={()=>navigate('history')} onSignOut={async()=>{await api('/auth/logout',{});setPlayer(null);setRoomId('');setControllerRoom('');closePlaybackAudio();await reloadAuth();setView('home');}} onToast={showToast} initialConnection={initialConnection} onInitialUsed={()=>setInitialConnection(undefined)}/></Suspense>}
+        }} phone={phone} onFullscreen={openFullscreen} onRemote={()=>navigate('remote')} onPairPhone={pairPhone} onHistory={()=>navigate('history')} onSignOut={async()=>{await api('/auth/logout',{});forgetKeptPages();setPlayer(null);setRoomId('');setControllerRoom('');closePlaybackAudio();await reloadAuth();setView('home');}} onToast={showToast} initialConnection={initialConnection} onInitialUsed={()=>setInitialConnection(undefined)}/></Suspense>}
         </div>
       </main>
       <footer className="app-footer">

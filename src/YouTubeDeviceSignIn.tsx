@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, Check, LoaderCircle, LogOut, RefreshCw } from 'lucide-react';
 import { api, errorMessage } from './api';
 import QrCode from './QrCode';
+import { forgetKeptPages } from './youtube-pages';
 
 export type DeviceSignInStatus = {
   status: 'none' | 'pending' | 'authorized' | 'denied' | 'expired';
@@ -38,7 +39,7 @@ export default function YouTubeDeviceSignIn({ connectionId, signedIn, onChanged 
         const next = await api<DeviceSignInStatus>(`/youtube/${encodeURIComponent(connectionId)}/signin/status`);
         if (dead) return;
         setState(next);
-        if (next.status === 'authorized') await onChanged();
+        if (next.status === 'authorized') { forgetKeptPages(connectionId); await onChanged(); }
       } catch (e) {
         if (!dead) { setError(errorMessage(e)); setState({ status: 'none' }); }
       }
@@ -51,7 +52,7 @@ export default function YouTubeDeviceSignIn({ connectionId, signedIn, onChanged 
     try { await action(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
   }
   const start = () => run(async () => { setState(await api<DeviceSignInStatus>(`/youtube/${encodeURIComponent(connectionId)}/signin/start`, {})); });
-  const signOut = () => run(async () => { await api(`/youtube/${encodeURIComponent(connectionId)}/signout`, {}); setState({ status: 'none' }); await onChanged(); });
+  const signOut = () => run(async () => { await api(`/youtube/${encodeURIComponent(connectionId)}/signout`, {}); forgetKeptPages(connectionId); setState({ status: 'none' }); await onChanged(); });
   return (
     <div className="signin-panel youtube-device-signin" aria-live="polite">
       {state.status === 'authorized' ? (

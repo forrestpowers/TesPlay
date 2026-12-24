@@ -334,9 +334,11 @@ export function createInnertubeService({
   // youtube.com answers with more headers than Node's fetch accepts by default.
   if (fetchImpl === globalThis.fetch) allowLargeResponseHeaders();
   const pending = new Map(); // connectionId -> device authorization in progress
-  const clients = new Map(); // `${connectionId}:${role}` -> { key, promise }; roles: browse (current TV client), player (TV_PLAYER_CLIENT)
+  const clients = new Map(); // `${connectionId}:${role}` -> { key, promise }; roles: see signedClient
   const pages = new Map(); // continuation token -> { feed, userId, connectionId, expires, map }
   const resolved = new Map(); // `${connectionId}:${videoId}` -> { result, expires }: stream URLs stay valid for hours
+  // The first page of Home, Latest and Subscriptions, per account and visitor, so that opening them again is instant.
+  const firstPages = createAnswerCache({ lifetime: 5 * 60000, max: 300, now });
   const channelLists = createAnswerCache({ lifetime: 10 * 60000, max: 600, now }); // uploads per channel, first page
   const onAir = createAnswerCache({ lifetime: 2 * 60000, max: 1000, now }); // what is on air, per channel
   let anonymous = null, anonymousExpires = 0, library = null;
@@ -478,11 +480,18 @@ export function createInnertubeService({
     try { return await flight; } finally { if (refreshes.get(key) === flight) refreshes.delete(key); }
   }
   const tokenSet = t => ({ access_token: t.accessToken, refresh_token: t.refreshToken, expiry_date: new Date(t.expiresAt).toISOString(), client: { client_id: t.client.clientId, client_secret: t.client.clientSecret } });
-  const forgetClients = id => { for (const key of clients.keys()) if (key.startsWith(`${id}:`)) clients.delete(key); };
+  const forgetClients = id => { for (const key of clients.keys()) if (key.startsWith(`${id}:`)) clients.delete(key); forgetPages(id); };
+  /** Everything kept that was read with the connection's account. */
+  function forgetPages(id) {
+    firstPages.drop(`${id}:`); channelLists.drop(`${id}:`);
+    for (const [token, entry] of pages) if (entry.connectionId === id) pages.delete(token);
+  }
   /**
    * A signed-in TV client for the connection. The `browse` role is the current TV client (feeds
-   * come back as tiles); the `player` role declares the older TV version whose player responses
-   * still carry plain stream URLs, so a video plays by byte range without SABR.
+   * come back as tiles) and does without YouTube's player script, which takes seconds to fetch
+   * and read; the `player` role declares the older TV version whose player responses still carry
+   * plain stream URLs, so a video plays by byte range without SABR; `sabr` is the current TV
+   * client with the script, for when that fails.
    */
   async function signedClient(req, c, role = 'browse') {
     const token = await accessToken(req, c);
@@ -492,7 +501,7 @@ export function createInnertubeService({
     if (!entry || entry.key !== key) {
       const promise = (async () => {
         // YouTube only honours the TV app's tokens on InnerTube requests made as the TV client.
-        const yt = await build({ client_type: 'TVHTML5' });
+        const yt = await build({ client_type: 'TVHTML5', ...(role === 'browse' ? { retrieve_player: false } : {}) });
         if (role === 'player') Object.assign(yt.session.context.client, TV_PLAYER_CLIENT);
         yt.session.on?.('update-credentials', ({ credentials }) => {
           if (credentials?.access_token) { try { saveConfig(req, c, { tvAccessToken: credentials.access_token, tvExpiresAt: Date.parse(credentials.expiry_date) || now() + 3600000 }); } catch (error) { log.warn?.('YouTube token save failed', error.message); } }
@@ -588,12 +597,20 @@ export function createInnertubeService({
     noteChannels(result.channels || []); noteUploads(result.items || []);
     return { ...result, next: page.continuation ? (r, own) => tvPage(r, own, { continuation: page.continuation }, kind) : null };
   }
-  const browse = (browseId, kind) => async (req, c, token) => token ? continuation(req, c, token) : hand(req, c, await tvPage(req, c, { browseId }, kind));
+  /** The first page of a tab, asked again after five minutes or for the Refresh button (`fresh`). */
+  function firstPage(req, c, browseId, kind, options) {
+    const account = createHash('sha256').update(String(getConnection(req, c.id).config.tvRefreshToken)).digest('hex').slice(0, 16);
+    return firstPages.load(`${c.id}:${req.user.id}:${account}:${browseId}`, () => tvPage(req, c, { browseId }, kind), options);
+  }
+  // Every copy of a kept page goes out with a page token of its own (`hand`), so "Load more" works on each.
+  const browse = (browseId, kind, read = firstPage) => async (req, c, token, options) => token ? continuation(req, c, token) : hand(req, c, await read(req, c, browseId, kind, options));
+  const askAlways = (req, c, browseId, kind) => tvPage(req, c, { browseId }, kind);
   const home = browse('FEwhat_to_watch', 'items');
   const subscriptionsFeed = browse('FEsubscriptions', 'items');
-  const history = browse('FEhistory', 'items');
   const channels = browse('FEchannels', 'channels');
-  const playlists = browse('FEplaylist_aggregation', 'playlists');
+  // History changes with every video watched here, and playlists are short and seldom opened.
+  const history = browse('FEhistory', 'items', askAlways);
+  const playlists = browse('FEplaylist_aggregation', 'playlists', askAlways);
   async function search(req, c, query, token) {
     const yt = await signedClient(req, c);
     const q = String(query || '').trim().slice(0, 200);
@@ -713,7 +730,7 @@ export function createInnertubeService({
     const [checks, [subscribed, home, popular]] = await Promise.all([
       liveChecks(c, favorites, fresh),
       gather([
-        ...(signed ? ['FEsubscriptions', 'FEwhat_to_watch'].map(browseId => async () => (await tvPage(req, c, { browseId }, 'items')).items.filter(isLive)) : [async () => [], async () => []]),
+        ...(signed ? ['FEsubscriptions', 'FEwhat_to_watch'].map(browseId => async () => (await firstPage(req, c, browseId, 'items', { fresh, maxAge: 2 * 60000 })).items.filter(isLive)) : [async () => [], async () => []]),
         async () => own(c, await popularBroadcasts({ fresh })),
       ], ask => ask()),
     ]);
@@ -854,7 +871,7 @@ export function createInnertubeService({
       // The player-role session already declares the older TV client, so the request goes out
       // as the session is; naming `client: 'TV'` would put the current version back.
       attempts.push({ client: 'TV', via: 'innertube-tv', open: () => signedClient(req, c, 'player'), options: {} });
-      if (sabr && sabrMode !== 'off') attempts.push({ client: 'TV', via: 'innertube-tv-sabr', open: () => signedClient(req, c), options: { client: 'TV' } });
+      if (sabr && sabrMode !== 'off') attempts.push({ client: 'TV', via: 'innertube-tv-sabr', open: () => signedClient(req, c, 'sabr'), options: { client: 'TV' } });
     }
     // visionOS is the one anonymous client that still hands out plain URLs; with a proof-of-origin
     // token (when a provider is configured) its player request and stream URLs carry the token.
@@ -914,7 +931,7 @@ export function createInnertubeService({
     log.warn?.(`YouTube InnerTube could not resolve ${videoId} (${lastReason}); falling back to yt-dlp.`);
     return null;
   }
-  return { mode: isInnertubeMode, signedIn: innertubeSignedIn, configured, potConfigured, startSignIn, signInStatus, cancelSignIn, signOut, home, live, favorites: favoriteVideos, channelPicture, subscriptionsFeed, history, channels, playlists, search, channelVideos, playlistVideos, test, resolve, forget, warm,
+  return { mode: isInnertubeMode, signedIn: innertubeSignedIn, configured, potConfigured, startSignIn, signInStatus, cancelSignIn, signOut, home, live, favorites: favoriteVideos, channelPicture, subscriptionsFeed, forgetPages, history, channels, playlists, search, channelVideos, playlistVideos, test, resolve, forget, warm,
     _internal: { pending, pages, clients, resolved } };
 }
 
@@ -946,7 +963,8 @@ export function registerInnertubeRoutes(app, { connection, route, art, service, 
   app.get(root + '/signin/status', only(async (req, res, c) => { owner(req, c); res.json(await service.signInStatus(req, c)); }));
   app.post(root + '/signin/cancel', only(async (req, res, c) => { owner(req, c); service.cancelSignIn(req, c); res.json({ status: 'none' }); }));
   app.post(root + '/signout', only(async (req, res, c) => { owner(req, c); await service.signOut(req, c); res.json({ ok: true }); }));
-  app.get(root + '/home', only(async (req, res, c) => { service.warm?.(req, c); res.json(withArt(req, c, await service.home(req, c, token(req)))); }));
+  // Reading the player script keeps the server busy for seconds, so it comes after the page.
+  app.get(root + '/home', only(async (req, res, c) => { res.json(withArt(req, c, await service.home(req, c, token(req), { fresh: refresh(req) }))); service.warm?.(req, c); }));
   app.get(root + '/live', only(async (req, res, c) => res.json(withArt(req, c, await service.live(req, c, token(req), { favorites: favorites.list(req, c), fresh: refresh(req) })))));
   app.get(root + '/favorites', only(async (req, res, c) => {
     const page = await service.favorites(req, c, token(req), { favorites: favorites.list(req, c), fresh: refresh(req) });
@@ -954,8 +972,8 @@ export function registerInnertubeRoutes(app, { connection, route, art, service, 
     res.json({ ...withArt(req, c, page), channels: favorites.list(req, c).map(({ id, title, picture }) => ({ id, title, thumbnail: favorites.picture(req, c, picture) })) });
   }));
   app.get(root + '/history', only(async (req, res, c) => res.json(withArt(req, c, await service.history(req, c, token(req))))));
-  app.get(root + '/feed', only(async (req, res, c) => res.json({ ...withArt(req, c, await service.subscriptionsFeed(req, c, token(req))), channelRows: [], basis: 'subscriptions' })));
-  app.get(root + '/subscriptions', only(async (req, res, c) => { const page = await service.channels(req, c, token(req)); learnPictures(req, c); res.json(withArt(req, c, page)); }));
+  app.get(root + '/feed', only(async (req, res, c) => res.json({ ...withArt(req, c, await service.subscriptionsFeed(req, c, token(req), { fresh: refresh(req) })), channelRows: [], basis: 'subscriptions' })));
+  app.get(root + '/subscriptions', only(async (req, res, c) => { const page = await service.channels(req, c, token(req), { fresh: refresh(req) }); learnPictures(req, c); res.json(withArt(req, c, page)); }));
   app.get(root + '/playlists', only(async (req, res, c) => res.json(withArt(req, c, await service.playlists(req, c, token(req))))));
   app.get(root + '/search', only(async (req, res, c) => res.json(withArt(req, c, await service.search(req, c, req.query.q, token(req))))));
   app.get(root + '/channel/:channelId/videos', only(async (req, res, c) => res.json(withArt(req, c, await service.channelVideos(req, c, req.params.channelId, token(req))))));

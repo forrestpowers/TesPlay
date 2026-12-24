@@ -36,6 +36,8 @@ test('YouTube signed in on the screen shows the latest from your subscriptions o
   const signedIn = { ...connection('youtube'), authMode: 'innertube', oauthAuthorized: true };
   const result = await loadHomeConnection(signedIn, async p => { paths.push(p); return { items: [item('New upload', 'video', 'youtube')], channelRows: [], basis: 'subscriptions' }; }, new AbortController().signal);
   assert.deepEqual(paths, ['/youtube/youtube/feed']);
+  await loadHomeConnection(signedIn, async p => { paths.push(p); return { items: [] }; }, new AbortController().signal, [], true);
+  assert.equal(paths.at(-1), '/youtube/youtube/feed?refresh=1', "Home's Refresh button asks YouTube, not the page the server kept");
   assert.equal(result.shelves.length, 1);
   assert.equal(result.shelves[0].title, 'YouTube · Latest from your subscriptions');
   assert.equal(result.shelves[0].items[0].title, 'New upload');

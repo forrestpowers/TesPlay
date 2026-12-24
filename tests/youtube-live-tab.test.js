@@ -80,7 +80,7 @@ test('one failing or silent channel leaves the rest of the Live tab, marked part
   assert.equal(page.partial, true);
   assert.deepEqual(shape(page.groups).favorites, [videoId('news1')]);
   // The account's own feeds failing leaves the public part.
-  youtube.world.feedsFail = true;
+  youtube.world.feedsFail = true; f.clock.now += 3 * 60000;
   const publicOnly = await f.service.live(f.req, f.connection, undefined, { favorites: favorites(news) });
   assert.equal(publicOnly.partial, true); assert.deepEqual(shape(publicOnly.groups), { favorites: [videoId('news1')], more: [videoId('home1'), videoId('pop1')] });
   const gone = service(fakeYouTube({ ...world(), down: true }));

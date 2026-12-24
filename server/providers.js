@@ -220,7 +220,10 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   const resolveYouTube = dependencies.resolveYouTube || createYouTubeResolver();
   const { catalogCached, catalogIndex, forget } = createProviderCache(ctx);
   // Settings that change or remove a connection drop what is held in memory for it.
-  ctx.forgetCatalog = forget;
+  ctx.forgetCatalog = (id) => {
+    forget(id);
+    innertube?.forgetPages?.(id);
+  };
   const request = dependencies.requestRemote || requestRemote;
   const route = (fn) => (req, res, next) =>
     Promise.resolve(fn(req, res)).catch(next);

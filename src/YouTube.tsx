@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Search, Play, Users, Clock, ListVideo, Sparkles, ChevronLeft, ChevronRight, ArrowRight, Star, X, House, Radio } from 'lucide-react';
+import { Search, Play, Users, Clock, ListVideo, Sparkles, ChevronLeft, ChevronRight, ArrowRight, Star, X, House, Radio, LoaderCircle } from 'lucide-react';
 import { api, errorMessage, youtubeId } from './api';
 import { Busy, Card, Empty, RefreshButton, YouTubeLogo } from './components';
 import type { Connection, Library, MediaItem, Starred } from './types';
 import { itemKey } from './types';
 import { filterLibraryForYouTubeVisibility, filterYouTubeItems } from './youtube-visibility';
-import { LIVE_TITLES, append, isOnAir, mergeLiveGroups, newestFirst, recentlySeen } from './youtube-pages';
+import { LIVE_TITLES, append, isOnAir, keepPictures, mergeLiveGroups, newestFirst, readKeptPage, recentlySeen, writeKeptPage } from './youtube-pages';
 import type { LiveGroup, SeenLive } from './youtube-pages';
 import YouTubeSignIn from './YouTubeSignIn';
 type Pane = 'home' | 'live' | 'favorites' | 'suggestions' | 'subscriptions' | 'playlists' | 'history' | 'search';
 type Collection = { id:string;title:string;thumbnail?:string;videoCount?:number;subtitle?:string };
 type Result = {items?:MediaItem[];channels?:Collection[];playlists?:Collection[];groups?:LiveGroup[];live?:MediaItem[];nextPageToken?:string|null;partial?:boolean;notice?:string;waiting?:number};
 /** What one screen of the hub shows: a tab, a channel or a playlist, with every page loaded so far. */
-type Page = {screen:string;items:MediaItem[];collections:Collection[];groups:LiveGroup[];live:MediaItem[];next:string|null;partial:boolean;notice:string;waiting:number;starred:ReadonlySet<string>};
+type Page = {screen:string;items:MediaItem[];collections:Collection[];groups:LiveGroup[];live:MediaItem[];next:string|null;partial:boolean;notice:string;waiting:number;starred:ReadonlySet<string>;/** From an earlier visit; the new answer is on its way. */kept?:boolean;/** An answer's first page, worth keeping for the next visit. */first?:boolean};
 const blank=(screen:string):Page=>({screen,items:[],collections:[],groups:[],live:[],next:null,partial:false,notice:'',waiting:0,starred:new Set()});
 const tabs=[['home','Home',House],['live','Live',Radio],['favorites','Favorites',Star],['suggestions','Latest',Sparkles],['subscriptions','Subscriptions',Users],['playlists','Playlists',ListVideo],['history','Watched',Clock],['search','Search',Search]] as const;
 const paths:Record<Pane,string>={home:'home',live:'live',favorites:'favorites',suggestions:'feed',subscriptions:'subscriptions',playlists:'playlists',search:'search',history:'history'};
@@ -25,8 +25,8 @@ function ChannelTile({value,detail,playlist,onAir,favorite,busy,onOpen,onStar}:{
   return <div className="youtube-channel-entry"><button className={`youtube-channel ${playlist?'youtube-playlist':''}`} onClick={onOpen}>{value.thumbnail?<img src={value.thumbnail} alt="" loading="lazy"/>:<span className="youtube-channel-fallback"><Users/></span>}<span><strong>{value.title}</strong><small className={onAir?'on-air':undefined}>{detail}</small></span>{playlist&&<Play size={17}/>}</button>{onStar&&<button className={`icon-button channel-star ${favorite?'selected':''}`} aria-label={`${favorite?'Remove':'Add'} ${value.title} ${favorite?'from':'to'} favorites`} aria-pressed={!!favorite} disabled={busy} onClick={onStar}><Star size={20} fill={favorite?'currentColor':'none'}/></button>}</div>;
 }
 
-export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeShorts = false,remoteOnly = false,onOpen,onFavorite,onConnect,onStar,onClearQueue,onRemoveQueue,initialConnectionId,initialChannel,canManage=false,onReloadConnections}: {
-  connections:Connection[];library:Library;hideYouTubeShorts?:boolean;/** A browser that is signed in as a remote only: the server gives it no Live or Favorites videos. */remoteOnly?:boolean;onOpen:(item:MediaItem)=>void;onFavorite:(item:MediaItem)=>void;onConnect:()=>void;onStar:(value:Starred)=>void|Promise<void>;onClearQueue:()=>void;onRemoveQueue:(item:MediaItem)=>void;initialConnectionId?:string;initialChannel?:Collection;canManage?:boolean;onReloadConnections?:()=>Promise<void>;
+export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeShorts = false,remoteOnly = false,cacheIdentity = '',onOpen,onFavorite,onConnect,onStar,onClearQueue,onRemoveQueue,initialConnectionId,initialChannel,canManage=false,onReloadConnections}: {
+  connections:Connection[];library:Library;hideYouTubeShorts?:boolean;/** A browser that is signed in as a remote only: the server gives it no Live or Favorites videos. */remoteOnly?:boolean;/** The account and profile that pages of an earlier visit belong to; without one, nothing is kept. */cacheIdentity?:string;onOpen:(item:MediaItem)=>void;onFavorite:(item:MediaItem)=>void;onConnect:()=>void;onStar:(value:Starred)=>void|Promise<void>;onClearQueue:()=>void;onRemoveQueue:(item:MediaItem)=>void;initialConnectionId?:string;initialChannel?:Collection;canManage?:boolean;onReloadConnections?:()=>Promise<void>;
 }) {
   const library=useMemo(()=>filterLibraryForYouTubeVisibility(rawLibrary,hideYouTubeShorts,connections),[rawLibrary,hideYouTubeShorts,connections]);
   const accounts=connections.filter(c=>c.type==='youtube');
@@ -62,8 +62,13 @@ export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeSh
   useEffect(()=>{if(initialChannel)load('subscriptions',{...initialChannel,kind:'channel'});},[initialChannel,load]);
   useEffect(()=>{
     const controller=new AbortController(),{token,fresh}=request;
-    setResult(previous=>token&&previous.screen===screen?{...previous,next:null,partial:false}:blank(screen));setError('');
-    if(idle||!c){setBusy(false);return;}
+    setError('');
+    if(idle||!c){setResult(blank(screen));setBusy(false);return;}
+    setResult(previous=>{
+      if(previous.screen===screen)return {...previous,next:null,partial:false,kept:!token,first:false};
+      let page;try{page=readKeptPage<Collection>(cacheIdentity,screen,sessionStorage);}catch{/* Storage may be disabled. */}
+      return {...blank(screen),...page,starred:starred.current,kept:!!page};
+    });
     const params=new URLSearchParams();if(token)params.set('pageToken',token);if(fresh)params.set('refresh','1');if(pane==='search')params.set('q',query);
     setBusy(true);
     void api<Result>(`/youtube/${c.id}/${path}?${params}`,undefined,undefined,controller.signal).then(r=>{
@@ -71,13 +76,16 @@ export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeSh
       const onAir=[...(r.live||[]),...(r.items||[]).filter(isOnAir)],group=selection?undefined:seenOn[pane];
       if(group&&onAir.length)setSeen(previous=>[...previous,{group,at:Date.now(),items:onAir}]);
       setResult(previous=>{
-        const before=token?previous:blank(screen),items=append(before.items,r.items);
-        return {screen,items:before.waiting?newestFirst(items):items,collections:append(before.collections,r.channels||r.playlists),groups:[...before.groups,...(r.groups||[])],live:append(before.live,r.live),
+        const before=token?previous:blank(screen),known=previous.screen===screen?previous:before,all=[...known.items,...known.live,...known.groups.flatMap(group=>group.items)];
+        const videos=(list:MediaItem[]=[])=>keepPictures(all,list,'poster'),items=append(before.items,videos(r.items));
+        return {screen,first:!token,items:before.waiting?newestFirst(items):items,collections:append(before.collections,keepPictures(known.collections,r.channels||r.playlists||[],'thumbnail')),
+          groups:[...before.groups,...(r.groups||[]).map(group=>({...group,items:videos(group.items)}))],live:append(before.live,videos(r.live)),
           next:r.nextPageToken||null,partial:!!r.partial,notice:r.notice||'',waiting:r.waiting||0,starred:token?before.starred:starred.current};
       });
     }).catch(e=>{if(!controller.signal.aborted)setError(errorMessage(e));}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});
     return()=>controller.abort();
   },[c?.id,screen,request,idle]);
+  useEffect(()=>{if(result.first)try{writeKeptPage(cacheIdentity,result.screen,result,sessionStorage);}catch{/* Storage may be disabled. */}},[result,cacheIdentity]);
   const choose=(value:Collection,kind:'channel'|'playlist'=pane==='playlists'?'playlist':'channel')=>{
     // Opened from far down a list, a channel still starts at its name.
     row.current?.scrollIntoView({block:'nearest',behavior:'instant'});
@@ -114,8 +122,9 @@ export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeSh
   // A picture found while reading the channels shows right away; the saved library has it from the next visit on.
   const pictures=new Map(tab==='favorites'?page.collections.map(value=>[value.id,value.thumbnail]):[]);
   const nothing=!visible.length&&(tab==='favorites'||!page.collections.length)&&!groups.length&&!onAir.length;
+  const updating=busy&&!!page.kept&&!nothing&&!!tab&&tab!=='search'&&tab!=='playlists';
   const cards=(items:MediaItem[])=><div className="catalog-grid youtube-video-grid">{items.map(item=><Card key={itemKey(item)} item={item} onAir={isOnAir(item)} onOpen={onOpen} onFavorite={onFavorite} saved={queued.has(itemKey(item))} progress={progress.get(itemKey(item))}/>)}</div>;
-  const heading=(title:string,detail:string,label:string)=><div className="youtube-feed-heading"><div><h2>{title}</h2><p>{detail}</p></div><RefreshButton label={label} disabled={busy} onRefresh={refresh}/></div>;
+  const heading=(title:string,detail:string,label:string)=><div className="youtube-feed-heading"><div><h2>{title}</h2><p>{detail}</p></div><div className="youtube-refresh">{updating&&<span className="youtube-updating" role="status"><LoaderCircle className="spin" size={16}/>Updating…</span>}<RefreshButton label={label} disabled={busy} onRefresh={refresh}/></div></div>;
   const channel=(value:Collection,detail:string)=><ChannelTile key={value.id} value={value} detail={detail} onAir={liveChannels.has(value.id)} playlist={pane==='playlists'} favorite={favoriteIds.has(value.id)} busy={starring===value.id} onOpen={()=>choose(value)} onStar={pane==='playlists'?undefined:()=>void star(value)}/>;
   const channelFavorite=!!selection&&favoriteIds.has(selection.id);
   return <section className="page-section youtube-hub">
@@ -128,7 +137,7 @@ export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeSh
     {tab==='live'&&heading('Live now','Broadcasts that are on air right now.','Refresh live broadcasts')}
     {tab==='suggestions'&&personal&&heading('Latest from your subscriptions','Newest uploads across every channel you follow.','Refresh YouTube feed')}
     {tab==='history'&&accountHistory&&heading('Your YouTube watch history','From your Google account, newest first.','Refresh watch history')}
-    {tab==='subscriptions'&&personal&&<p className="youtube-count">Your subscribed channels. Tap a star to add a channel to your favorites.</p>}
+    {tab==='subscriptions'&&personal&&heading('Your subscribed channels','Tap a star to add a channel to your favorites.','Refresh subscriptions')}
     {tab==='favorites'&&favoriteList.length>0&&<>
       {remoteOnly?<div className="youtube-feed-heading"><div><h2>Your favorite channels</h2><p>Saved on this server for your profile.</p></div></div>:heading('Your favorite channels','Saved on this server for your profile.','Refresh favorites')}
       <div className={`youtube-channels youtube-favorites ${allFavorites?'':'short'}`}>{shownFavorites.map(value=>channel({...value,thumbnail:value.thumbnail||pictures.get(value.id)},!favoriteIds.has(value.id)?'Removed. Tap the star to undo.':liveChannels.has(value.id)?'Live now':'Browse channel'))}</div>
@@ -146,7 +155,7 @@ export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeSh
       {visible.length>0&&(tab==='search'||tab==='favorites')&&<h2 className="search-section-title">{tab==='search'?'Videos':'Newest videos'}</h2>}
       {visible.length>0&&cards(visible)}
       {groups.map(group=><section className="youtube-live-group" key={group.id}><h2 className="search-section-title">{LIVE_TITLES[group.id]}</h2>{cards(group.items)}</section>)}
-      {busy&&<Busy label={tab==='live'?'Looking for live broadcasts…':'Loading your YouTube…'}/>}
+      {busy&&!updating&&<Busy label={tab==='live'?'Looking for live broadcasts…':'Loading your YouTube…'}/>}
       {!busy&&!error&&nothing&&!(remoteOnly&&tab==='favorites')&&<Empty icon={tab==='live'?<Radio size={34}/>:<YouTubeLogo/>} title={tab==='live'?'Nothing is live right now':pane==='home'?'Nothing on Home yet':pane==='history'?'Your next watch starts here':'Nothing here yet'}>{hideYouTubeShorts&&chosen.length?'Short videos are hidden. Change this in Settings or load more videos.':tab==='live'?'Broadcasts from your favorite and subscribed channels appear here as soon as they start.':tab==='favorites'?'Your favorite channels have no videos to show.':pane==='home'?'YouTube has no recommendations for this account yet. Watch a few videos and refresh.':pane==='suggestions'?'Subscribe to channels on YouTube to see their newest uploads here.':pane==='history'?accountHistory?'Your YouTube account has no watch history yet, or history is paused.':'Videos you watch in TesPlay appear here.':'Search for a video or choose another channel.'}</Empty>}
       {tab==='favorites'&&page.waiting>0&&<p className="form-help youtube-waiting">{page.waiting} more of your favorites have not been read yet. Load more to add their videos.</p>}
       {page.next&&<div className="load-more"><button className="button ghost" disabled={busy} onClick={()=>setRequest({token:page.next!})}>Load more<ArrowRight size={16}/></button></div>}
