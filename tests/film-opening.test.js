@@ -107,11 +107,12 @@ test('what is not a film, is cut short, is too large or changes on the way is le
 
 /** The relay in front of a provider that serves `state.bytes` slowly enough to see what is left open. */
 async function relay(t, bytes, options = {}) {
-  const state = { bytes, etag: '"one"', ranges: [], open: 0, partial: true };
+  const state = { bytes, etag: '"one"', ranges: [], open: 0, refused: 0, partial: true };
   const provider = http.createServer(async (req, res) => {
     state.ranges.push(req.headers.range); state.open++;
     let drained = () => {};
     res.once('close', () => { state.open--; drained(); }).on('drain', () => drained());
+    if (state.open > (state.limit ?? Infinity)) { state.refused++; res.writeHead(state.refusal ?? 403); return res.end('Too many connections'); }
     const range = state.partial && parseRange(req.headers.range, state.bytes.length);
     res.writeHead(range ? 206 : 200, { 'Content-Type': 'video/mp4', ETag: state.etag, ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${state.bytes.length}` } : {}) });
     const end = range ? range.end + 1 : state.bytes.length;
@@ -127,7 +128,7 @@ async function relay(t, bytes, options = {}) {
   const service = createMediaService({ getProfileId: () => 'profile', getConnection: () => null, ...options }), app = express();
   app.use((req, _res, next) => { req.user = { id: req.headers['x-viewer'] || 'viewer' }; next(); });
   app.get('/play', (req, res) => {
-    const url = service.register(req, null, { url: 'http://203.0.113.10/film.mp4', kind: 'video', film: { fromStart: req.query.start === '0' } });
+    const url = service.register(req, { id: req.query.account }, { url: 'http://203.0.113.10/film.mp4', kind: 'video', film: { fromStart: req.query.start === '0' } });
     if (req.query.hang === undefined) res.json({ url });
   });
   app.get('/api/media/:token', service.handler);
@@ -140,7 +141,7 @@ async function relay(t, bytes, options = {}) {
     http.request = original; provider.closeAllConnections(); server.closeAllConnections();
     await Promise.all([new Promise(resolve => provider.close(resolve)), new Promise(resolve => server.close(resolve))]);
   });
-  const play = async (start = 0) => base + (await (await fetch(`${base}/play?start=${start}`)).json()).url;
+  const play = async (start = 0, account = 'one') => base + (await (await fetch(`${base}/play?start=${start}&account=${account}`)).json()).url;
   const quiet = async () => { for (let i = 0; i < 100 && state.open; i++) await delay(10); return state.open; };
   return { state, base, play, quiet };
 }
@@ -272,6 +273,52 @@ test('a player that still has this version of the file is not sent it again; a c
   state.etag = '"two"';
   const changed = await opening(await play(4000), { have: first.about.version });
   assert.notEqual(changed.about.version, first.about.version); assert.ok(changed.pieces.length > 0);
+});
+
+test('at an account that allows one connection, reading in two places takes turns instead of failing', async t => {
+  const { state, play, quiet } = await relay(t, long), told = response => response.headers.get('x-tesplay-one-at-a-time');
+  const read = (url, from, options) => fetch(url, { headers: { Range: `bytes=${from}-` }, ...options }), start = response => response.body.getReader();
+  const url = await play(0), other = await play(4000, 'two'), { about, end } = await opening(url);
+  await opening(other);
+  state.limit = 1;
+  // The picture plays on over the connection that read the index; the sound is asked for further on.
+  const leave = new AbortController(), picture = await read(url, end, { signal: leave.signal });
+  await start(picture).read();
+  assert.equal(told(picture), null);
+  let answered = false;
+  const waiting = read(url, 9 * MB).then(response => { answered = true; return response; });
+  while (!state.refused) await delay(5);
+  await delay(50);
+  assert.equal(answered, false); assert.equal(state.open, 1, 'the picture is still being read');
+  leave.abort();
+  const sound = await waiting;
+  assert.equal(sound.status, 206); assert.equal(told(sound), '1');
+  assert.equal(sound.headers.get('content-range'), `bytes ${9 * MB}-${long.length - 1}/${long.length}`);
+  assert.equal(sound.headers.get('x-csp-representation-id'), about.id);
+  // From now on the next read waits its turn without trying first, unless its reader has left.
+  const gone = new AbortController(), left = read(url, 5 * MB, { signal: gone.signal }), next = read(url, 10 * MB);
+  await delay(50); gone.abort(); await assert.rejects(left);
+  const asked = state.ranges.length;
+  await same(sound, long.subarray(9 * MB));
+  await same(await next, long.subarray(10 * MB));
+  assert.equal(state.refused, 1); assert.equal(state.ranges.length, asked + 1);
+  assert.equal(await quiet(), 0);
+  // So does the next film of the same account, but nobody else's.
+  assert.equal(told(await fetch(`${await play(4000)}?opening=`)), '1');
+  assert.equal(told(await fetch(`${other}?opening=`)), null);
+});
+
+test('a refusal is passed on when it is not about a second connection', async t => {
+  const { state, play } = await relay(t, long);
+  const url = await play(4000); await opening(url);
+  state.limit = 0;
+  assert.equal((await fetch(url, { headers: { Range: 'bytes=0-9' } })).status, 502);
+  assert.equal(state.refused, 1);
+  state.limit = 1; state.refusal = 404;
+  const leave = new AbortController(), first = await fetch(url, { headers: { Range: 'bytes=0-' }, signal: leave.signal });
+  const second = await fetch(url, { headers: { Range: `bytes=${9 * MB}-` } });
+  assert.equal(first.status, 206); assert.equal(second.status, 502); assert.equal(state.refused, 2);
+  leave.abort();
 });
 
 test('a piece carries its place in the file, beyond 4 GB as well', () => {

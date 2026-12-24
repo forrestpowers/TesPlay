@@ -219,7 +219,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
         adapterRef.current = adapter;
         if (controller.signal.aborted || !canvas.current) return;
         const audioContext = getAudioContext();
-        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: adapter.fetch, createInput: adapter.createInput },
+        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: adapter.fetch, createInput: adapter.createInput, readsAtOnce: adapter.readsAtOnce },
           policy: { ...DEFAULT_PLAYER_POLICY, ...playbackBufferLimits(navigator.userAgent), halfFrameRate, directProbeTimeoutMs: 10000, progressTimeoutMs: 30000, softStallMs: 30000, hardStallMs: 90000, startupTimeoutMs: { direct: 30000, provider: 60000, compatibility: 120000 } },
         });
         engine.current = active;

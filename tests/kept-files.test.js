@@ -233,6 +233,13 @@ test('the engine is told when the film begins instead of reading for it, if the 
   assert.equal(film.asked.at(-1), 'begins');
 });
 
+test('the engine reads a film in one place at a time where the provider wants it', async () => {
+  const refusing = server(content(), { headers: { 'x-tesplay-one-at-a-time': '1' } }), files = keepFiles(refusing.fetch);
+  assert.equal(files.readsAtOnce(), 2);
+  await ask(files.fetch, 'bytes=0-9');
+  assert.equal(files.readsAtOnce(), 1);
+});
+
 test('opening the same film again takes only the word that it has not changed', async () => {
   const film = readAhead([[0, 5000]], { version: 'first' }), details = keepFiles(film.fetch);
   details.keep(url); await details.open(url, alive); details.settle(url); details.release();

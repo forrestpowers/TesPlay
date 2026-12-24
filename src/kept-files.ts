@@ -160,8 +160,14 @@ function exactly(reader: ReadableStreamDefaultReader<Uint8Array>) {
 }
 
 /** A fetch for reading media files that keeps what is read of the files it is told to (see above). */
-export function keepFiles(network: typeof fetch = tesPlayFetch) {
+export function keepFiles(ask: typeof fetch = tesPlayFetch) {
   const files = new Map<string, KeptFile>();
+  let oneAtATime = false;
+  const network: typeof fetch = async (input, init) => {
+    const response = await ask(input, init);
+    if (response.headers.has('x-tesplay-one-at-a-time')) oneAtATime = true;
+    return response;
+  };
   const address = (input: RequestInfo | URL) => { try { return input instanceof Request ? null : new URL(input, location.href).href; } catch { return null; } };
 
   const keepingFetch: typeof fetch = async (input, init) => {
@@ -227,8 +233,8 @@ export function keepFiles(network: typeof fetch = tesPlayFetch) {
     async open(url: string, signal: AbortSignal) {
       const file = files.get(address(url) ?? '');
       if (!file?.keeping) return;
-      const ask = new URL(url, location.href);
-      ask.searchParams.set('opening', last?.version ?? '');
+      const index = new URL(url, location.href);
+      index.searchParams.set('opening', last?.version ?? '');
       const silence = new AbortController(), stop = () => silence.abort();
       let timer = setTimeout(stop, SILENCE_MS);
       const heard = () => { clearTimeout(timer); timer = setTimeout(stop, SILENCE_MS); };
@@ -236,7 +242,7 @@ export function keepFiles(network: typeof fetch = tesPlayFetch) {
         file.facts = { total: about.total, type: about.type, identity: identityOf(about.total, about.id, null), headers: { 'x-csp-representation-id': about.id }, url: new URL(url, location.href).href };
       };
       try {
-        const response = await network(ask.href, { signal: AbortSignal.any([signal, silence.signal]), credentials: 'same-origin' });
+        const response = await network(index.href, { signal: AbortSignal.any([signal, silence.signal]), credentials: 'same-origin' });
         const type = response.headers.get('content-type') || '';
         if (response.status !== 200 || !response.body) return void response.body?.cancel();
         if (type.startsWith('application/json')) {
@@ -276,6 +282,8 @@ export function keepFiles(network: typeof fetch = tesPlayFetch) {
       };
       return input;
     },
+    /** In how many places the engine reads a film at once: one, if the provider was seen to refuse a second. */
+    readsAtOnce: () => oneAtATime ? 1 : 2,
     release() { for (const file of files.values()) file.release(); files.clear(); },
   };
 }

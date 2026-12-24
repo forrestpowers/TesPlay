@@ -133,6 +133,8 @@ export interface EnginePipelineMetadata {
 export interface PlayerEngineDependencies {
   fetch?: typeof fetch;
   createInput?: (options: ConstructorParameters<typeof Input>[0]) => Input;
+  /** TesPlay patch: in how many places of one file to read at once; asked when it is opened, 2 by default. */
+  readsAtOnce?: () => number;
   createVideoDecoder?: (init: VideoDecoderInit) => VideoDecoderLike;
   createAudioSink?: (track: InputAudioTrack) => AudioBufferSink;
   createPacketSink?: (track: InputAudioTrack | InputVideoTrack) => EncodedPacketSink;
@@ -208,6 +210,7 @@ interface InvocationAuthority {
 interface ResolvedPlayerEngineDependencies {
   fetch: typeof fetch;
   createInput(options: ConstructorParameters<typeof Input>[0]): Input;
+  readsAtOnce(): number;
   createVideoDecoder(init: VideoDecoderInit): VideoDecoderLike;
   createAudioSink(track: InputAudioTrack): AudioBufferSink;
   createPacketSink(track: InputAudioTrack | InputVideoTrack): EncodedPacketSink;
@@ -339,6 +342,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       fetch: dependencies.fetch ?? ((input, init) => globalThis.fetch(input, init)),
       createInput:
         dependencies.createInput ?? ((inputOptions) => new Input(inputOptions)),
+      readsAtOnce: dependencies.readsAtOnce ?? (() => 2),
       createVideoDecoder:
         dependencies.createVideoDecoder ?? ((init) => new VideoDecoder(init)),
       createAudioSink:
@@ -1370,7 +1374,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
             referrerPolicy: 'no-referrer',
           },
           maxCacheSize: this.policy.maxBufferedBytes,
-          parallelism: 2,
+          parallelism: this.dependencies.readsAtOnce(),
           // Transport retries belong to policyFetch, including HTTP failures.
           getRetryDelay: () => null,
           fetchFn: (fetchInput, init) =>

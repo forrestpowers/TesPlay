@@ -444,12 +444,30 @@ function heldPicture(req) {
 /** Which version of a file a player is reading: its ticket, address, length and the provider's validators. */
 const representationId = (token, item, total, headers) => 'mr1_' + createHash('sha256').update(`tesplay-proxy-v1\0${token}\0${item.url}\0${total}\0${headers.etag || ''}\0${headers['last-modified'] || ''}`).digest('base64url');
 
+/** Adds a read to those of its film until the provider's answer to it is closed, and returns the ones open before it. */
+function readsBefore(film, res, answer) {
+  film.reads ??= new Set();
+  const before = [...film.reads], read = new Promise((resolve) => {
+    // The player may have left already.
+    if (res.destroyed) return resolve();
+    res.once("close", () => {
+      const upstream = answer();
+      if (upstream && !upstream.closed) upstream.once("close", resolve); else resolve();
+    });
+  });
+  film.reads.add(read);
+  read.then(() => film.reads.delete(read));
+  return before;
+}
+
 export function createMediaService(ctx) {
   const remuxer = ctx.audioRemuxer || createAudioRemuxer();
   // Car mode: an optional transcoder service (server/transcoder-service.js),
   // usually on a machine with a GPU, converts live channels to 720p30.
   const transcoder = carModeTranscoder(ctx.transcoderUrl ?? process.env.TRANSCODER_URL, ctx.transcoderToken ?? process.env.TRANSCODER_TOKEN, ctx.transcoderConnectHost ?? process.env.TRANSCODER_CONNECT_HOST);
   const resources = new Map();
+  // Accounts (by connection) that refused a second read of a film while the first was open.
+  const oneAtATime = new Set();
   const socketOwners = new WeakMap();
   const watchedSockets = new WeakSet();
   // Artwork that failed at least once. A browser puts a picture back on the same page without
@@ -585,6 +603,8 @@ export function createMediaService(ctx) {
       const currentHeaders = item.headers;
       if (item.spool) return spoolProxy(req, res, item, controller);
       if (item.live) return liveProxy(req, res, item, controller);
+      // Told so, the player reads in one place at a time itself, which is quicker than waiting here.
+      if (item.film && oneAtATime.has(item.connectionId)) res.setHeader("X-TesPlay-One-At-A-Time", "1");
       if (req.query.opening !== undefined) return await sendOpening(req, res, item);
       if (item.opening && resumeFromOpening(req, res, item)) return;
       if (item.chunkBytes && item.kind !== "hls")
@@ -694,13 +714,27 @@ export function createMediaService(ctx) {
         });
         return;
       }
-      let upstream = await requestRemote(item.url, {
+      let upstream;
+      const ask = () => requestRemote(item.url, {
         headers,
         allowedPrivateHosts: item.allowedPrivateHosts,
         timeout: 45000,
         signal: controller.signal,
         onSocket: retainSocket,
       });
+      // The player reads a film in two places at once where picture and sound lie
+      // apart, and many accounts allow one connection at a time. Once a provider has
+      // refused a second one, each read waits until those before it are closed.
+      const before = item.film ? readsBefore(item.film, res, () => upstream) : [];
+      if (oneAtATime.has(item.connectionId)) await Promise.all(before);
+      upstream = await ask();
+      if (before.length && upstream.statusCode >= 400 && ![404, 410, 416].includes(upstream.statusCode)) {
+        upstream.resume();
+        oneAtATime.add(item.connectionId);
+        res.setHeader("X-TesPlay-One-At-A-Time", "1");
+        await Promise.all(before);
+        upstream = await ask();
+      }
       // Xtream can briefly reject a segment while registering a fresh HLS
       // viewer. Retry only authenticated playlist children, within a bounded
       // startup budget; never retry a denied catalog or unrelated media URL.
@@ -1015,6 +1049,7 @@ export function createMediaService(ctx) {
     // From here it is a read like any other: one elsewhere in the film does not end it.
     item.opening = null;
     res.once("close", close);
+    readsBefore(item.film, res, () => rest.upstream);
     rest.upstream.once("error", () => res.destroy());
     res.status(206).set({ "Content-Type": rest.type, "Accept-Ranges": "bytes", "Content-Range": `bytes ${rest.at}-${rest.total - 1}/${rest.total}`, "Content-Length": String(rest.total - rest.at), "X-Csp-Representation-Id": rest.identity });
     rest.upstream.pipe(res);
