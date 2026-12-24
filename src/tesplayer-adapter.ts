@@ -217,5 +217,5 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     },
   };
   const fetchForEngine = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; }, files.fetch);
-  return { session: current, services, fetch: fetchForEngine, get compatibilityFailure() { return compatibilityFailure; } };
+  return { session: current, services, fetch: fetchForEngine, createInput: files.createInput, get compatibilityFailure() { return compatibilityFailure; } };
 }

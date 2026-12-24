@@ -968,7 +968,8 @@ export function createMediaService(ctx) {
         const connection = await open(from);
         resolve({ total: connection.total, type: connection.type, id: connection.identity, version: connection.version });
         return connection;
-      }, (position, bytes) => { for (const part of frame(position, bytes)) pieces.write(part); }).then(async (rest) => {
+      }, (position, bytes) => { for (const part of frame(position, bytes)) pieces.write(part); }).then(async ({ starts, rest }) => {
+        if (starts) for (const part of frame(-1, Buffer.from(JSON.stringify(starts)))) pieces.write(part);
         if (rest && item.film.fromStart && !controller.signal.aborted) {
           await rest.iterator.return();
           opening.rest = { ...rest.connection, at: rest.at };

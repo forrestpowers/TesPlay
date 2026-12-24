@@ -63,6 +63,7 @@ async function readMp4Index(file) {
 }
 
 const EBML = 0x1a45dfa3, SEGMENT = 0x18538067, SEEK_HEAD = 0x114d9b74, SEEK = 0x4dbb, SEEK_ID = 0x53ab, SEEK_POSITION = 0x53ac, CUES = 0x1c53bb6b, CLUSTER = 0x1f43b675;
+const INFO = 0x1549a966, TIMESTAMP_SCALE = 0x2ad7b1, TIMESTAMP = 0xe7, SIMPLE_BLOCK = 0xa3, BLOCK_GROUP = 0xa0, BLOCK = 0xa1;
 /** Id, size and header length of the Matroska element at `offset`; the size is null when the file leaves it open. */
 function element(bytes, offset = 0) {
   const first = bytes[offset];
@@ -86,6 +87,32 @@ function* elements(bytes) {
 }
 const unsigned = (data) => data?.length && data.length <= 6 ? data.readUIntBE(0, data.length) : NaN;
 
+/**
+ * At what second each track begins, by track number: the first block of each in the first cluster.
+ * The player needs this before it can go to any other place in the film, and has to read that whole
+ * cluster for it, often some megabytes. Tracks that begin beyond the part read anyway are left out.
+ */
+async function trackStarts(file, position, scale) {
+  const starts = {};
+  let cluster = null;
+  for (; position + 32 <= Math.min(READ_AT_LEAST, file.total);) {
+    const bytes = await file.bytes(position, 32), found = element(bytes);
+    if (!found) break;
+    if (found.id === BLOCK_GROUP) { position += found.header; continue; }
+    if (found.id === TIMESTAMP) cluster = unsigned(bytes.subarray(found.header, found.header + found.size));
+    else if ((found.id === SIMPLE_BLOCK || found.id === BLOCK) && cluster !== null) {
+      // The track number, as a number of variable length, then the time since the cluster's.
+      const length = Math.clz32(bytes[found.header]) - 23;
+      if (length > 4) break;
+      const track = bytes.readUIntBE(found.header, length) - 2 ** (7 * length);
+      starts[track] ??= (cluster + bytes.readInt16BE(found.header + length)) / (1e9 / scale);
+    } else if (found.id > 0xffffff) break;
+    if (found.size === null) break;
+    position += found.header + found.size;
+  }
+  return starts;
+}
+
 /** Reads a Matroska file's opening elements, up to the first picture, and the cue list they point to. */
 async function readMatroskaIndex(file) {
   const header = async (position) => position + 5 <= file.total ? element(await file.bytes(position, Math.min(12, file.total - position))) : null;
@@ -94,12 +121,13 @@ async function readMatroskaIndex(file) {
   const segmentAt = top.header + top.size, segment = await header(segmentAt);
   if (segment?.id !== SEGMENT) return false;
   const base = segmentAt + segment.header;
-  let cues = NaN;
+  let cues = NaN, scale = 1e6;
   for (let position = base, count = 0; count < 64; count++) {
     const next = await header(position);
     if (!next) return false;
-    if (next.id === CLUSTER) break;
+    if (next.id === CLUSTER) { file.starts = await trackStarts(file, position + next.header, scale); break; }
     if (next.size === null || !await file.reach(position, next.header + next.size)) return false;
+    if (next.id === INFO) for (const field of elements(await file.bytes(position + next.header, next.size))) if (field.id === TIMESTAMP_SCALE) scale = unsigned(field.data) || 1e6;
     if (next.id === SEEK_HEAD) for (const entry of elements(await file.bytes(position + next.header, next.size))) {
       const fields = entry.id === SEEK ? new Map([...elements(entry.data)].map((field) => [field.id, field.data])) : new Map();
       if (unsigned(fields.get(SEEK_ID)) === CUES) cues = base + unsigned(fields.get(SEEK_POSITION));
@@ -119,8 +147,10 @@ async function readMatroskaIndex(file) {
  * `open(from)` opens the file at a byte and resolves `{ total, identity, body, close }`; it rejects
  * when the file cannot be read by range. At most one connection is open at any time.
  *
- * Resolves with the connection to play on from, still open, and the byte it stands `at`, when the
- * whole index was at the front; otherwise with null, everything closed. The caller closes it.
+ * Resolves `{ starts, rest }`. `starts` says at what second each track begins, where that saves the
+ * player a longer read. `rest` is the connection to play on from, still open, and the byte it
+ * stands `at`, when the whole index was at the front; the caller closes it. Otherwise it is null and
+ * everything is closed.
  */
 export async function readFilmOpening(open, write, { maxBytes = MAX_OPENING_BYTES } = {}) {
   const parts = [];
@@ -137,6 +167,7 @@ export async function readFilmOpening(open, write, { maxBytes = MAX_OPENING_BYTE
   };
   const has = (position, length) => parts.find((part) => part.start <= position && position + length <= part.end);
   const file = {
+    starts: null,
     get total() { return first.total; },
     has,
     /** Reads up to the end of these bytes; false when that would be too much. */
@@ -159,16 +190,16 @@ export async function readFilmOpening(open, write, { maxBytes = MAX_OPENING_BYTE
     if (first.total < 16) throw new Error("The file is too short.");
     const found = await ((await file.bytes(0, 4)).readUInt32BE(0) === EBML ? readMatroskaIndex : readMp4Index)(file);
     if (found) await current.readTo(Math.min(current.start + READ_AT_LEAST, first.total));
-    if (found && parts.length === 1 && current.open && current.end < first.total) return { at: current.end, connection: first, iterator: current.iterator };
+    if (found && parts.length === 1 && current.open && current.end < first.total) return { starts: file.starts, rest: { at: current.end, connection: first, iterator: current.iterator } };
     current.close();
-    return null;
+    return { starts: file.starts, rest: null };
   } catch (error) {
     current?.close();
     throw error;
   }
 }
 
-/** One piece as it is sent to the player: where it belongs in the file, its length, its bytes. */
+/** One piece as it is sent to the player: where it belongs in the file, its length, its bytes. `starts` goes at -1. */
 export function frame(position, bytes) {
   const head = Buffer.alloc(12);
   head.writeDoubleBE(position);

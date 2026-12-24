@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { ALL_FORMATS, BufferSource } from 'mediabunny';
 import ts from 'typescript';
 
 function moduleUrl(path, replacements = {}) {
@@ -10,7 +11,7 @@ function moduleUrl(path, replacements = {}) {
   for (const [name, url] of Object.entries(replacements)) code = code.replaceAll(`'${name}'`, `'${url}'`).replaceAll(`"${name}"`, `"${url}"`);
   return 'data:text/javascript;base64,' + Buffer.from(code).toString('base64');
 }
-const { keepFiles, MAX_KEPT_BYTES } = await import(moduleUrl('../src/kept-files.ts', { './api': moduleUrl('../src/api.ts'), './fragment-index': moduleUrl('../src/fragment-index.ts') }));
+const { keepFiles, MAX_KEPT_BYTES } = await import(moduleUrl('../src/kept-files.ts', { mediabunny: import.meta.resolve('mediabunny'), './api': moduleUrl('../src/api.ts'), './fragment-index': moduleUrl('../src/fragment-index.ts') }));
 globalThis.location ??= { origin: 'https://tesplay.test', href: 'https://tesplay.test/' };
 
 // The film opened last is remembered for ten minutes; the tests do not wait for that.
@@ -210,6 +211,26 @@ test('the index the server read ahead answers every read of it; the rest comes f
     assert.deepEqual(film.requests.map(request => request.range), ['bytes=5000-']);
     files.release();
   }
+});
+
+test('the engine is told when the film begins instead of reading for it, if the server said so for its tracks', async () => {
+  const sound = readFileSync(new URL('./fixtures/fragments.m4a', import.meta.url)), film = readAhead([[0, 5000]], { version: 'begins' });
+  const answer = film.fetch;
+  film.fetch = async (input, init) => {
+    const response = await answer(input, init);
+    if (!String(input).includes('opening') || response.headers.get('content-type').includes('json')) return response;
+    return new Response(Buffer.concat([Buffer.from(await response.arrayBuffer()), part(-1, Buffer.from('{"1":5.25,"2":3}'))]), { headers: response.headers });
+  };
+  const first = async files => {
+    const input = files.createInput({ formats: ALL_FORMATS, source: new BufferSource(sound) });
+    try { const [track] = await input.getTracks(); return [await input.getFirstTimestamp([track]), await input.getFirstTimestamp([track, { id: 9, _backing: track._backing }]), await input.getFirstTimestamp()]; } finally { input.dispose(); }
+  };
+  const files = await keepOpen(film);
+  assert.deepEqual(await first(files), [5.25, 0, 0], 'only when it was said of every track asked about');
+  files.release();
+  assert.deepEqual(await first(files), [0, 0, 0]);
+  assert.deepEqual(await first(await keepOpen(film)), [5.25, 0, 0], 'remembered with the index');
+  assert.equal(film.asked.at(-1), 'begins');
 });
 
 test('opening the same film again takes only the word that it has not changed', async () => {

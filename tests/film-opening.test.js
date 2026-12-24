@@ -26,10 +26,13 @@ const mp4 = ({ indexAt = 'front', index = 2 * MB, pictures = 3 * MB } = {}) => {
   const ftyp = box('ftyp', Buffer.from('isom0000isom')), moov = box('moov', noise(index)), mdat = box('mdat', noise(pictures, 5), true);
   return indexAt === 'front' ? Buffer.concat([ftyp, moov, mdat]) : Buffer.concat([ftyp, box('free', Buffer.alloc(8)), mdat, moov]);
 };
+/** A block of `track` at `time` milliseconds after its cluster's time. */
+const block = (id, track, time, size) => { const head = Buffer.alloc(4); head[0] = 0x80 | track; head.writeInt16BE(time, 1); return element(id, Buffer.concat([head, noise(size, track)])); };
 const mkv = () => {
-  const cues = element('1c53bb6b', noise(40 * KB, 9)), cluster = element('1f43b675', noise(3 * MB, 5));
+  const cues = element('1c53bb6b', noise(40 * KB, 9)), cluster = element('1f43b675', Buffer.concat([
+    element('e7', number(1000)), block('a3', 1, 21, 90 * KB), element('a0', block('a1', 2, -7, 400)), block('a3', 1, 61, 400), block('a3', 2, 14, 400), block('a3', 1, 101, 3 * MB), block('a3', 3, 0, 400)]));
   const seekHead = position => element('114d9b74', element('4dbb', Buffer.concat([element('53ab', Buffer.from('1c53bb6b', 'hex')), element('53ac', number(position))])));
-  const front = position => Buffer.concat([seekHead(position), element('1549a966', noise(200)), element('1654ae6b', noise(900))]);
+  const front = position => Buffer.concat([seekHead(position), element('1549a966', Buffer.concat([element('2ad7b1', number(500_000)), element('4d80', noise(200))])), element('1654ae6b', noise(900))]);
   const cuesAt = front(0).length + cluster.length;
   return Buffer.concat([element('1a45dfa3', noise(30)), element('18538067', Buffer.concat([front(cuesAt), cluster, cues]))]);
 };
@@ -51,13 +54,13 @@ function source(bytes, change = {}) {
 async function read(bytes, { change, ...options } = {}) {
   const file = source(bytes, change), got = new Map();
   let start = null, end = null;
-  const rest = await readFilmOpening(file.connect, (position, chunk) => {
+  const { rest, starts } = await readFilmOpening(file.connect, (position, chunk) => {
     if (position !== end) { start = position; got.set(start, []); }
     assert.ok(chunk.equals(bytes.subarray(position, position + chunk.length)));
     got.get(start).push(chunk); end = position + chunk.length;
   }, options);
   const pieces = [...got].map(([from, chunks]) => [from, from + chunks.reduce((sum, chunk) => sum + chunk.length, 0)]);
-  return { file, pieces, rest };
+  return { file, pieces, rest, starts };
 }
 
 test('an index at the front is read in one go, and the connection stays open where the pictures begin', async () => {
@@ -81,6 +84,12 @@ test('an index at the end takes a second connection, opened after the first is c
     assert.ok(pieces[1][0] <= indexAt && pieces[1][0] % (64 * KB) === 0, name);
     assert.ok(film.length - pieces[1][1] === 0, name);
   }
+});
+
+test('it is noted when each track of a Matroska film begins, as far as the part that is read shows', async () => {
+  // In units of half a millisecond, as the file says; the third track begins after 3 MB of picture.
+  assert.deepEqual((await read(mkv())).starts, { 1: 0.5105, 2: 0.4965 });
+  assert.equal((await read(mp4())).starts, null);
 });
 
 test('what is not a film, is cut short, is too large or changes on the way is left to the player', async () => {

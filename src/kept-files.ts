@@ -1,3 +1,4 @@
+import { Input } from 'mediabunny';
 import { tesPlayFetch } from './api';
 import { fragmentIndex } from './fragment-index';
 
@@ -74,17 +75,20 @@ class Pieces {
  * moment later needs the same bytes. The server says whether the file is still the same one.
  */
 const REMEMBER_MS = 10 * 60_000;
-let last: { version: string; pieces: Pieces } | null = null;
+type Starts = Record<number, number>;
+let last: { version: string; pieces: Pieces; starts: Starts | null } | null = null;
 let forgetting: ReturnType<typeof setTimeout> | undefined;
-function remember(version: string, pieces: Pieces) {
+function remember(version: string, { pieces, starts }: KeptFile) {
   clearTimeout(forgetting);
-  last = { version, pieces };
+  last = { version, pieces, starts };
   forgetting = setTimeout(() => { last = null; }, REMEMBER_MS);
 }
 
 class KeptFile {
   facts: Facts | null = null;
   pieces = new Pieces();
+  /** At what second each of the film's tracks begins, by track number, when the server said so. */
+  starts: Starts | null = null;
   /** The table added after the last byte (see fragment-index.ts), null when there is none; undefined until known. */
   table: Uint8Array | null | undefined;
 
@@ -93,7 +97,7 @@ class KeptFile {
   /** Whether what is read at `start` is worth keeping: part of the index, or more of the front. */
   wants(start: number) { return this.keeping || (!!this.facts && start < (this.fragments ? FRAGMENTS_HEAD_BYTES : HEAD_BYTES) && start === this.pieces.head); }
   forget() { if (last?.pieces === this.pieces) last = null; this.release(); }
-  release() { this.pieces = new Pieces(); this.facts = null; this.keeping = false; this.table = this.fragments ? undefined : null; }
+  release() { this.pieces = new Pieces(); this.starts = null; this.facts = null; this.keeping = false; this.table = this.fragments ? undefined : null; }
   /** The length readers see. */
   get length() { return this.facts!.total + (this.table?.length ?? 0); }
   /** Whether this is still the file the kept bytes are of. YouTube's address already names one exact file; its length is enough. */
@@ -237,7 +241,7 @@ export function keepFiles(network: typeof fetch = tesPlayFetch) {
         if (response.status !== 200 || !response.body) return void response.body?.cancel();
         if (type.startsWith('application/json')) {
           const about = await response.json();
-          if (last && about.version === last.version) { file.pieces = last.pieces; use(about); remember(about.version, file.pieces); }
+          if (last && about.version === last.version) { file.pieces = last.pieces; file.starts = last.starts; use(about); remember(about.version, file); }
           return;
         }
         if (type !== 'application/x-tesplay-opening') return void response.body.cancel();
@@ -250,15 +254,28 @@ export function keepFiles(network: typeof fetch = tesPlayFetch) {
         for (let head = await read(12); head; head = await read(12)) {
           const bytes = await read(number(head).getUint32(8));
           if (!bytes) return;
-          file.pieces.add(number(head).getFloat64(0), bytes);
+          const position = number(head).getFloat64(0);
+          if (position < 0) file.starts = JSON.parse(new TextDecoder().decode(bytes)); else file.pieces.add(position, bytes);
           heard();
         }
-        remember(about.version, file.pieces);
+        remember(about.version, file);
       } catch { signal.throwIfAborted(); }
       finally { clearTimeout(timer); silence.abort(); }
     },
     /** The index has been read: what follows is picture and sound, of which only the front is kept. */
     settle(url: string) { const file = files.get(address(url) ?? ''); if (file) file.keeping = false; },
+    /**
+     * Opens the film for the engine. It asks at what second the film begins before it goes to any
+     * place in it, for which the demuxer reads a whole cluster of a Matroska file.
+     */
+    createInput(options: ConstructorParameters<typeof Input>[0]) {
+      const input = new Input(options), read = input.getFirstTimestamp.bind(input);
+      input.getFirstTimestamp = async tracks => {
+        const starts = [...files.values()].find(file => file.starts)?.starts, known = (starts && tracks?.map(track => starts[track.id])) || [];
+        return known.length && known.every(Number.isFinite) ? Math.min(...known) : read(tracks);
+      };
+      return input;
+    },
     release() { for (const file of files.values()) file.release(); files.clear(); },
   };
 }
