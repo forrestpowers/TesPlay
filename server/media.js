@@ -467,11 +467,12 @@ export function createMediaService(ctx) {
     const again = isLiveStill(url) ? newEnding() : failed?.again;
     return `/api/media/${token}${again ? `?again=${again}` : ""}`;
   };
+  // The app knows this stand-in by its size, 482 by 723 (CardArtwork in src/components.tsx).
   const unavailableArtwork = (res) => res.status(200)
     .set("Cache-Control", "private, no-store")
     .set("X-TesPlay-Artwork", "unavailable")
     .type("image/svg+xml")
-    .send('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="720" viewBox="0 0 480 720"><rect width="480" height="720" fill="#17202b"/><g transform="translate(192 312)" fill="none" stroke="#64758a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="12" width="88" height="72" rx="10"/><path d="M36 12v72m24-72v72M4 36h32m24 0h32M4 60h32m24 0h32"/></g></svg>');
+    .send('<svg xmlns="http://www.w3.org/2000/svg" width="482" height="723" viewBox="0 0 480 720"><rect width="480" height="720" fill="#17202b"/><g transform="translate(192 312)" fill="none" stroke="#64758a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="12" width="88" height="72" rx="10"/><path d="M36 12v72m24-72v72M4 36h32m24 0h32M4 60h32m24 0h32"/></g></svg>');
   function register(req, connection, resource) {
     const now = Date.now();
     if (resources.size >= 20000)

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -208,4 +208,12 @@ test('catalogue answers repeat their picture addresses, and the server still ref
   assert.equal((await owner(`/api/connections/${c.id}`, {}, 'DELETE')).status, 200);
   assert.equal((await owner(first[0])).status, 404);
   assert.equal(host.requests.length, asked, 'a refused address asks the picture host nothing');
+});
+
+test('the app recognises the placeholder by the size the server gives it', async (t) => {
+  const { host, address, get } = await service(t);
+  host.answer = (_req, res) => send(res, Buffer.from(''), {}, 404);
+  const [, width, height] = /<svg [^>]*?width="(\d+)" height="(\d+)"/.exec((await get(address())).body.toString());
+  const source = await readFile(new URL('../src/components.tsx', import.meta.url), 'utf8');
+  assert.match(source, new RegExp(`STAND_IN = \\{ width: ${width}, height: ${height} \\}`));
 });

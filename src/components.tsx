@@ -117,10 +117,23 @@ export function Modal({
     </dialog>
   );
 }
-/** A refreshed URL gets fresh state; temporary failures get two bounded retries. */
-function CardArtwork({ src, fallback }: { src: string; fallback: ReactNode }) {
+/** The size of the server's stand-in for a picture that did not arrive (see server/media.js). */
+const STAND_IN = { width: 482, height: 723 };
+/** Addresses that brought the stand-in, with how often: next time they are asked for anew, since
+ *  a browser puts a picture back on the same page without asking the server again. */
+const standIns = new Map<string, number>();
+/** Temporary failures get two bounded retries. A picture keeps its address when a list is
+ *  refreshed, so one that still failed is tried again when its title arrives anew. */
+function CardArtwork({ src, item, fallback }: { src: string; item: MediaItem; fallback: ReactNode }) {
+  const [round] = useState(() => standIns.get(src) ?? 0);
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
+  const shown = useRef(item);
+  useEffect(() => {
+    if (shown.current === item) return;
+    shown.current = item;
+    if (failed) { setAttempt(0); setFailed(false); }
+  }, [item, failed]);
   useEffect(() => {
     if (!failed || attempt >= 2) return;
     const timer = window.setTimeout(() => {
@@ -130,10 +143,11 @@ function CardArtwork({ src, fallback }: { src: string; fallback: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [failed, attempt]);
   if (failed) return fallback;
-  const url = attempt ? new URL(src, window.location.href) : undefined;
+  const url = attempt || round ? new URL(src, window.location.href) : undefined;
   if (url?.origin === window.location.origin && url.pathname.startsWith('/api/media/'))
-    url.searchParams.set('tesplayArtRetry', String(attempt));
-  return <img src={url?.href || src} alt="" loading="lazy" onError={() => setFailed(true)} />;
+    url.searchParams.set('tesplayArtRetry', round ? `${round}.${attempt}` : String(attempt));
+  return <img src={url?.href || src} alt="" loading="lazy" onError={() => setFailed(true)}
+    onLoad={({ currentTarget: { naturalWidth, naturalHeight } }) => { if (naturalWidth === STAND_IN.width && naturalHeight === STAND_IN.height) standIns.set(src, round + 1); }} />;
 }
 
 export function Card({
@@ -176,6 +190,7 @@ export function Card({
           <CardArtwork
             key={presentation === 'continue' ? item.backdrop || item.poster : item.poster}
             src={presentation === 'continue' ? item.backdrop || item.poster : item.poster}
+            item={item}
             fallback={<span className="art-fallback"><Film size={40} /></span>}
           />
         ) : (
