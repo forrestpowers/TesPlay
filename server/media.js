@@ -603,7 +603,7 @@ export function createMediaService(ctx) {
       const currentHeaders = item.headers;
       if (item.spool) return spoolProxy(req, res, item, controller);
       if (item.live) return liveProxy(req, res, item, controller);
-      // Told so, the player reads in one place at a time itself, which is quicker than waiting here.
+      // Told so, the player reads such that little has to wait here (see src/kept-files.ts).
       if (item.film && oneAtATime.has(item.connectionId)) res.setHeader("X-TesPlay-One-At-A-Time", "1");
       if (req.query.opening !== undefined) return await sendOpening(req, res, item);
       if (item.opening && resumeFromOpening(req, res, item)) return;

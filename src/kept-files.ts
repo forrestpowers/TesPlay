@@ -24,6 +24,8 @@ export const MAX_KEPT_BYTES = 24 * 1024 * 1024;
 const HEAD_BYTES = 8 * 1024 * 1024;
 /** The same for a file in fragments, which opens with a short table; also the most searched for that table. */
 const FRAGMENTS_HEAD_BYTES = 1024 * 1024;
+/** How much of a film is asked for at a time when its two places take turns at a provider that allows one connection. */
+const TURN_BYTES = 2 * 1024 * 1024;
 /** A read-ahead index that stops arriving for this long is given up on. */
 const SILENCE_MS = 10_000;
 
@@ -111,8 +113,8 @@ class KeptFile {
   pieces = new Pieces();
   /** At what second each of the film's tracks begins, by track number, when the server said so. */
   starts: Starts | null = null;
-  /** Whether the engine may read this film in one place at a time without waiting for it (see interleaved.ts). */
-  interleaved = false;
+  /** Where an MP4 film's sound lies, beside its picture or apart from it (see interleaved.ts); null when its index does not say. */
+  sound: 'beside' | 'apart' | null = null;
   /** The table added after the last byte (see fragment-index.ts), null when there is none; undefined until known. */
   table: Uint8Array | null | undefined;
 
@@ -202,7 +204,9 @@ export function keepFiles(ask: typeof fetch = tesPlayFetch) {
     init?.signal?.throwIfAborted();
     const kept = file.answer(start, range[2] ? Number(range[2]) : Infinity);
     if (kept) return kept;
-    const response = await network(input, init);
+    // The reader goes on from where an answer ends, so the other place gets its turn in between.
+    const turn = oneAtATime && file.sound === 'apart' && !range[2];
+    const response = await network(input, turn ? { ...init, headers: { Range: `bytes=${start}-${start + TURN_BYTES - 1}` } } : init);
     if (!response.ok) return response;
     const facts = factsOf(response, start);
     const changed = !!facts && !file.matches(facts);
@@ -298,7 +302,7 @@ export function keepFiles(ask: typeof fetch = tesPlayFetch) {
       if (!file?.keeping) return;
       file.keeping = false;
       const index = file.pieces.moov;
-      file.interleaved = !!index && interleaved(index);
+      file.sound = index && (interleaved(index) ? 'beside' : 'apart');
     },
     /**
      * Opens the film for the engine. It asks at what second the film begins before it goes to any
@@ -312,8 +316,11 @@ export function keepFiles(ask: typeof fetch = tesPlayFetch) {
       };
       return input;
     },
-    /** In how many places the engine reads a film at once: one if that is as quick, or if the provider was seen to refuse a second. */
-    readsAtOnce: () => oneAtATime || [...files.values()].some(file => file.interleaved) ? 1 : 2,
+    /** In how many places the engine reads a film at once: one where that is as quick, or where the provider wants it and the sound is not far away. */
+    readsAtOnce() {
+      const sounds = [...files.values()].map(file => file.sound);
+      return sounds.includes('beside') || oneAtATime && !sounds.includes('apart') ? 1 : 2;
+    },
     release() { for (const file of files.values()) file.release(); files.clear(); },
   };
 }

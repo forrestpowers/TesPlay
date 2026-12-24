@@ -251,10 +251,20 @@ test('the engine reads a film in one place at a time where that is as quick, or 
     settle(url);
     assert.equal(readsAtOnce(), expected);
   }
-  const refusing = server(content(), { headers: { 'x-tesplay-one-at-a-time': '1' } }), files = keepFiles(refusing.fetch);
-  assert.equal(files.readsAtOnce(), 2);
-  await ask(files.fetch, 'bytes=0-9');
-  assert.equal(files.readsAtOnce(), 1);
+  // An account that allows one connection. Not an MP4 film: one place. Sound far away: two that take turns, a part at a time.
+  const headers = { 'x-tesplay-one-at-a-time': '1' };
+  for (const [bytes, reads, asked] of [[content(), 1, 'bytes=9000-'], [film(100), 1, 'bytes=9000-'], [film(2_000_000), 2, 'bytes=9000-2106151']]) {
+    const refusing = server(Buffer.concat([bytes, Buffer.alloc(100_000)]), { headers }), files = keepFiles(refusing.fetch);
+    files.keep(url);
+    assert.equal(files.readsAtOnce(), 2);
+    await take(await ask(files.fetch, 'bytes=0-'), 8000);
+    files.settle(url);
+    assert.equal(files.readsAtOnce(), reads);
+    await take(await ask(files.fetch, 'bytes=9000-'), 1000);
+    assert.equal(refusing.requests.at(-1).range, asked);
+    await take(await ask(files.fetch, 'bytes=9000-9099'), 100);
+    assert.equal(refusing.requests.at(-1).range, 'bytes=9000-9099');
+  }
 });
 
 test('opening the same film again takes only the word that it has not changed', async () => {
