@@ -22,7 +22,7 @@ const selectionUrl = moduleUrl('../src/playback-selection.ts', {
 });
 const { discoverAudioTracks } = await import(selectionUrl);
 const { createTesPlayAdapter } = await import(moduleUrl('../src/tesplayer-adapter.ts', {
-  './kept-files': moduleUrl('../src/kept-files.ts', { './api': apiUrl }),
+  './kept-files': moduleUrl('../src/kept-files.ts', { './api': apiUrl, './fragment-index': moduleUrl('../src/fragment-index.ts') }),
   './api': apiUrl, './player-preferences': preferencesUrl, './playback-selection': selectionUrl,
   '@canvas-stream-player/contracts': import.meta.resolve('@canvas-stream-player/contracts'),
   '@canvas-stream-player/player': import.meta.resolve('@canvas-stream-player/player'),

@@ -10,7 +10,7 @@ function moduleUrl(path, replacements = {}) {
   for (const [name, url] of Object.entries(replacements)) code = code.replaceAll(`'${name}'`, `'${url}'`).replaceAll(`"${name}"`, `"${url}"`);
   return 'data:text/javascript;base64,' + Buffer.from(code).toString('base64');
 }
-const { keepFiles, MAX_KEPT_BYTES } = await import(moduleUrl('../src/kept-files.ts', { './api': moduleUrl('../src/api.ts') }));
+const { keepFiles, MAX_KEPT_BYTES } = await import(moduleUrl('../src/kept-files.ts', { './api': moduleUrl('../src/api.ts'), './fragment-index': moduleUrl('../src/fragment-index.ts') }));
 globalThis.location ??= { origin: 'https://tesplay.test', href: 'https://tesplay.test/' };
 
 // The film opened last is remembered for ten minutes; the tests do not wait for that.

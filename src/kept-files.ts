@@ -1,4 +1,5 @@
 import { tesPlayFetch } from './api';
+import { fragmentIndex } from './fragment-index';
 
 /*
  * Opening a film means reading its index: where every picture and sound sits in the file, about 5 MB
@@ -19,6 +20,8 @@ export const MAX_KEPT_BYTES = 24 * 1024 * 1024;
  * reads its first cluster, often some megabytes, to learn at what time the film begins.
  */
 const HEAD_BYTES = 8 * 1024 * 1024;
+/** The same for a file in fragments, which opens with a short table; also the most searched for that table. */
+const FRAGMENTS_HEAD_BYTES = 1024 * 1024;
 /** A read-ahead index that stops arriving for this long is given up on. */
 const SILENCE_MS = 10_000;
 
@@ -81,13 +84,28 @@ function remember(version: string, pieces: Pieces) {
 
 class KeptFile {
   facts: Facts | null = null;
-  keeping = true;
   pieces = new Pieces();
+  /** The table added after the last byte (see fragment-index.ts), null when there is none; undefined until known. */
+  table: Uint8Array | null | undefined;
+
+  constructor(public keeping: boolean, readonly fragments: boolean) { if (!fragments) this.table = null; }
 
   /** Whether what is read at `start` is worth keeping: part of the index, or more of the front. */
-  wants(start: number) { return this.keeping || (!!this.facts && start < HEAD_BYTES && start === this.pieces.head); }
+  wants(start: number) { return this.keeping || (!!this.facts && start < (this.fragments ? FRAGMENTS_HEAD_BYTES : HEAD_BYTES) && start === this.pieces.head); }
   forget() { if (last?.pieces === this.pieces) last = null; this.release(); }
-  release() { this.pieces = new Pieces(); this.facts = null; this.keeping = false; }
+  release() { this.pieces = new Pieces(); this.facts = null; this.keeping = false; this.table = this.fragments ? undefined : null; }
+  /** The length readers see. */
+  get length() { return this.facts!.total + (this.table?.length ?? 0); }
+  /** Whether this is still the file the kept bytes are of. YouTube's address already names one exact file; its length is enough. */
+  matches(facts: Facts) { return !this.facts || (this.fragments ? this.facts.total === facts.total : this.facts.identity === facts.identity); }
+  /** Decides on the table once enough of the front is here; true when it has. */
+  settleTable(front: Uint8Array) {
+    const table = fragmentIndex(front, this.facts!.total);
+    if (table === undefined && front.length < FRAGMENTS_HEAD_BYTES) return false;
+    this.table = table ?? null;
+    if (table) this.pieces.add(this.facts!.total, table);
+    return true;
+  }
 
   /** The kept bytes from `start` on, as the partial answer a server could have given; undefined when there are none. */
   answer(start: number, final: number): Response | undefined {
@@ -105,7 +123,7 @@ class KeptFile {
     const body = new ReadableStream<Uint8Array>({ start(controller) { for (const part of parts) controller.enqueue(part); controller.close(); } });
     return located(new Response(body, { status: 206, headers: {
       ...this.facts.headers, 'content-type': this.facts.type, 'accept-ranges': 'bytes',
-      'content-length': String(at - start), 'content-range': `bytes ${start}-${at - 1}/${this.facts.total}`,
+      'content-length': String(at - start), 'content-range': `bytes ${start}-${at - 1}/${this.length}`,
     } }), this.facts.url);
   }
 }
@@ -153,29 +171,51 @@ export function keepFiles(network: typeof fetch = tesPlayFetch) {
     const response = await network(input, init);
     if (!response.ok) return response;
     const facts = factsOf(response, start);
-    // A different file now, or one that cannot be recognised: nothing kept of it may be mixed in.
-    if (!facts || (file.facts && file.facts.identity !== facts.identity)) { file.forget(); return response; }
+    const changed = !!facts && !file.matches(facts);
+    if (!facts || changed) {
+      // One that cannot be recognised again, or a different file by now: nothing kept may be mixed in.
+      file.forget();
+      if (!changed || !file.fragments) return response;
+      // The engine checks a film's identity on every answer, but has none to check these against.
+      void response.body?.cancel();
+      throw new Error('The file changed while it was being played.');
+    }
     file.facts ??= facts;
-    if (!file.wants(start) || !response.body) return response;
+    if (!response.body) return response;
     const reader = response.body.getReader();
-    let at = start;
+    let at = start, front = new Uint8Array(0);
+    if (file.table === undefined && start) file.table = null;
+    while (file.table === undefined && !file.settleTable(front)) {
+      const { done, value } = await reader.read();
+      if (done) { file.table = null; break; }
+      const longer = new Uint8Array(front.length + value.length);
+      longer.set(front); longer.set(value, front.length); front = longer;
+    }
+    if (!file.table && !front.length && !file.wants(start)) { reader.releaseLock(); return response; }
+    const pass = (controller: ReadableStreamDefaultController<Uint8Array>, value: Uint8Array) => {
+      if (file.wants(at)) file.pieces.add(at, value);
+      at += value.length;
+      controller.enqueue(value);
+    };
+    const headers = new Headers(response.headers);
+    if (file.table) headers.set('content-range', headers.get('content-range')!.replace(/\d+$/, String(file.length)));
     return located(new Response(new ReadableStream<Uint8Array>({
       async pull(controller) {
+        if (front.length) { pass(controller, front); front = new Uint8Array(0); return; }
         const { done, value } = await reader.read();
-        if (done) return controller.close();
-        if (file.wants(at)) file.pieces.add(at, value);
-        at += value.length;
-        controller.enqueue(value);
+        if (done) controller.close(); else pass(controller, value);
       },
       cancel: reason => reader.cancel(reason),
       // Read only what the reader takes: this must not run ahead of it.
-    }, { highWaterMark: 0 }), { status: response.status, headers: response.headers }), response.url);
+    }, { highWaterMark: 0 }), { status: response.status, headers }), response.url);
   };
 
   return {
     fetch: keepingFetch,
-    /** Keep what is read of this file from now on, until `settle`. */
-    keep(url: string) { const key = address(url); if (key && !files.has(key)) files.set(key, new KeptFile()); },
+    /** Keep what is read of this film from now on, until `settle`. */
+    keep(url: string) { const key = address(url); if (key && !files.has(key)) files.set(key, new KeptFile(true, false)); },
+    /** Keep the front of this file in fragments, and add the table that finds them. */
+    keepFragments(url: string) { const key = address(url); if (key && !files.has(key)) files.set(key, new KeptFile(false, true)); },
     /**
      * Takes the index the server read ahead (server/film-opening.js) in one answer, compressed.
      * Whatever is missing of it afterwards is read from the file in the ordinary way.
