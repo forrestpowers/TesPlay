@@ -4,17 +4,18 @@ import assert from 'node:assert/strict';
 import { CanvasPlayerEngine } from '../vendor/tesplayer/packages/player/dist/engine.js';
 
 function screen() {
-  const canvas = (name) => {
-    const drawn = [];
-    const element = { name, width: 1920, height: 1080, clientWidth: 1180, clientHeight: 664, drawn, ownerDocument: { createElement: () => canvas('copy') } };
+  const copied = [];
+  const canvas = (name, drawn = []) => {
+    const element = { name, width: 1920, height: 1080, clientWidth: 1180, clientHeight: 664, drawn, ownerDocument: { createElement: () => canvas('copy', copied) } };
     element.getContext = () => ({ canvas: element, save() {}, restore() {}, translate() {}, rotate() {}, fillRect() {}, drawImage(source) { drawn.push(source.name); } });
     return element;
   };
-  return { visible: canvas('visible') };
+  // Every decoded frame is drawn onto the renderer's copy first, and from there onto the screen.
+  return { visible: canvas('visible'), copied };
 }
 /** Plays `count` made-up frames, `step` seconds apart, through the real decode and present loop. */
 async function playFrames({ count, step, maxVideoFrames = 4, failAt = Infinity }) {
-  const { visible } = screen(), log = { drawn: [], open: 0, peakOpen: 0, timers: 0, decoded: 0 };
+  const { visible, copied } = screen(), log = { drawn: [], open: 0, peakOpen: 0, timers: 0, decoded: 0 };
   let output, fail, pending = 0;
   const player = new CanvasPlayerEngine({
     canvas: visible, capabilities: {}, services: { now: () => performance.now() }, policy: { maxVideoFrames },
@@ -37,7 +38,7 @@ async function playFrames({ count, step, maxVideoFrames = 4, failAt = Infinity }
   globalThis.setTimeout = (fn, ms, ...rest) => { if (ms <= 100) log.timers++; return timer(fn, ms, ...rest); };
   let error = null;
   try { await player.runVideo({ getDecoderConfig: async () => ({ codec: 'avc1.4d401f' }) }, 0, 0, operation); } catch (reason) { error = reason; } finally { globalThis.setTimeout = timer; globalThis.EncodedVideoChunk = chunk; }
-  log.dropped = player.getSnapshot().diagnostics.droppedFrames;
+  log.drawn = copied; log.shown = visible.drawn.length; log.dropped = player.getSnapshot().diagnostics.droppedFrames;
   await player.destroy();
   return { ...log, error };
 }
@@ -47,9 +48,10 @@ test('with a full queue the decoder is woken by a shown frame, not by asking eve
   assert.equal(run.error, null);
   assert.equal(run.decoded, 30);
   assert.equal(run.drawn.length + run.dropped, 30, 'every frame is accounted for');
+  assert.equal(run.shown, run.drawn.length);
   assert.deepEqual(run.drawn, [...run.drawn].sort((a, b) => a - b), 'in order');
   assert.ok(run.timers <= 60, `at most two short waits a frame, not one a millisecond (${run.timers})`);
-  assert.ok(run.peakOpen <= 5, `the queue plus the frame on screen (${run.peakOpen})`);
+  assert.ok(run.peakOpen <= 5, `the queue plus the frame being drawn (${run.peakOpen})`);
   assert.equal(run.open, 0, 'every frame was closed');
 });
 

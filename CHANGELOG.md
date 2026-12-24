@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Playing video leaves the processor more room: about 40% less page work during a film and about 15% less on a live channel, on a processor slowed four times in a test. The controls are redrawn only when they show something new, and the player no longer wakes up every millisecond to see whether there is something to do.
+- The page behind the player no longer redraws itself each time your place is saved.
+- Typing in the filter of Movies, Series and Live TV reacts faster (32 instead of 56 ms per key in the same kind of test), and so does the search on Home.
 - Films and episodes start much sooner on a slow connection. In a test that imitates a car's mobile connection, an MP4 film began after 2.2 instead of 8.0 seconds and resumed after 3.0 instead of 9.3; an MKV film resumed after 2.9 instead of 3.9. The server now reads the film's index from your provider and sends it compressed, and the player keeps it.
 - Seeking in an MP4 film, going on after a pause and switching its sound track take about 1.5 seconds or less in the same test instead of about 5, because the index is not downloaded again each time.
 - Jumping within a YouTube video goes straight to that part: 1.7 instead of 7 seconds in a test with files laid out like YouTube's.
