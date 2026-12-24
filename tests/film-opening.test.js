@@ -196,6 +196,18 @@ test('playing from another place closes the waiting connection before opening it
   assert.equal(await quiet(), 0);
 });
 
+test('a read elsewhere leaves the one that plays on from the index alone', async t => {
+  const { state, play, quiet } = await relay(t, long);
+  const url = await play(0), { end } = await opening(url);
+  const picture = await fetch(url, { headers: { Range: `bytes=${end}-` } });
+  const sound = await fetch(url, { headers: { Range: `bytes=${20 * MB}-` } });
+  assert.equal(state.open, 2);
+  await same(sound, long.subarray(20 * MB));
+  await same(picture, long.subarray(end));
+  assert.deepEqual(state.ranges, ['bytes=0-', `bytes=${20 * MB}-`]);
+  assert.equal(await quiet(), 0);
+});
+
 test('closing the film at any moment leaves nothing open at the provider', async t => {
   const { state, base, play, quiet } = await relay(t, long);
   // While the index is being read and nobody has asked for it yet.

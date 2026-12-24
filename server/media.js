@@ -1000,6 +1000,7 @@ export function createMediaService(ctx) {
     if (encoding) res.setHeader("Content-Encoding", encoding);
     res.type("application/x-tesplay-opening");
     await pipeline(pieces, packed, res).catch(opening.close);
+    if (item.opening !== opening) return;
     if (opening.rest) opening.wait(); else opening.close();
   }
   /** Plays on from the connection openFilm left open, when that is exactly where the player reads next. */
@@ -1010,8 +1011,9 @@ export function createMediaService(ctx) {
       close();
       return false;
     }
-    item.opening.rest = null;
     item.opening.hold();
+    // From here it is a read like any other: one elsewhere in the film does not end it.
+    item.opening = null;
     res.once("close", close);
     rest.upstream.once("error", () => res.destroy());
     res.status(206).set({ "Content-Type": rest.type, "Accept-Ranges": "bytes", "Content-Range": `bytes ${rest.at}-${rest.total - 1}/${rest.total}`, "Content-Length": String(rest.total - rest.at), "X-Csp-Representation-Id": rest.identity });
