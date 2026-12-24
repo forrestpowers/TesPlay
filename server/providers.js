@@ -370,7 +370,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   /**
    * The file behind a movie or episode, as the provider lists it: `{ extension, duration }`. Its
    * details ask for this, and so does Play a moment later, so the answer is kept for an hour. An
-   * episode the answer does not have is asked for again.
+   * episode the answer does not have, and a file that does not open (`forget`), are asked for again.
    */
   const titleFiles = new Map();
   async function titleFile(c, kind, id, series) {
@@ -390,7 +390,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       titleFiles.set(key, { at: Date.now(), files });
       if (titleFiles.size > 200) titleFiles.delete(titleFiles.keys().next().value);
     }
-    return files.get(id);
+    return { ...files.get(id), forget: () => titleFiles.delete(key) };
   }
   async function ensureXtream(req,c,kind,id) {
     if(!c.access && !Array.isArray(c.config.loadedCategories)) { const value={type:kind};ensure(req,c,value);return value; }
@@ -734,15 +734,19 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
           }
         }
         const type = extension === "m3u8" ? "hls" : "video";
+        // Read the index ahead of the player: it is what a film played as a file needs first.
+        const file = kind !== "live" && type === "video" && extension !== "ts";
         return res.json({
           url: media.register(req, c, {
             url: u.toString(),
             allowedPrivateHosts: privateHosts(c.config.url),
             kind: type,
             ...conversion(),
+            ...(file ? { film: { fromStart: req.query.start === "0", failed: titleSource.forget } } : {}),
           }),
           type,
           streamKind: extension === "ts" ? "continuous-ts" : "direct-file",
+          ...(file ? { opening: true } : {}),
           ...converted(),
           ...carMode,
           ...titleDirect,

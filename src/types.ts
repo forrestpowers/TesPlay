@@ -83,6 +83,8 @@ export type Playback = {
   url: string;
   type: "hls" | "video" | "audio";
   streamKind?: "direct-file" | "continuous-ts" | "dual-input" | "growing-fmp4";
+  /** The server is reading this film's index ahead of the player (see kept-files.ts). */
+  opening?: boolean;
   compatibility?: "audio" | "video" | "vod";
   /** A converted movie or episode: its full length and where this stream starts within it. */
   durationSeconds?: number | null;

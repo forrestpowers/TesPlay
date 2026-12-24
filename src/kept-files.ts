@@ -14,9 +14,10 @@ import { tesPlayFetch } from './api';
 
 /** The most kept of one file. Reading beyond it goes to the network each time, as it always did. */
 export const MAX_KEPT_BYTES = 24 * 1024 * 1024;
+/** A read-ahead index that stops arriving for this long is given up on. */
+const SILENCE_MS = 10_000;
 
 type Facts = { total: number; type: string; identity: string; headers: Record<string, string>; url: string };
-type Chunk = { start: number; bytes: Uint8Array };
 
 const RANGE = /^bytes=(\d+)-(\d*)$/;
 const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+)$/;
@@ -29,43 +30,63 @@ function factsOf(response: Response, start: number): Facts | null {
   if (!own && !(etag && !etag.startsWith('W/'))) return null;
   const headers: Record<string, string> = {};
   for (const name of ['x-csp-representation-id', 'etag']) { const value = response.headers.get(name); if (value) headers[name] = value; }
-  return { total: Number(range[3]), type: response.headers.get('content-type') || 'application/octet-stream', identity: `${range[3]}\n${own || ''}\n${etag || ''}`, headers, url: response.url };
+  return { total: Number(range[3]), type: response.headers.get('content-type') || 'application/octet-stream', identity: identityOf(range[3], own, etag), headers, url: response.url };
+}
+const identityOf = (total: string | number, own: string | null, etag: string | null) => `${total}\n${own || ''}\n${etag || ''}`;
+
+/** Pieces of a file in order, none overlapping. */
+class Pieces {
+  list: { start: number; bytes: Uint8Array }[] = [];
+  private size = 0;
+
+  /** Keeps what is not here yet, up to the limit. */
+  add(start: number, bytes: Uint8Array) {
+    const end = start + bytes.length;
+    let index = this.list.findIndex(piece => piece.start + piece.bytes.length > start);
+    if (index < 0) index = this.list.length;
+    for (let at = start; at < end && this.size < MAX_KEPT_BYTES;) {
+      const next = this.list[index];
+      if (next && next.start <= at) { at = next.start + next.bytes.length; index++; continue; }
+      const stop = Math.min(end, next?.start ?? end, at + MAX_KEPT_BYTES - this.size);
+      this.list.splice(index++, 0, { start: at, bytes: bytes.subarray(at - start, stop - start) });
+      this.size += stop - at;
+      at = stop;
+    }
+  }
+}
+
+/*
+ * The film opened last. Its details list the sound tracks, which takes its index; pressing Play a
+ * moment later needs the same bytes. The server says whether the file is still the same one.
+ */
+const REMEMBER_MS = 10 * 60_000;
+let last: { version: string; pieces: Pieces } | null = null;
+let forgetting: ReturnType<typeof setTimeout> | undefined;
+function remember(version: string, pieces: Pieces) {
+  clearTimeout(forgetting);
+  last = { version, pieces };
+  forgetting = setTimeout(() => { last = null; }, REMEMBER_MS);
 }
 
 class KeptFile {
   facts: Facts | null = null;
   keeping = true;
-  private chunks: Chunk[] = [];
-  private size = 0;
+  pieces = new Pieces();
 
-  add(start: number, bytes: Uint8Array) {
-    const end = start + bytes.length;
-    let index = this.chunks.findIndex(chunk => chunk.start + chunk.bytes.length > start);
-    if (index < 0) index = this.chunks.length;
-    // Only what is not here yet, up to the limit.
-    for (let at = start; at < end && this.size < MAX_KEPT_BYTES;) {
-      const next = this.chunks[index];
-      if (next && next.start <= at) { at = next.start + next.bytes.length; index++; continue; }
-      const stop = Math.min(end, next?.start ?? end, at + MAX_KEPT_BYTES - this.size);
-      this.chunks.splice(index++, 0, { start: at, bytes: bytes.subarray(at - start, stop - start) });
-      this.size += stop - at;
-      at = stop;
-    }
-  }
-
-  forget() { this.chunks = []; this.size = 0; this.facts = null; this.keeping = false; }
+  forget() { if (last?.pieces === this.pieces) last = null; this.release(); }
+  release() { this.pieces = new Pieces(); this.facts = null; this.keeping = false; }
 
   /** The kept bytes from `start` on, as the partial answer a server could have given; undefined when there are none. */
-  answer(start: number, last: number): Response | undefined {
+  answer(start: number, final: number): Response | undefined {
     if (!this.facts) return undefined;
     const parts: Uint8Array[] = [];
     let at = start;
-    for (const chunk of this.chunks) {
-      const end = chunk.start + chunk.bytes.length;
+    for (const piece of this.pieces.list) {
+      const end = piece.start + piece.bytes.length;
       if (end <= at) continue;
-      if (chunk.start > at || at > last) break;
-      parts.push(chunk.bytes.subarray(at - chunk.start, Math.min(end, last + 1) - chunk.start));
-      at = Math.min(end, last + 1);
+      if (piece.start > at || at > final) break;
+      parts.push(piece.bytes.subarray(at - piece.start, Math.min(end, final + 1) - piece.start));
+      at = Math.min(end, final + 1);
     }
     if (at === start) return undefined;
     const body = new ReadableStream<Uint8Array>({ start(controller) { for (const part of parts) controller.enqueue(part); controller.close(); } });
@@ -82,7 +103,27 @@ function located(response: Response, url: string): Response {
   return response;
 }
 
-export type FileKeeper = ReturnType<typeof keepFiles>;
+/** Reads an exact number of bytes at a time from a stream; null when it ends first. */
+function exactly(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  let held: Uint8Array[] = [new Uint8Array(0)], size = 0;
+  return async (length: number): Promise<Uint8Array | null> => {
+    while (size < length) {
+      const { value, done } = await reader.read();
+      if (done) return null;
+      held = size ? [...held, value] : [value]; size += value.length;
+    }
+    let joined = held[0];
+    if (held.length > 1 && joined.length < length) {
+      joined = new Uint8Array(size);
+      let at = 0;
+      for (const part of held) { joined.set(part, at); at += part.length; }
+      held = [joined];
+    }
+    held[0] = joined.subarray(length); size -= length;
+    return joined.subarray(0, length);
+  };
+}
+
 /** A fetch for reading media files that keeps what is read of the files it is told to (see above). */
 export function keepFiles(network: typeof fetch = tesPlayFetch) {
   const files = new Map<string, KeptFile>();
@@ -109,7 +150,7 @@ export function keepFiles(network: typeof fetch = tesPlayFetch) {
       async pull(controller) {
         const { done, value } = await reader.read();
         if (done) return controller.close();
-        if (file.keeping) file.add(at, value);
+        if (file.keeping) file.pieces.add(at, value);
         at += value.length;
         controller.enqueue(value);
       },
@@ -122,8 +163,49 @@ export function keepFiles(network: typeof fetch = tesPlayFetch) {
     fetch: keepingFetch,
     /** Keep what is read of this file from now on, until `settle`. */
     keep(url: string) { const key = address(url); if (key && !files.has(key)) files.set(key, new KeptFile()); },
+    /**
+     * Takes the index the server read ahead (server/film-opening.js) in one answer, compressed.
+     * Whatever is missing of it afterwards is read from the file in the ordinary way.
+     */
+    async open(url: string, signal: AbortSignal) {
+      const file = files.get(address(url) ?? '');
+      if (!file?.keeping) return;
+      const ask = new URL(url, location.href);
+      ask.searchParams.set('opening', last?.version ?? '');
+      const silence = new AbortController(), stop = () => silence.abort();
+      let timer = setTimeout(stop, SILENCE_MS);
+      const heard = () => { clearTimeout(timer); timer = setTimeout(stop, SILENCE_MS); };
+      const use = (about: { total: number; type: string; id: string }) => {
+        file.facts = { total: about.total, type: about.type, identity: identityOf(about.total, about.id, null), headers: { 'x-csp-representation-id': about.id }, url: new URL(url, location.href).href };
+      };
+      try {
+        const response = await network(ask.href, { signal: AbortSignal.any([signal, silence.signal]), credentials: 'same-origin' });
+        const type = response.headers.get('content-type') || '';
+        if (response.status !== 200 || !response.body) return void response.body?.cancel();
+        if (type.startsWith('application/json')) {
+          const about = await response.json();
+          if (last && about.version === last.version) { file.pieces = last.pieces; use(about); remember(about.version, file.pieces); }
+          return;
+        }
+        if (type !== 'application/x-tesplay-opening') return void response.body.cancel();
+        const reader = response.body.getReader(), read = exactly(reader);
+        const number = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset);
+        const length = await read(4), description = length && await read(number(length).getUint32(0));
+        if (!description) return;
+        const about = JSON.parse(new TextDecoder().decode(description));
+        use(about);
+        for (let head = await read(12); head; head = await read(12)) {
+          const bytes = await read(number(head).getUint32(8));
+          if (!bytes) return;
+          file.pieces.add(number(head).getFloat64(0), bytes);
+          heard();
+        }
+        remember(about.version, file.pieces);
+      } catch { signal.throwIfAborted(); }
+      finally { clearTimeout(timer); silence.abort(); }
+    },
     /** The index has been read: what follows is picture and sound, which is not kept. */
     settle(url: string) { const file = files.get(address(url) ?? ''); if (file) file.keeping = false; },
-    release() { for (const file of files.values()) file.forget(); files.clear(); },
+    release() { for (const file of files.values()) file.release(); files.clear(); },
   };
 }

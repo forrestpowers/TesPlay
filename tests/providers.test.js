@@ -369,13 +369,23 @@ test(
   },
 );
 
-test("the file behind a film or episode is asked for once, and again when an episode is new", async (t) => {
-  const asked = [];
-  let episodes = [{ id: 91, container_extension: "mkv" }];
+test("the file behind a film or episode is asked for once, and again when it does not open or an episode is new", async (t) => {
+  const asked = [], opened = [];
+  let extension = "mp4", episodes = [{ id: 91, container_extension: "mkv" }], missing = false;
+  const files = await listen((req, res) => {
+    const u = new URL(req.url, "http://fixture");
+    opened.push(`${u.pathname.split("/")[1]}/${u.pathname.split("/").pop()} ${req.headers.range}`);
+    if (missing) return res.writeHead(404).end();
+    res.writeHead(206, { "Content-Type": "video/mp4", "Content-Range": "bytes 0-31/32" }).end(Buffer.alloc(32));
+  });
+  t.after(files.close);
+  const original = http.request;
+  t.mock.method(http, "request", (url, options, callback) => String(url).startsWith("http://203.0.113.10/")
+    ? original(new URL(files.url + url.pathname), { ...options, agent: false, lookup: undefined }, callback) : original(url, options, callback));
   const f = await fixture(t, { remoteData: async (input) => {
     const u = new URL(input), action = u.searchParams.get("action");
     asked.push(action);
-    if (action === "get_vod_info") return u.searchParams.get("vod_id") === "404" ? { info: [] } : { movie_data: { container_extension: "mp4" } };
+    if (action === "get_vod_info") return u.searchParams.get("vod_id") === "404" ? { info: [] } : { movie_data: { container_extension: extension } };
     return { episodes: { 1: episodes } };
   } });
   const id = f.add("xtream", { url: "http://203.0.113.10/", username: "user", password: "provider-secret" });
@@ -386,7 +396,7 @@ test("the file behind a film or episode is asked for once, and again when an epi
   const calls = async (run) => { asked.length = 0; const result = await run(); return [result, [...asked]]; };
   // The details screen, then Play.
   let [film, first] = await calls(() => play(41, "movie"));
-  assert.equal(film.streamKind, "direct-file"); assert.deepEqual(first, ["get_vod_info"]);
+  assert.equal(film.streamKind, "direct-file"); assert.equal(film.opening, true); assert.deepEqual(first, ["get_vod_info"]);
   assert.deepEqual((await calls(() => play(41, "movie")))[1], []);
   assert.deepEqual((await calls(() => play("8:91:mkv", "episode")))[1], ["get_series_info"]);
   assert.deepEqual((await calls(() => play("8:91:mkv", "episode")))[1], []);
@@ -400,6 +410,14 @@ test("the file behind a film or episode is asked for once, and again when an epi
     const [none, triedFilm] = await calls(() => play(404, "movie"));
     assert.equal(none.status, 404); assert.equal(none.error, "Movie not found."); assert.deepEqual(triedFilm, ["get_vod_info"]);
   }
+  // The provider replaced the file by another type: the failed opening makes the next one ask again.
+  missing = true; opened.length = 0;
+  await play(41, "movie");
+  for (let i = 0; i < 100 && !opened.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  missing = false; extension = "mkv";
+  assert.deepEqual((await calls(() => play(41, "movie")))[1], ["get_vod_info"]);
+  assert.ok(opened.includes("movie/41.mp4 bytes=0-"));
 });
 
 test("YouTube playback without InnerTube falls back to the resolver and keeps stream URLs private", async (t) => {

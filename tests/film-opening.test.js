@@ -1,0 +1,259 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
+import express from 'express';
+import { createMediaService, parseRange } from '../server/media.js';
+import { frame, readFilmOpening } from '../server/film-opening.js';
+
+const KB = 1024, MB = 1024 * KB;
+const noise = (length, seed = 1) => { const out = Buffer.alloc(length); for (let i = 0, x = seed; i < length; i++) { x = (x * 1103515245 + 12345) >>> 0; out[i] = x >>> 16; } return out; };
+const box = (type, body, wide = false) => {
+  const head = Buffer.alloc(wide ? 16 : 8);
+  head.writeUInt32BE(wide ? 1 : 8 + body.length); head.write(type, 4, 'latin1');
+  if (wide) head.writeBigUInt64BE(BigInt(16 + body.length), 8);
+  return Buffer.concat([head, body]);
+};
+const element = (id, body) => {
+  const size = Buffer.alloc(8);
+  size.writeBigUInt64BE(BigInt(body.length) | (1n << 56n));
+  return Buffer.concat([Buffer.from(id, 'hex'), size, body]);
+};
+const same = async (response, bytes) => { const got = Buffer.from(await response.arrayBuffer()); assert.equal(got.length, bytes.length); assert.ok(got.equals(bytes)); };
+const number = value => { const out = Buffer.alloc(4); out.writeUInt32BE(value); return out; };
+
+const mp4 = ({ indexAt = 'front', index = 2 * MB, pictures = 3 * MB } = {}) => {
+  const ftyp = box('ftyp', Buffer.from('isom0000isom')), moov = box('moov', noise(index)), mdat = box('mdat', noise(pictures, 5), true);
+  return indexAt === 'front' ? Buffer.concat([ftyp, moov, mdat]) : Buffer.concat([ftyp, box('free', Buffer.alloc(8)), mdat, moov]);
+};
+const mkv = () => {
+  const cues = element('1c53bb6b', noise(40 * KB, 9)), cluster = element('1f43b675', noise(3 * MB, 5));
+  const seekHead = position => element('114d9b74', element('4dbb', Buffer.concat([element('53ab', Buffer.from('1c53bb6b', 'hex')), element('53ac', number(position))])));
+  const front = position => Buffer.concat([seekHead(position), element('1549a966', noise(200)), element('1654ae6b', noise(900))]);
+  const cuesAt = front(0).length + cluster.length;
+  return Buffer.concat([element('1a45dfa3', noise(30)), element('18538067', Buffer.concat([front(cuesAt), cluster, cues]))]);
+};
+
+/** Opens a file held in memory, 16 KB at a time, counting what is open. */
+function source(bytes, change = {}) {
+  const state = { opened: [], open: 0, most: 0, read: 0 };
+  state.connect = async from => {
+    state.opened.push(from); state.most = Math.max(state.most, ++state.open);
+    let closed = false;
+    const close = () => { if (!closed) { closed = true; state.open--; } };
+    return {
+      total: bytes.length, identity: 'same', ...(state.opened.length > 1 ? change : {}), close,
+      body: (async function* () { for (let at = from; at < bytes.length && !closed; at += 16 * KB) { state.read += Math.min(16 * KB, bytes.length - at); yield bytes.subarray(at, at + 16 * KB); } close(); })(),
+    };
+  };
+  return state;
+}
+async function read(bytes, { change, ...options } = {}) {
+  const file = source(bytes, change), got = new Map();
+  let start = null, end = null;
+  const rest = await readFilmOpening(file.connect, (position, chunk) => {
+    if (position !== end) { start = position; got.set(start, []); }
+    assert.ok(chunk.equals(bytes.subarray(position, position + chunk.length)));
+    got.get(start).push(chunk); end = position + chunk.length;
+  }, options);
+  const pieces = [...got].map(([from, chunks]) => [from, from + chunks.reduce((sum, chunk) => sum + chunk.length, 0)]);
+  return { file, pieces, rest };
+}
+
+test('an index at the front is read in one go, and the connection stays open where the pictures begin', async () => {
+  const film = mp4(), { file, pieces, rest } = await read(film);
+  assert.deepEqual(file.opened, [0]);
+  assert.equal(pieces.length, 1);
+  assert.ok(pieces[0][1] >= 2 * MB && pieces[0][1] < 2 * MB + 64 * KB);
+  assert.equal(rest.at, pieces[0][1]); assert.equal(file.open, 1);
+  const next = await rest.iterator.next();
+  assert.ok(next.value.equals(film.subarray(rest.at, rest.at + next.value.length)));
+  rest.connection.close(); assert.equal(file.open, 0);
+});
+
+test('an index at the end takes a second connection, opened after the first is closed', async () => {
+  for (const [name, film, indexAt] of [['MP4', mp4({ indexAt: 'end' }), 3 * MB], ['Matroska', mkv(), 3 * MB]]) {
+    const { file, pieces, rest } = await read(film);
+    assert.equal(rest, null, name); assert.equal(file.most, 1, name); assert.equal(file.open, 0, name);
+    assert.equal(pieces.length, 2, name);
+    // The least the player reads from any place it opens, so that it finds all of it here.
+    assert.deepEqual(pieces[0], [0, 512 * KB], name);
+    assert.ok(pieces[1][0] <= indexAt && pieces[1][0] % (64 * KB) === 0, name);
+    assert.ok(film.length - pieces[1][1] === 0, name);
+  }
+});
+
+test('what is not a film, is cut short, is too large or changes on the way is left to the player', async () => {
+  assert.deepEqual((await read(noise(2 * MB))).rest, null);
+  const broken = mp4().subarray(0, MB), short = await read(broken);
+  assert.equal(short.rest, null); assert.equal(short.file.open, 0);
+  for (const indexAt of ['front', 'end']) {
+    const large = await read(mp4({ indexAt, index: 2 * MB }), { maxBytes: MB });
+    assert.equal(large.rest, null); assert.equal(large.file.open, 0);
+    assert.ok(large.file.read < MB, 'its size is known before it is read');
+  }
+  for (const change of [{ total: 5 }, { identity: 'other' }]) await assert.rejects(read(mp4({ indexAt: 'end' }), { change }), /changed/);
+  await assert.rejects(readFilmOpening(async () => { throw new Error('refused'); }, () => {}), /refused/);
+});
+
+/** The relay in front of a provider that serves `state.bytes` slowly enough to see what is left open. */
+async function relay(t, bytes, options = {}) {
+  const state = { bytes, etag: '"one"', ranges: [], open: 0, partial: true };
+  const provider = http.createServer(async (req, res) => {
+    state.ranges.push(req.headers.range); state.open++;
+    let drained = () => {};
+    res.once('close', () => { state.open--; drained(); }).on('drain', () => drained());
+    const range = state.partial && parseRange(req.headers.range, state.bytes.length);
+    res.writeHead(range ? 206 : 200, { 'Content-Type': 'video/mp4', ETag: state.etag, ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${state.bytes.length}` } : {}) });
+    const end = range ? range.end + 1 : state.bytes.length;
+    for (let at = range ? range.start : 0; at < end && !res.destroyed; at += 64 * KB) {
+      if (state.stopAt && at >= state.stopAt) return;
+      if (!res.write(state.bytes.subarray(at, Math.min(end, at + 64 * KB)))) await new Promise(resolve => { drained = resolve; });
+    }
+    res.end();
+  });
+  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+  const original = http.request;
+  http.request = (url, options, callback) => original(new URL(`http://127.0.0.1:${provider.address().port}${url.pathname}`), { ...options, agent: false, lookup: undefined }, callback);
+  const service = createMediaService({ getProfileId: () => 'profile', getConnection: () => null, ...options }), app = express();
+  app.use((req, _res, next) => { req.user = { id: req.headers['x-viewer'] || 'viewer' }; next(); });
+  app.get('/play', (req, res) => {
+    const url = service.register(req, null, { url: 'http://203.0.113.10/film.mp4', kind: 'video', film: { fromStart: req.query.start === '0' } });
+    if (req.query.hang === undefined) res.json({ url });
+  });
+  app.get('/api/media/:token', service.handler);
+  app.delete('/api/media/:token', service.releaseHandler);
+  app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: 'unavailable' }));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    http.request = original; provider.closeAllConnections(); server.closeAllConnections();
+    await Promise.all([new Promise(resolve => provider.close(resolve)), new Promise(resolve => server.close(resolve))]);
+  });
+  const play = async (start = 0) => base + (await (await fetch(`${base}/play?start=${start}`)).json()).url;
+  const quiet = async () => { for (let i = 0; i < 100 && state.open; i++) await delay(10); return state.open; };
+  return { state, base, play, quiet };
+}
+async function opening(url, { have = '', encoding = 'br, gzip', viewer } = {}) {
+  const response = await fetch(`${url}?opening=${have}`, { headers: { 'Accept-Encoding': encoding, ...(viewer ? { 'x-viewer': viewer } : {}) } });
+  if (response.status !== 200) return { response };
+  const body = Buffer.from(await response.arrayBuffer()), length = body.readUInt32BE();
+  if (/json/.test(response.headers.get('content-type'))) return { response, about: JSON.parse(body) };
+  const about = JSON.parse(body.subarray(4, 4 + length)), pieces = [];
+  for (let at = 4 + length; at < body.length;) {
+    const position = body.readDoubleBE(at), size = body.readUInt32BE(at + 8);
+    pieces.push({ position, bytes: body.subarray(at + 12, at + 12 + size) }); at += 12 + size;
+  }
+  return { response, about, pieces, end: pieces.length ? pieces.at(-1).position + pieces.at(-1).bytes.length : 0 };
+}
+
+test('the player gets the index compressed, then plays on over the same provider connection', async t => {
+  const film = mp4(), { state, play, quiet } = await relay(t, film);
+  for (const [encoding, expected] of [['br, gzip', 'br'], ['gzip', 'gzip'], ['identity', null]]) {
+    state.ranges.length = 0;
+    const url = await play(), { response, about, pieces, end } = await opening(url, { encoding });
+    assert.equal(response.headers.get('content-encoding'), expected);
+    assert.equal(about.total, film.length); assert.equal(about.type, 'video/mp4');
+    assert.ok(Buffer.concat(pieces.map(piece => piece.bytes)).equals(film.subarray(0, end)));
+    assert.ok(end >= 2 * MB);
+    const next = await fetch(url, { headers: { Range: `bytes=${end}-` } });
+    assert.equal(next.status, 206);
+    assert.equal(next.headers.get('content-range'), `bytes ${end}-${film.length - 1}/${film.length}`);
+    assert.equal(next.headers.get('content-length'), String(film.length - end));
+    assert.equal(next.headers.get('x-csp-representation-id'), about.id);
+    await same(next, film.subarray(end));
+    assert.deepEqual(state.ranges, ['bytes=0-']);
+    // Later reads are plain ones, of the same file as far as the player can tell.
+    const later = await fetch(url, { headers: { Range: 'bytes=100-199' } });
+    assert.equal(later.headers.get('x-csp-representation-id'), about.id);
+    await same(later, film.subarray(100, 200));
+    assert.equal(await quiet(), 0);
+  }
+});
+
+// More than the connections between them can hold, so an unread one stays open.
+const long = mp4({ pictures: 24 * MB });
+test('playing from another place closes the waiting connection before opening its own', async t => {
+  const film = long, { state, play, quiet } = await relay(t, film);
+  const url = await play();
+  await opening(url);
+  assert.equal(state.open, 1);
+  await same((await fetch(url, { headers: { Range: 'bytes=4000000-4999999' } })), film.subarray(4000000, 5000000));
+  assert.equal(await quiet(), 0);
+  // Resuming a film never leaves one waiting.
+  const resumed = await play(4000);
+  await opening(resumed);
+  assert.equal(await quiet(), 0);
+});
+
+test('closing the film at any moment leaves nothing open at the provider', async t => {
+  const { state, base, play, quiet } = await relay(t, long);
+  // While the index is being read and nobody has asked for it yet.
+  state.stopAt = MB;
+  let url = await play();
+  while (!state.open) await delay(5);
+  await fetch(url, { method: 'DELETE' });
+  assert.equal(await quiet(), 0);
+  // While it is being sent.
+  url = await play();
+  const leaving = new AbortController(), asked = await fetch(`${url}?opening=`, { signal: leaving.signal });
+  assert.equal(asked.status, 200); assert.equal(state.open, 1);
+  leaving.abort();
+  assert.equal(await quiet(), 0);
+  // Before the player was even told the address.
+  const early = new AbortController(), pending = fetch(`${base}/play?start=0&hang=1`, { signal: early.signal });
+  while (!state.open) await delay(5);
+  early.abort(); await assert.rejects(pending);
+  assert.equal(await quiet(), 0);
+  // While the connection waits just before the first pictures.
+  state.stopAt = 0;
+  url = await play(); await opening(url);
+  assert.equal(state.open, 1);
+  await fetch(url, { method: 'DELETE' });
+  assert.equal(await quiet(), 0);
+});
+
+test('an index nobody comes for, or plays on from, does not keep the provider waiting', async t => {
+  const { state, play, quiet } = await relay(t, long, { openingWaitMs: 400 });
+  const url = await play();
+  while (!state.open) await delay(5);
+  assert.equal(await quiet(), 0);
+  assert.equal((await opening(url)).response.status, 204);
+  const collected = await play();
+  await opening(collected);
+  assert.equal(state.open, 1);
+  assert.equal(await quiet(), 0);
+});
+
+test('a player that reads the file by itself is served as before', async t => {
+  const film = mp4(), { state, play, quiet } = await relay(t, film);
+  const url = await play();
+  await same((await fetch(url, { headers: { Range: 'bytes=0-999' } })), film.subarray(0, 1000));
+  assert.equal(await quiet(), 0);
+  assert.equal((await opening(url)).response.status, 204, 'there is no second reading of the index');
+  // A provider that ignores ranges: nothing is read ahead.
+  state.partial = false;
+  assert.equal((await opening(await play())).response.status, 204);
+  assert.equal(await quiet(), 0);
+  // The index belongs to the viewer who pressed play.
+  state.partial = true;
+  assert.equal((await opening(await play(), { viewer: 'someone else' })).response.status, 404);
+});
+
+test('a player that still has this version of the file is not sent it again; a changed file is', async t => {
+  const { state, play, quiet } = await relay(t, mp4());
+  const first = await opening(await play(4000));
+  const again = await opening(await play(0), { have: first.about.version });
+  assert.equal(again.about.version, first.about.version); assert.equal(again.pieces, undefined);
+  assert.notEqual(again.about.id, first.about.id, 'each playback has its own identity for the file');
+  assert.equal(await quiet(), 0);
+  state.etag = '"two"';
+  const changed = await opening(await play(4000), { have: first.about.version });
+  assert.notEqual(changed.about.version, first.about.version); assert.ok(changed.pieces.length > 0);
+});
+
+test('a piece carries its place in the file, beyond 4 GB as well', () => {
+  const [head, bytes] = frame(6 * 1024 ** 3 + 7, Buffer.from('abc'));
+  assert.equal(head.length, 12); assert.equal(head.readDoubleBE(), 6 * 1024 ** 3 + 7); assert.equal(head.readUInt32BE(8), 3); assert.equal(bytes.toString(), 'abc');
+});

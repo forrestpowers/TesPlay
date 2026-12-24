@@ -2,9 +2,13 @@ import http from "node:http";
 import https from "node:https";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash, createHmac } from "node:crypto";
+import { PassThrough } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { constants, createBrotliCompress, createGzip } from "node:zlib";
 import { createAudioRemuxer } from "./audio-remux.js";
+import { frame, readFilmOpening } from "./film-opening.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -437,6 +441,9 @@ function heldPicture(req) {
   return { e: { "If-None-Match": value }, d: { "If-Modified-Since": value }, n: {} }[kind];
 }
 
+/** Which version of a file a player is reading: its ticket, address, length and the provider's validators. */
+const representationId = (token, item, total, headers) => 'mr1_' + createHash('sha256').update(`tesplay-proxy-v1\0${token}\0${item.url}\0${total}\0${headers.etag || ''}\0${headers['last-modified'] || ''}`).digest('base64url');
+
 export function createMediaService(ctx) {
   const remuxer = ctx.audioRemuxer || createAudioRemuxer();
   // Car mode: an optional transcoder service (server/transcoder-service.js),
@@ -498,8 +505,22 @@ export function createMediaService(ctx) {
     const id = `m_${randomBytes(24).toString("base64url")}`;
     resources.set(id, record);
     if (record.prefetchBytes && record.chunkBytes && record.url) record.head = prefetchHead(record);
+    if (record.film) openFilm(id, record, req.res);
     return `/api/media/${id}`;
   }
+  const socketKeeper = (item) => (socket) => {
+    // A pooled transport can serve many resources. Transfer ownership
+    // instead of adding a close listener and retaining every past segment.
+    const previous = socketOwners.get(socket);
+    if (previous !== item) previous?.sockets?.delete(socket);
+    item.sockets ??= new Set();
+    item.sockets.add(socket);
+    socketOwners.set(socket, item);
+    if (!watchedSockets.has(socket)) {
+      watchedSockets.add(socket);
+      socket.once("close", () => socketOwners.get(socket)?.sockets?.delete(socket));
+    }
+  };
   function authorizedResource(req) {
     let item;
     try {
@@ -564,6 +585,8 @@ export function createMediaService(ctx) {
       const currentHeaders = item.headers;
       if (item.spool) return spoolProxy(req, res, item, controller);
       if (item.live) return liveProxy(req, res, item, controller);
+      if (req.query.opening !== undefined) return await sendOpening(req, res, item);
+      if (item.opening && resumeFromOpening(req, res, item)) return;
       if (item.chunkBytes && item.kind !== "hls")
         return chunkedProxy(req, res, item, currentHeaders, controller);
       if (item.kind === "artwork" && req.method === "GET") held = heldPicture(req);
@@ -574,19 +597,7 @@ export function createMediaService(ctx) {
         // document. Read the complete bounded playlist even during a probe.
         ...(req.headers.range && item.kind !== "hls" ? { Range: req.headers.range } : {}),
       };
-      const retainSocket = (socket) => {
-        // A pooled transport can serve many resources. Transfer ownership
-        // instead of adding a close listener and retaining every past segment.
-        const previous = socketOwners.get(socket);
-        if (previous !== item) previous?.sockets?.delete(socket);
-        item.sockets ??= new Set();
-        item.sockets.add(socket);
-        socketOwners.set(socket, item);
-        if (!watchedSockets.has(socket)) {
-          watchedSockets.add(socket);
-          socket.once("close", () => socketOwners.get(socket)?.sockets?.delete(socket));
-        }
-      };
+      const retainSocket = socketKeeper(item);
       // Car mode: the transcoder opens the provider stream itself and returns a
       // lighter MPEG-TS stream (720p30 H.264, stereo AAC) that is relayed here.
       if (item.remux === "video" || item.remux === "vod") {
@@ -837,7 +848,7 @@ export function createMediaService(ctx) {
       // Providers may issue a fresh signed redirect for every range request.
       // Bind track selection to the owned source and file validators, rather
       // than its temporary transport URL, so probing and playback agree.
-      if (total && /^\d+$/.test(String(total))) res.setHeader('X-Csp-Representation-Id', 'mr1_' + createHash('sha256').update(`tesplay-proxy-v1\0${req.params.token}\0${item.url}\0${total}\0${upstream.headers.etag || ''}\0${upstream.headers['last-modified'] || ''}`).digest('base64url'));
+      if (total && /^\d+$/.test(String(total))) res.setHeader('X-Csp-Representation-Id', representationId(req.params.token, item, total, upstream.headers));
       res.status(upstream.statusCode).setHeader("Content-Type", contentType);
       for (const name of ["content-length", "content-range", "accept-ranges"])
         if (upstream.headers[name]) res.setHeader(name, upstream.headers[name]);
@@ -912,6 +923,100 @@ export function createMediaService(ctx) {
       res.destroy(error);
     }
   }
+  // How long an opened film waits for its player: to ask for the index, and then to play on from it.
+  const OPENING_WAIT_MS = ctx.openingWaitMs ?? 20000;
+  const versionKey = randomBytes(32);
+  /**
+   * Starts reading a film's index at the provider (see film-opening.js) while the answer that
+   * carries its address travels to the player, which asks for it next. A film played from the
+   * beginning also keeps that provider connection, which stands just before the first pictures.
+   */
+  function openFilm(token, item, answer) {
+    if (answer?.destroyed) return;
+    const controller = new AbortController(), pieces = new PassThrough();
+    let timer;
+    const opening = item.opening = {
+      pieces, rest: null,
+      wait() { clearTimeout(timer); timer = setTimeout(opening.close, OPENING_WAIT_MS); timer.unref?.(); },
+      hold() { clearTimeout(timer); },
+      close() { clearTimeout(timer); controller.abort(); item.controllers.delete(controller); if (item.opening === opening) item.opening = null; },
+    };
+    item.controllers ??= new Set();
+    item.controllers.add(controller);
+    controller.signal.addEventListener("abort", opening.close, { once: true });
+    // The viewer left before the player knew the address.
+    answer?.once("close", () => { if (!answer.writableFinished) opening.close(); });
+    opening.wait();
+    const open = async (from) => {
+      const upstream = await requestRemote(item.url, {
+        headers: { ...item.headers, Range: `bytes=${from}-` }, allowedPrivateHosts: item.allowedPrivateHosts,
+        timeout: 45000, signal: controller.signal, onSocket: socketKeeper(item),
+      });
+      upstream.on("error", () => {});
+      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(upstream.headers["content-range"] || ""));
+      const type = String(upstream.headers["content-type"] || "application/octet-stream"), total = Number(range?.[3]);
+      if (upstream.statusCode !== 206 || Number(range?.[1]) !== from || Number(range[2]) !== total - 1 || !MEDIA_TYPE.test(type)) {
+        upstream.destroy();
+        throw providerError("The provider did not send this film by range.", 502);
+      }
+      // The same file keeps its version when it is opened again under another ticket.
+      const version = createHmac("sha256", versionKey).update([item.url, total, upstream.headers.etag, upstream.headers["last-modified"]].join("\0")).digest("base64url");
+      return { total, type, upstream, version, identity: representationId(token, item, total, upstream.headers), body: upstream.iterator({ destroyOnReturn: false }), close: () => upstream.destroy() };
+    };
+    opening.about = new Promise((resolve) => {
+      readFilmOpening(async (from) => {
+        const connection = await open(from);
+        resolve({ total: connection.total, type: connection.type, id: connection.identity, version: connection.version });
+        return connection;
+      }, (position, bytes) => { for (const part of frame(position, bytes)) pieces.write(part); }).then(async (rest) => {
+        if (rest && item.film.fromStart && !controller.signal.aborted) {
+          await rest.iterator.return();
+          opening.rest = { ...rest.connection, at: rest.at };
+        } else rest?.connection.close();
+      }).catch(() => { if (!controller.signal.aborted) item.film.failed?.(); }).finally(() => { resolve(null); pieces.end(); });
+    });
+  }
+  /**
+   * Sends the player the index as openFilm reads it: a description, then the pieces. Only the
+   * description when the player has kept this version, and no content when there is no index.
+   */
+  async function sendOpening(req, res, item) {
+    const opening = item.opening, pieces = opening?.pieces;
+    if (pieces) opening.pieces = null;
+    const about = pieces ? await opening.about : null;
+    if (!about || item.opening !== opening) return res.status(204).end();
+    opening.hold();
+    // The player still has this very file's index, from its details or an earlier viewing.
+    if (req.query.opening === about.version) { opening.close(); return res.json(about); }
+    const description = Buffer.from(JSON.stringify(about)), length = Buffer.alloc(4);
+    length.writeUInt32BE(description.length);
+    // An index is mostly tables of slowly rising numbers: about a quarter of it is left.
+    const accepted = String(req.headers["accept-encoding"] || "");
+    const encoding = /\bbr\b/.test(accepted) ? "br" : /\bgzip\b/.test(accepted) ? "gzip" : null;
+    const packed = encoding === "br" ? createBrotliCompress({ params: { [constants.BROTLI_PARAM_QUALITY]: 4 } }) : encoding ? createGzip({ level: 5 }) : new PassThrough();
+    packed.write(length); packed.write(description);
+    res.vary("Accept-Encoding");
+    if (encoding) res.setHeader("Content-Encoding", encoding);
+    res.type("application/x-tesplay-opening");
+    await pipeline(pieces, packed, res).catch(opening.close);
+    if (opening.rest) opening.wait(); else opening.close();
+  }
+  /** Plays on from the connection openFilm left open, when that is exactly where the player reads next. */
+  function resumeFromOpening(req, res, item) {
+    const { rest, close } = item.opening;
+    if (!rest || rest.upstream.destroyed || req.method === "HEAD" || req.headers.range !== `bytes=${rest.at}-`) {
+      // The player reads elsewhere, and many providers allow one connection at a time.
+      close();
+      return false;
+    }
+    item.opening.rest = null;
+    item.opening.hold();
+    res.once("close", close);
+    rest.upstream.once("error", () => res.destroy());
+    res.status(206).set({ "Content-Type": rest.type, "Accept-Ranges": "bytes", "Content-Range": `bytes ${rest.at}-${rest.total - 1}/${rest.total}`, "Content-Length": String(rest.total - rest.at), "X-Csp-Representation-Id": rest.identity });
+    rest.upstream.pipe(res);
+    return true;
+  }
   const MEDIA_TYPE = /^(?:video\/|audio\/|application\/(?:octet-stream|mp4)(?:;|$))/i;
   /**
    * Fetch the first bytes of a chunked resource as soon as it is registered. The player asks for
@@ -978,7 +1083,7 @@ export function createMediaService(ctx) {
     let written = false;
     const begin = (contentType, etag, lastModified) => {
       const end = Math.min(requestedEnd ?? total - 1, total - 1);
-      res.setHeader('X-Csp-Representation-Id', 'mr1_' + createHash('sha256').update(`tesplay-proxy-v1\0${req.params.token}\0${item.url}\0${total}\0${etag || ''}\0${lastModified || ''}`).digest('base64url'));
+      res.setHeader('X-Csp-Representation-Id', representationId(req.params.token, item, total, { etag, 'last-modified': lastModified }));
       res.status(206).set({ "Content-Type": contentType, "Accept-Ranges": "bytes", "Content-Range": `bytes ${start}-${end}/${total}`, "Content-Length": String(end - start + 1) });
       if (req.method === "HEAD") { res.end(); return false; }
       written = true;

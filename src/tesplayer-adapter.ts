@@ -153,7 +153,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     }
     if (p.type !== 'hls' && kind === 'direct-file') {
       // The engine opens the same file next, and again after each seek: keep its index (see kept-files.ts).
-      if(!fileTracks){const file=audio || url;files.keep(file);const catalogue=await discoverAudioTracks(file,audio?'sound':'picture',operationSignal,files.fetch).finally(()=>files.settle(file)).catch(reason=>{operationSignal.throwIfAborted();if(reason instanceof AccessSessionExpiredError)throw reason;return {tracks:[],representationId:null};});fileTracks=catalogue.tracks;representationId=catalogue.representationId || undefined;}
+      if(!fileTracks){const file=audio || url;files.keep(file);if(p.opening)await files.open(file,operationSignal);const catalogue=await discoverAudioTracks(file,audio?'sound':'picture',operationSignal,files.fetch).finally(()=>files.settle(file)).catch(reason=>{operationSignal.throwIfAborted();if(reason instanceof AccessSessionExpiredError)throw reason;return {tracks:[],representationId:null};});fileTracks=catalogue.tracks;representationId=catalogue.representationId || undefined;}
       tracks = fileTracks;
     } else if (!tracks.length) tracks = [{id:'default-audio',kind:'audio',codec:'aac',language:null,label:'Default audio',default:true,forced:false,selector:{kind:'endpoint',resourceId:audio?'sound':'picture'}}];
     if (useDefaults && p.settings?.audioTrackId === undefined) audioId = preferredLanguageTrack(tracks, (playback.defaults || defaultPlayerPreferences).audioLanguage)?.id || audioId;

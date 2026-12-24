@@ -13,6 +13,10 @@ function moduleUrl(path, replacements = {}) {
 const { keepFiles, MAX_KEPT_BYTES } = await import(moduleUrl('../src/kept-files.ts', { './api': moduleUrl('../src/api.ts') }));
 globalThis.location ??= { origin: 'https://tesplay.test', href: 'https://tesplay.test/' };
 
+// The film opened last is remembered for ten minutes; the tests do not wait for that.
+const startTimer = globalThis.setTimeout;
+globalThis.setTimeout = (...options) => startTimer(...options).unref();
+
 const url = 'https://tesplay.test/api/media/film';
 const identity = letter => 'mr1_' + letter.repeat(43);
 const content = (length = 100_000, seed = 7) => Uint8Array.from({ length }, (_, index) => (index * seed + (index >> 8)) & 255);
@@ -153,4 +157,107 @@ test('what is kept of one file stays within its limit', async () => {
   assert.equal((await ask(files.fetch, 'bytes=0-')).headers.get('content-length'), String(MAX_KEPT_BYTES));
   await ask(files.fetch, `bytes=${MAX_KEPT_BYTES}-`);
   assert.equal(requests, 2);
+});
+
+const part = (position, bytes) => { const out = Buffer.alloc(12 + bytes.length); out.writeDoubleBE(position); out.writeUInt32BE(bytes.length, 8); out.set(bytes, 12); return out; };
+/** A film whose server reads the index ahead: `pieces` are byte ranges of it, sent `step` bytes at a time. */
+function readAhead(pieces, { version = 'v1', step = 700, cut = Infinity } = {}) {
+  const film = server(), file = film.fetch;
+  Object.assign(film, { version, asked: [], answer: null });
+  film.fetch = async (input, init) => {
+    const asked = new URL(String(input)).searchParams.get('opening');
+    if (asked === null) return file(input, init);
+    film.asked.push(asked);
+    if (film.answer) return film.answer(init);
+    const about = { total: film.bytes.length, type: 'video/mp4', id: film.id, version: film.version };
+    if (asked === film.version) return Response.json(about);
+    const description = Buffer.from(JSON.stringify(about)), length = Buffer.alloc(4);
+    length.writeUInt32BE(description.length);
+    const body = Buffer.concat([length, description, ...pieces.map(([start, end]) => part(start, film.bytes.subarray(start, end)))]).subarray(0, cut);
+    let at = 0;
+    return new Response(new ReadableStream({ pull(controller) { controller.enqueue(new Uint8Array(body.subarray(at, at += step))); if (at >= body.length) controller.close(); } }), { headers: { 'content-type': 'application/x-tesplay-opening' } });
+  };
+  return film;
+}
+const alive = new AbortController().signal;
+
+test('the index the server read ahead answers every read of it; the rest comes from the server', async () => {
+  for (const step of [1, 13, 700, 100_000]) {
+    const film = readAhead([[0, 3000], [3000, 5000], [90_000, 100_000]], { step, version: `steps of ${step}` }), files = keepFiles(film.fetch);
+    files.keep(url); await files.open(url, alive); files.settle(url);
+    for (const [range, start, end] of [['bytes=0-', 0, 5000], ['bytes=2990-3009', 2990, 3010], ['bytes=95000-', 95_000, 100_000]]) {
+      const answer = await ask(files.fetch, range);
+      assert.equal(answer.headers.get('content-range'), `bytes ${start}-${end - 1}/100000`);
+      assert.equal(answer.headers.get('x-csp-representation-id'), film.id);
+      assert.deepEqual(Buffer.from(await answer.arrayBuffer()), Buffer.from(film.bytes.subarray(start, end)));
+    }
+    assert.equal(film.requests.length, 0);
+    await take(await ask(files.fetch, 'bytes=5000-'), 1000);
+    assert.deepEqual(film.requests.map(request => request.range), ['bytes=5000-']);
+  }
+});
+
+test('opening the same film again takes only the word that it has not changed', async () => {
+  const film = readAhead([[0, 5000]], { version: 'first' }), details = keepFiles(film.fetch);
+  details.keep(url); await details.open(url, alive); details.settle(url); details.release();
+  film.id = identity('c');
+  const player = keepFiles(film.fetch);
+  player.keep(url); await player.open(url, alive); player.settle(url);
+  assert.equal(film.asked.at(-1), 'first');
+  const answer = await ask(player.fetch, 'bytes=0-');
+  assert.equal(answer.headers.get('x-csp-representation-id'), identity('c'), 'under the identity of this playback');
+  assert.deepEqual(Buffer.from(await answer.arrayBuffer()), Buffer.from(film.bytes.subarray(0, 5000)));
+  // Replaced at the provider in the meantime: the new one is used, and none of the old.
+  film.bytes = content(100_000, 11); film.version = 'second';
+  const later = keepFiles(film.fetch);
+  later.keep(url); await later.open(url, alive); later.settle(url);
+  assert.deepEqual(Buffer.from(await (await ask(later.fetch, 'bytes=0-')).arrayBuffer()), Buffer.from(film.bytes.subarray(0, 5000)));
+  assert.equal(film.requests.length, 0);
+  // Found to have changed during playback: not offered for the next opening either.
+  film.id = identity('d');
+  await (await ask(later.fetch, 'bytes=50000-')).body.cancel();
+  await keepOpen(film);
+  assert.equal(film.asked.at(-1), '');
+});
+async function keepOpen(film) { const files = keepFiles(film.fetch); files.keep(url); await files.open(url, alive); return files; }
+
+test('an answer that is missing, cut short or something else leaves the file to be read as usual', async () => {
+  const cases = {
+    'nothing read ahead': film => { film.answer = async () => new Response(null, { status: 204 }); },
+    'a refusal': film => { film.answer = async () => Response.json({ error: 'expired' }, { status: 404 }); },
+    'a sign-in page': film => { film.answer = async () => new Response('<html>', { headers: { 'content-type': 'text/html' } }); },
+    'a failed connection': film => { film.answer = async () => { throw new TypeError('network'); }; },
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    const film = readAhead([[0, 5000]], { version: name }); change(film);
+    const files = await keepOpen(film);
+    assert.deepEqual(await take(await ask(files.fetch, 'bytes=0-'), 1000), Buffer.from(film.bytes.subarray(0, 1000)), name);
+    assert.equal(film.requests.length, 1, name);
+  }
+  // Ended inside the second piece: the first is used, the rest is read from the file.
+  const film = readAhead([[0, 2000], [2000, 5000]], { version: 'cut', cut: 3000 }), files = await keepOpen(film);
+  assert.equal((await ask(files.fetch, 'bytes=0-')).headers.get('content-length'), '2000');
+  await take(await ask(files.fetch, 'bytes=2000-'), 1000);
+  assert.equal(film.requests.length, 1);
+  await keepOpen(film);
+  assert.notEqual(film.asked.at(-1), 'cut', 'only a complete index is kept for the next opening');
+});
+
+test('a read-ahead index that stops arriving is given up on, and closing the film ends it at once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const film = readAhead([[0, 5000]], { version: 'silent' });
+  let ended = 0;
+  film.answer = async init => new Response(new ReadableStream({ start(controller) { init.signal.addEventListener('abort', () => { ended++; controller.error(init.signal.reason); }); } }), { headers: { 'content-type': 'application/x-tesplay-opening' } });
+  const waiting = keepOpen(film);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(10_000);
+  await waiting;
+  assert.equal(ended, 1);
+  const files = keepFiles(film.fetch), closing = new AbortController();
+  files.keep(url);
+  const opening = files.open(url, closing.signal);
+  await new Promise(resolve => setImmediate(resolve));
+  closing.abort(new DOMException('Closed', 'AbortError'));
+  await assert.rejects(opening, { name: 'AbortError' });
+  assert.equal(ended, 2);
 });
