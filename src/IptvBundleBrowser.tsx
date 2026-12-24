@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, CalendarClock, Film, LayoutGrid, Radio, Search, Star, Tv } from 'lucide-react';
 import { api, errorMessage } from './api';
@@ -8,6 +8,7 @@ import { readDevicePreference, writeDevicePreference } from './device-preference
 import LiveGuide from './LiveGuide';
 import { bundleIptvCategories, bundleIptvItems, isIptv, supportsIptvKind } from './iptv-library';
 import type { IptvCategory } from './iptv-library';
+import { useStableCallback } from './stable-callback';
 import type { CatalogResult } from './library-browser';
 import type { Connection, Library, MediaItem, Starred } from './types';
 
@@ -62,9 +63,9 @@ export default function IptvBundleBrowser({ connections: allConnections, library
   },[allConnections,kind,category,query,page,refresh]);
   const choose = (value:IptvCategory | null) => {setCategory(value);setPage(1);};
   const changeKind = (value:string) => {setKind(value);setCategory(null);setCategoryResults({});setDraft('');setPage(1);};
-  const items = bundleIptvItems(results), categories = bundleIptvCategories(categoryResults);
+  const items = useMemo(() => bundleIptvItems(results),[results]), categories = useMemo(() => bundleIptvCategories(categoryResults),[categoryResults]);
+  const open = useStableCallback((item:MediaItem) => item.type === 'series' ? setParent(item) : onOpen(item));
   if (parent) return renderParent(parent, () => setParent(null));
-  const open = (item:MediaItem) => item.type === 'series' ? setParent(item) : onOpen(item);
   return <div className="library-layout">
     <aside className="library-sidebar" aria-label="IPTV bundle categories">{!lockKind && <><div className="sidebar-label">IPTV · {connections.length} {connections.length === 1 ? 'connection' : 'connections'}</div>
       {kinds.filter(([id]) => connections.some(c => c.type === 'xtream' && (id === 'live' || c.onDemand) && (!c.access || c.access.kinds.includes(id)) || c.type === 'm3u' && id === 'live' && (!c.access || c.access.kinds.includes(id)))).map(([id,title,Icon]) => <button key={id} className={`sidebar-link ${kind === id ? 'selected' : ''}`} onClick={() => changeKind(id)}><Icon size={18}/>{title}</button>)}</>}

@@ -12,20 +12,23 @@ import { filterYouTubeItems } from './youtube-visibility';
 import type { CatalogResult, LibraryMode } from './library-browser';
 import { isIptv } from './iptv-library';
 import IptvBundleBrowser from './IptvBundleBrowser';
+import { useStableCallback } from './stable-callback';
 type Props = {connections:Connection[];library:Library;hideYouTubeShorts?:boolean;onOpen:(i:MediaItem)=>void;onBrowseSeries?:(i:MediaItem)=>void;onFavorite:(i:MediaItem)=>void;onStar:(s:Starred)=>void;onConnect:()=>void;onYouTube:()=>void;onGuide:(i:MediaItem)=>void;query:string};
 const kinds=[['live','Live TV',Radio],['movie','Movies',Film],['series','TV shows',Tv]] as const;
-const saved=(library:Library,item:MediaItem)=>[...library.favorites,...(library.queue||[])].some(i=>itemKey(i)===itemKey(item));
-const progress=(library:Library,item:MediaItem)=>{const p=library.progress.find(p=>itemKey(p.item)===itemKey(item));return p&&p.duration?p.seconds/p.duration*100:undefined;};
 const starred=(library:Library,s:Starred)=>library.stars?.some(x=>x.connectionId===s.connectionId&&x.kind===s.kind&&x.id===s.id)||false;
 function StarsButton({value,props}:{value:Starred;props:Props}) {const selected=starred(props.library,value);return <button className={`category-star icon-button ${selected?'selected':''}`} aria-label={`${selected?'Unstar':'Star'} ${value.title}`} aria-pressed={selected} onClick={()=>props.onStar(value)}><Star size={16} fill={selected?'currentColor':'none'}/></button>;}
 function Grid({items:rawItems,props,onOpen}:{items:MediaItem[];props:Props;onOpen?:(i:MediaItem)=>void}) {
   const details=useContext(MediaDetailsContext);
   const items=filterYouTubeItems(rawItems,props.hideYouTubeShorts||false,props.connections,props.library.progress);
+  const {favorites,queue,progress:watched}=props.library;
+  const saved=useMemo(()=>new Set([...favorites,...(queue||[])].map(itemKey)),[favorites,queue]);
+  const watchedPercent=useMemo(()=>new Map(watched.map(p=>[itemKey(p.item),p.duration?p.seconds/p.duration*100:undefined])),[watched]);
+  const progress=(item:MediaItem)=>watchedPercent.get(itemKey(item));
   if(items.length && items.every(i=>i.type==='episode')) {
     const seasons=episodeSeasons(items);
-    return <div className="episode-seasons">{seasons.map(season=><section key={season}><h2>Season {season}</h2><div className="episode-grid">{episodesForSeason(items,season).map((item,index)=><div key={itemKey(item)} className="episode-tile"><button className={`episode-number ${item.watched||(progress(props.library,item)||0)>=97?'watched':''}`} title={item.title} aria-label={`Play episode ${item.episodeNumber??index+1}: ${item.title}`} onClick={()=>(onOpen||props.onOpen)(item)}><span>{item.episodeNumber??index+1}</span>{(item.watched||(progress(props.library,item)||0)>=97)&&<small aria-label="Watched">✓</small>}</button>{details&&<button className="episode-info icon-button" aria-label={`Information about ${item.title}`} onClick={()=>details.onDetails(item)}><Info size={16}/></button>}</div>)}</div></section>)}</div>;
+    return <div className="episode-seasons">{seasons.map(season=><section key={season}><h2>Season {season}</h2><div className="episode-grid">{episodesForSeason(items,season).map((item,index)=><div key={itemKey(item)} className="episode-tile"><button className={`episode-number ${item.watched||(progress(item)||0)>=97?'watched':''}`} title={item.title} aria-label={`Play episode ${item.episodeNumber??index+1}: ${item.title}`} onClick={()=>(onOpen||props.onOpen)(item)}><span>{item.episodeNumber??index+1}</span>{(item.watched||(progress(item)||0)>=97)&&<small aria-label="Watched">✓</small>}</button>{details&&<button className="episode-info icon-button" aria-label={`Information about ${item.title}`} onClick={()=>details.onDetails(item)}><Info size={16}/></button>}</div>)}</div></section>)}</div>;
   }
-  return <div className="catalog-grid source-grid">{items.map(item=><div key={itemKey(item)}><Card item={item} onOpen={onOpen||props.onOpen} onFavorite={props.onFavorite} saved={saved(props.library,item)} progress={progress(props.library,item)}/>{item.type==='live'&&item.providerType==='xtream'&&<button className="text-button program-button" onClick={()=>props.onGuide(item)}><Clock size={14}/>Program guide</button>}</div>)}</div>;}
+  return <div className="catalog-grid source-grid">{items.map(item=><div key={itemKey(item)}><Card item={item} onOpen={onOpen||props.onOpen} onFavorite={props.onFavorite} saved={saved.has(itemKey(item))} progress={progress(item)}/>{item.type==='live'&&item.providerType==='xtream'&&<button className="text-button program-button" onClick={()=>props.onGuide(item)}><Clock size={14}/>Program guide</button>}</div>)}</div>;}
 function SearchBox({query,onChange,children}:{query:string;onChange:(s:string)=>void;children?:React.ReactNode}) {return <div className="library-search"><div className="inline-search"><Search size={18}/><input aria-label="Search this library" value={query} placeholder="Search this library…" onChange={e=>onChange(e.target.value)}/></div>{children}</div>;}
 
 export function SourceBrowser({connection:c,initialParent,initialKind='all',initialCategory='',props,onBack}:{connection:Connection;initialParent?:MediaItem;initialKind?:string;initialCategory?:string;props:Props;onBack?:()=>void}) {
@@ -46,7 +49,7 @@ export function SourceBrowser({connection:c,initialParent,initialKind='all',init
     return()=>controller.abort();
   },[c.id,kind,parent?.id,category,query,page,tokens,refresh]);
   const choose=(id:string)=>{setCategory(id);setPage(1);setTokens([]);};
-  const open=(item:MediaItem)=>{if(props.onBrowseSeries&&(item.type==='series'||item.type==='folder'&&!!item.seriesId)){props.onBrowseSeries(item);return;}if(item.type==='folder'||item.type==='series'){setFolders(f=>[...f,item]);choose('');setDraft('');}else props.onOpen(item);};
+  const open=useStableCallback((item:MediaItem)=>{if(props.onBrowseSeries&&(item.type==='series'||item.type==='folder'&&!!item.seriesId)){props.onBrowseSeries(item);return;}if(item.type==='folder'||item.type==='series'){setFolders(f=>[...f,item]);choose('');setDraft('');}else props.onOpen(item);});
   const visibleItems=filterYouTubeItems(result.items,props.hideYouTubeShorts||false,props.connections,props.library.progress);
   const ordered=[...categories].sort((a,b)=>Number(starred(props.library,{connectionId:c.id,kind:'category',id:b.id,title:b.name}))-Number(starred(props.library,{connectionId:c.id,kind:'category',id:a.id,title:a.name}))||a.name.localeCompare(b.name));
   return <div className="library-layout">

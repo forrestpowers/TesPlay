@@ -217,6 +217,10 @@ export class GlassOptics {
   private schedule() {
     // Nothing to draw on once every surface has lost its graphics context.
     if (this.disposed || this.frame || !this.surfaces.some(surface => surface.live)) return;
+    // Behind the player nobody sees the bar, and drawing it there (a saved position changes the
+    // page every 10 seconds) costs video frames. Closing the player changes the page once more,
+    // and everything put off until then is drawn.
+    if (document.querySelector('.player-modal[open]')) return;
     // `now` is when the frame began; scroll steps heard in this frame are stamped later than it.
     this.frame = requestAnimationFrame(now => {
       this.frame = 0; const r = this.root.getBoundingClientRect(), key = [r.x, r.y, r.width, r.height].join(',');

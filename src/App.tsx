@@ -31,6 +31,7 @@ import type {
   PlaybackSettings,
 } from "./types";
 import useProfileLibrary from "./useProfileLibrary";
+import { useStableCallback } from "./stable-callback";
 import useAccountPreferences from "./useAccountPreferences";
 import { filterLibraryForYouTubeVisibility, filterYouTubeItems, visibleQueueNeighbors } from "./youtube-visibility";
 import { forgetKeptPages } from "./youtube-pages";
@@ -496,6 +497,9 @@ export default function App() {
     [signedIn, playerIdentity, saveLibraryProgress],
   );
   useEffect(()=>{setControllerRoom("");setRoomId("");setScreenPaired(false);},[auth?.user?.id,auth?.activeProfileId]);
+  // The same functions on every render, so the cards on a page are not all drawn again with it.
+  const openItem = useStableCallback(open), inspectItem = useStableCallback(inspect);
+  const cardActions = useMemo(() => ({ onDetails: inspectItem, onPlay: openItem }), [inspectItem, openItem]);
   function inspect(item:MediaItem) {seriesOpenRequest.current?.abort();setDetails(item);}
   function open(item: MediaItem, settings:PlaybackSettings = {}) {
     seriesOpenRequest.current?.abort();
@@ -571,7 +575,7 @@ export default function App() {
         <div key={itemKey(item)}>
           <Card
             item={item}
-            onOpen={open}
+            onOpen={openItem}
             onFavorite={favorite}
             saved={favorites.has(itemKey(item))}
             progress={progressFor(item)}
@@ -654,9 +658,9 @@ export default function App() {
       />
       </Suspense>
     );
-  if(remoteMode)return <><Suspense fallback={opening}><Remote hideYouTubeShorts={hideYouTubeShorts} key={auth.activeProfileId} auth={auth} onAuth={setAuth} onExit={exitRemote} onSessionLost={reloadAuth} room={activeRemoteRoom} setRoom={setControllerRoom} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} onStar={star} onAddQueue={item=>updateQueue('add',item)} onClearQueue={()=>updateQueue('clear')} onRemoveQueue={item=>updateQueue('remove',item)} onReloadLibrary={loadLibrary}/></Suspense>{toast&&<div className="toast" role="status">{toast}</div>}</>;
+  if(remoteMode)return <><Suspense fallback={opening}><Remote hideYouTubeShorts={hideYouTubeShorts} key={auth.activeProfileId} auth={auth} onAuth={setAuth} onExit={exitRemote} onSessionLost={reloadAuth} room={activeRemoteRoom} setRoom={setControllerRoom} connections={connections} library={rawLibrary} onOpen={openItem} onFavorite={favorite} onStar={star} onAddQueue={item=>updateQueue('add',item)} onClearQueue={()=>updateQueue('clear')} onRemoveQueue={item=>updateQueue('remove',item)} onReloadLibrary={loadLibrary}/></Suspense>{toast&&<div className="toast" role="status">{toast}</div>}</>;
   return (
-    <MediaDetailsContext.Provider value={{onDetails:inspect,onPlay:open}}><div className="app-shell" data-navigation-overlay={view === "home" && !searchOpen && !controllerRoom}>
+    <MediaDetailsContext.Provider value={cardActions}><div className="app-shell" data-navigation-overlay={view === "home" && !searchOpen && !controllerRoom}>
       {controllerRoom&&<div className="remote-casting-bar" role="status"><Smartphone size={16}/><span>Select a video to play on your paired screen</span><button className="text-button" onClick={()=>navigate('remote')}>Controls</button><button className="text-button" onClick={()=>setControllerRoom('')}>Disconnect</button></div>}
       <Navigation view={view} phone={phone} signedIn={signedIn} searchOpen={searchOpen} profileOpen={profileOpen} hidden={hiddenDestinations} onNavigate={navigate}
         onSearch={()=>{setSearchOpen(value=>!value);if(searchOpen){setSearch('');setQuery('');}}}
@@ -684,12 +688,12 @@ export default function App() {
         </div>
       )}
       <main>
-        {searchOpen&&query&&<Suspense fallback={<Busy label="Searching your libraries…"/>}><GlobalSearch hideYouTubeShorts={hideYouTubeShorts} key={auth.activeProfileId} query={query} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} onChannel={(c,channel)=>{browse(c);setYouTubeChannel(channel);setSearchOpen(false);setSearch('');setQuery('');}}/></Suspense>}
+        {searchOpen&&query&&<Suspense fallback={<Busy label="Searching your libraries…"/>}><GlobalSearch hideYouTubeShorts={hideYouTubeShorts} key={auth.activeProfileId} query={query} connections={connections} library={rawLibrary} onOpen={openItem} onFavorite={favorite} onChannel={(c,channel)=>{browse(c);setYouTubeChannel(channel);setSearchOpen(false);setSearch('');setQuery('');}}/></Suspense>}
         <div hidden={searchOpen&&!!query}>
         {view === "home" && (
           <Suspense fallback={<Busy label="Loading your home…" />}>
             <Home hideYouTubeShorts={hideYouTubeShorts} cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} key={auth?.activeProfileId || "preview"} connections={connections} library={rawLibrary} signedIn={signedIn} query={query} connectionsReady={connectionsReady} connectionsError={connectionsError} onReloadConnections={reloadConnections} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"} homeLayout={preferencesReady ? preferences.homeLayout : undefined} onHomeLayout={updateHomeLayout}
-              onOpen={open} onFavorite={favorite} onDetails={inspect} onConnect={connect} onNavigate={navigate}
+              onOpen={openItem} onFavorite={favorite} onDetails={inspectItem} onConnect={connect} onNavigate={navigate}
               onBrowse={(c, parent, nextKind, channel, category) => { browse(c); if (parent) open(parent); else if (nextKind) setKind(nextKind); if(channel) setYouTubeChannel(channel);if(c.type === 'youtube' && nextKind === 'live')setYouTubeLive(true);if(category)setBrowseCategory(category); }} />
           </Suspense>
         )}
@@ -709,7 +713,7 @@ export default function App() {
         )}
         {["movies","series","live","catalog"].includes(view) && (
           <Suspense fallback={<Busy label="Loading your libraries…"/>}>
-            <LibraryBrowser hideYouTubeShorts={hideYouTubeShorts} key={`${auth.activeProfileId}:${view}:${selectedConnection?.id||"all"}`} mode={view as "movies"|"series"|"live"|"catalog"} selectedConnection={selectedConnection} initialParent={browseParent} initialKind={kind} initialCategory={browseCategory} connections={connections} library={rawLibrary} query={query} onOpen={open} onFavorite={favorite} onStar={star} onConnect={()=>navigate("connections")} onYouTube={()=>navigate("apps")} onGuide={guide}/>
+            <LibraryBrowser hideYouTubeShorts={hideYouTubeShorts} key={`${auth.activeProfileId}:${view}:${selectedConnection?.id||"all"}`} mode={view as "movies"|"series"|"live"|"catalog"} selectedConnection={selectedConnection} initialParent={browseParent} initialKind={kind} initialCategory={browseCategory} connections={connections} library={rawLibrary} query={query} onOpen={openItem} onFavorite={favorite} onStar={star} onConnect={()=>navigate("connections")} onYouTube={()=>navigate("apps")} onGuide={guide}/>
           </Suspense>
         )}
         {view === "list" && (
@@ -771,7 +775,7 @@ export default function App() {
                   <div key={itemKey(entry.item)}>
                     <Card
                       item={entry.item}
-                      onOpen={open}
+                      onOpen={openItem}
                       onFavorite={favorite}
                       saved={favorites.has(itemKey(entry.item))}
                       progress={entry.duration > 0 ? (entry.seconds / entry.duration) * 100 : undefined}
@@ -830,7 +834,7 @@ export default function App() {
         )}
         {view === "apps" && (
           <Suspense fallback={<Busy label="Loading YouTube…" />}>
-            <YouTubeHub key={auth.activeProfileId || "preview"} hideYouTubeShorts={hideYouTubeShorts} cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"} onReloadConnections={reloadConnections}
+            <YouTubeHub key={auth.activeProfileId || "preview"} hideYouTubeShorts={hideYouTubeShorts} cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} connections={connections} library={rawLibrary} onOpen={openItem} onFavorite={favorite} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"} onReloadConnections={reloadConnections}
               onConnect={() => connect(connections.some(c => c.type === "youtube") ? undefined : "youtube")} initialConnectionId={selectedConnection?.type === "youtube" ? selectedConnection.id : undefined} initialChannel={youtubeChannel} initialLive={youtubeLive} onStar={star} onClearQueue={()=>void updateQueue("clear").catch(e=>showToast(errorMessage(e)))} onRemoveQueue={item=>void updateQueue("remove",item).catch(e=>showToast(errorMessage(e)))} />
           </Suspense>
         )}

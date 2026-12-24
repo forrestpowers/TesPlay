@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   X,
@@ -150,7 +150,8 @@ function CardArtwork({ src, item, fallback }: { src: string; item: MediaItem; fa
     onLoad={({ currentTarget: { naturalWidth, naturalHeight } }) => { if (naturalWidth === STAND_IN.width && naturalHeight === STAND_IN.height) standIns.set(src, round + 1); }} />;
 }
 
-export function Card({
+/** Drawn again only when something on it changed: typing in a search box or saving the position of a playing video passes by every card on the page. */
+export const Card = memo(function Card({
   item,
   onOpen,
   onFavorite,
@@ -251,7 +252,7 @@ export function Card({
       </div>
     </article>
   );
-}
+});
 export function Row({
   title,
   subtitle,
