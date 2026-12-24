@@ -5,6 +5,8 @@ import {
   createHash,
   createCipheriv,
   createDecipheriv,
+  createHmac,
+  hkdfSync,
 } from "node:crypto";
 import { promisify } from "node:util";
 import { mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
@@ -94,11 +96,32 @@ export function loadEncryptionKey(dataDir, providedKey) {
 }
 
 export function encryptJSON(value, key, scope) {
-  const nonce = randomBytes(12);
+  return sealText(JSON.stringify(value), key, scope, randomBytes(12));
+}
+
+/** The key for the nonces of `encryptStableJSON`, separate from the encryption key it is made from. */
+export const stableNonceKey = (key) => Buffer.from(hkdfSync("sha256", key, "", "tesplay:stable-nonce:v1", 32));
+
+/**
+ * Encrypts like `encryptJSON`, except that the same value always gives the same text, so an
+ * address made from it stays the same. `decryptJSON` opens both.
+ *
+ * AES-GCM is only unsafe when one nonce is used for two different texts. Here the nonce is a
+ * keyed hash of the scope and the text itself: the same nonce comes back only for the same text,
+ * which gives the same result again and reveals nothing but that it is the same. Two different
+ * texts share a nonce no more often than two random nonces are equal. Without the nonce key a
+ * nonce cannot be used to test guesses of the text.
+ */
+export function encryptStableJSON(value, key, nonceKey, scope) {
+  const text = JSON.stringify(value);
+  return sealText(text, key, scope, createHmac("sha256", nonceKey).update(`${scope}\0${text}`).digest().subarray(0, 12));
+}
+
+function sealText(text, key, scope, nonce) {
   const cipher = createCipheriv("aes-256-gcm", key, nonce);
   cipher.setAAD(Buffer.from(scope));
   const encrypted = Buffer.concat([
-    cipher.update(JSON.stringify(value), "utf8"),
+    cipher.update(text, "utf8"),
     cipher.final(),
   ]);
   return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString(

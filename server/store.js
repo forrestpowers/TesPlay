@@ -10,6 +10,8 @@ import { categoryLoaded, isIptv } from './iptv-selection.js';
 import {
   loadEncryptionKey,
   encryptJSON,
+  encryptStableJSON,
+  stableNonceKey,
   decryptJSON,
   encryptBytes,
   decryptBytes,
@@ -48,6 +50,7 @@ function validHomeLayout(value) {
 export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const key = loadEncryptionKey(dataDir, encryptionKey);
+  const mediaNonceKey = stableNonceKey(key);
   const dbPath = resolve(dataDir, "aperture.sqlite");
   const db = new DatabaseSync(dbPath);
   chmodSync(dbPath, 0o600);
@@ -373,9 +376,11 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     deleteCatalogParts(connectionId, resource, from = 0) {
       deleteParts.run(connectionId, resource, from);
     },
+    // The same picture for the same viewer gets the same address every time, also after a
+    // restart, so the browser can keep it. Only artwork is sealed; playback tickets are random.
     sealMedia(value) {
       const sealed = Buffer.from(
-        encryptJSON(value, key, "media-resource:v1"),
+        encryptStableJSON(value, key, mediaNonceKey, "media-resource:v1"),
         "base64",
       ).toString("base64url");
       if (sealed.length > 20_000)

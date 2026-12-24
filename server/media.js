@@ -407,6 +407,36 @@ export async function openSteadyRange(url, { headers = {}, from, to, allowedPriv
   return { response: first.response, chunks: chunks() };
 }
 
+// How long a browser may keep a picture. For eight days it is shown without asking anyone: a
+// week of use, and the same trip a week later. For a month after that it is still shown at once
+// while the browser checks behind it whether the picture has changed, so a logo that a provider
+// replaces under the same address is out of date for eight days and one more look, at most.
+const KEEP_PICTURE = "private, max-age=691200, stale-while-revalidate=2592000";
+// The picture is still good but its host could not be asked: show it, and ask again next time.
+const KEEP_AND_ASK = "private, max-age=0, stale-while-revalidate=2592000";
+/** Whether these are the first bytes of a picture, whatever the host says they are. */
+export function startsLikePicture(bytes) {
+  const text = bytes.toString("latin1", 0, 12);
+  return text.startsWith("\xff\xd8\xff") || text.startsWith("\x89PNG") || text.startsWith("GIF8") ||
+    /^RIFF[^]{4}WEBP/.test(text) || /^[^]{4}ftyp(?:avi|mif1|msf1)/.test(text);
+}
+/** YouTube's still of a broadcast in progress: only right for the moment, so it is asked for every time. */
+const isLiveStill = (url) => /_live\.\w+(?:\?|$)/.test(url);
+/** The tag of a kept picture carries what its host offered for a later check: a tag, a date or nothing. */
+function pictureTag(headers) {
+  const [kind, value] = headers.etag ? ["e", headers.etag] : headers["last-modified"] ? ["d", headers["last-modified"]] : ["n", ""];
+  const text = Buffer.from(String(value)).toString("base64url");
+  // Weak on purpose: a browser never keeps half a picture under a weak tag to fetch the rest later.
+  return `W/"${text.length <= 300 ? kind + text : "n"}"`;
+}
+/** For a browser that already has the picture: the question to its host. Null when it has none. */
+function heldPicture(req) {
+  const [, kind, text] = /^W\/"([edn])([\w-]{0,300})"$/.exec(req.headers["if-none-match"] || "") || [];
+  const value = Buffer.from(text || "", "base64url").toString();
+  if (!kind || !/^[\x20-\x7e]*$/.test(value)) return null;
+  return { e: { "If-None-Match": value }, d: { "If-Modified-Since": value }, n: {} }[kind];
+}
+
 export function createMediaService(ctx) {
   const remuxer = ctx.audioRemuxer || createAudioRemuxer();
   // Car mode: an optional transcoder service (server/transcoder-service.js),
@@ -415,8 +445,30 @@ export function createMediaService(ctx) {
   const resources = new Map();
   const socketOwners = new WeakMap();
   const watchedSockets = new WeakSet();
+  // Artwork that failed at least once. A browser puts a picture back on the same page without
+  // asking again, even one marked no-store, so under a fixed address the placeholder would stay.
+  // While a picture is missing every answer therefore gets a new ending for its address; the
+  // ending it arrived under is then the one it keeps.
+  const failedArtwork = new Map(), newEnding = () => randomBytes(6).toString("base64url");
+  const artworkMissing = (token) => {
+    failedArtwork.delete(token);
+    if (failedArtwork.size >= 5000) failedArtwork.delete(failedArtwork.keys().next().value);
+    failedArtwork.set(token, { missing: true, again: "" });
+  };
+  const artworkArrived = (req) => {
+    const failed = failedArtwork.get(req.params.token);
+    if (!failed?.missing) return;
+    failed.missing = false;
+    failed.again = /^[\w-]{8}$/.test(req.query.again) ? req.query.again : failed.again || newEnding();
+  };
+  const artworkAddress = (token, url) => {
+    const failed = failedArtwork.get(token);
+    if (failed?.missing) failed.again = newEnding();
+    const again = isLiveStill(url) ? newEnding() : failed?.again;
+    return `/api/media/${token}${again ? `?again=${again}` : ""}`;
+  };
   const unavailableArtwork = (res) => res.status(200)
-    .set("Cache-Control", "private, max-age=300")
+    .set("Cache-Control", "private, no-store")
     .set("X-TesPlay-Artwork", "unavailable")
     .type("image/svg+xml")
     .send('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="720" viewBox="0 0 480 720"><rect width="480" height="720" fill="#17202b"/><g transform="translate(192 312)" fill="none" stroke="#64758a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="12" width="88" height="72" rx="10"/><path d="M36 12v72m24-72v72M4 36h32m24 0h32M4 60h32m24 0h32"/></g></svg>');
@@ -439,7 +491,7 @@ export function createMediaService(ctx) {
     // Artwork is referenced by saved library items. An authenticated, encrypted
     // descriptor survives a server restart without writing credentials in those items.
     if (resource.kind === "artwork" && ctx.sealMedia)
-      return `/api/media/a_${ctx.sealMedia({ ...record, expires: null })}`;
+      return artworkAddress(`a_${ctx.sealMedia({ ...record, expires: null })}`, resource.url);
     // Keep playback tickets separate from the reserved a_ artwork descriptors.
     const id = `m_${randomBytes(24).toString("base64url")}`;
     resources.set(id, record);
@@ -478,7 +530,14 @@ export function createMediaService(ctx) {
   }
   async function handler(req, res, next) {
     const controller = new AbortController();
-    let item;
+    let item, held;
+    // No picture: the placeholder. A browser that has the picture from before goes on showing it,
+    // unless its host says it no longer exists.
+    const noArtwork = (status) => {
+      if (held && status !== 404 && status !== 410) return res.status(304).set({ ETag: req.headers["if-none-match"], "Cache-Control": KEEP_AND_ASK }).end();
+      artworkMissing(req.params.token);
+      return unavailableArtwork(res);
+    };
     // A viewer can leave while DNS, connection setup or response headers are
     // still pending. Cancel the provider request from the start, including HLS.
     res.once("close", () => {
@@ -505,8 +564,10 @@ export function createMediaService(ctx) {
       if (item.live) return liveProxy(req, res, item, controller);
       if (item.chunkBytes && item.kind !== "hls")
         return chunkedProxy(req, res, item, currentHeaders, controller);
+      if (item.kind === "artwork" && req.method === "GET") held = heldPicture(req);
       const headers = {
         ...currentHeaders,
+        ...held,
         // Rewritten manifests have different byte positions from the provider's
         // document. Read the complete bounded playlist even during a probe.
         ...(req.headers.range && item.kind !== "hls" ? { Range: req.headers.range } : {}),
@@ -672,10 +733,14 @@ export function createMediaService(ctx) {
       );
       if (upstream.statusCode >= 400) {
         upstream.resume();
-        if (item.kind === "artwork") return unavailableArtwork(res);
+        if (item.kind === "artwork") return noArtwork(upstream.statusCode);
         return res.status(upstream.statusCode === 416 ? 416 : 502).json({
           error: `Media provider returned HTTP ${upstream.statusCode}.`,
         });
+      }
+      if (held && upstream.statusCode === 304) {
+        upstream.resume();
+        return res.status(304).set({ ETag: req.headers["if-none-match"], "Cache-Control": KEEP_PICTURE }).end();
       }
       const hls =
         /mpegurl/i.test(contentType) ||
@@ -780,10 +845,19 @@ export function createMediaService(ctx) {
       }
       res.once("close", () => upstream.destroy());
       upstream.once("error", () => res.destroy());
+      // Runs before the first bytes, and the headers with them, are passed on.
+      if (item.kind === "artwork") upstream.once("data", (chunk) => {
+        if (!startsLikePicture(chunk)) return artworkMissing(req.params.token);
+        artworkArrived(req);
+        // Without a length a picture that was cut off looks complete: ask for it every time.
+        const whole = upstream.statusCode === 200 && (upstream.headers["content-length"] || upstream.headers["transfer-encoding"]);
+        if (whole && !isLiveStill(item.url))
+          res.set({ "Cache-Control": KEEP_PICTURE, ETag: pictureTag(upstream.headers) });
+      });
       upstream.pipe(res);
     } catch (error) {
       if (item?.kind === "artwork" && error.status === 502 && !controller.signal.aborted && !res.headersSent)
-        return unavailableArtwork(res);
+        return noArtwork();
       next(error);
     }
   }

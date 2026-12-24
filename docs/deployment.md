@@ -121,7 +121,7 @@ Production sends a fresh CSP nonce for each HTML response, allows Cloudflare's a
 
 TesPlay API and player requests send `X-Requested-With: XMLHttpRequest`. Cloudflare Access uses this header to return HTTP 401 for an expired session instead of redirecting an API request to its cross-origin login page. Reload the screen when prompted to authenticate again. This does not change Access policies, the identity provider or session duration. See [Access session management](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/) and [JavaScript Detections with CSP](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/javascript-detections/).
 
-Unavailable provider artwork receives a neutral placeholder cached privately for five minutes. If a provider's image hostname no longer resolves, request updated artwork URLs from that provider; changing Cloudflare CORS settings will not restore those images.
+Posters, channel logos and thumbnails that arrived are kept by the viewer's own browser for eight days (`Cache-Control: private`); after that it still shows them at once and checks behind them whether they changed. Unavailable provider artwork receives a neutral placeholder that is never kept, so it is asked for again next time. If a provider's image hostname no longer resolves, request updated artwork URLs from that provider; changing Cloudflare CORS settings will not restore those images.
 
 Use your own authorized accounts to check a new installation. See the [maintainer-tested vehicles](compatibility.md) for reported hardware results; verify your own provider and network configuration separately.
 
