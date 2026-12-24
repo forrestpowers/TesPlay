@@ -75,3 +75,18 @@ test('a shared context enabled after engine creation updates its unlocked state 
     assert.equal(f.player.getSnapshot().diagnostics.audioContextState, 'running');
   } finally {await f.player.destroy();}
 });
+
+test('playback that breaks off and cannot be opened again ends with an error instead of waiting for good', async () => {
+  const f = fixture({running: true});
+  let opened = 0, breakOff;
+  f.player.dependencies.openPipeline = async () => { opened++; throw new Error('the file is gone'); };
+  f.player.runVideo = () => new Promise((_resolve, reject) => { breakOff = reject; });
+  try {
+    await f.player.dispatch({type: 'play'});
+    breakOff(new Error('the connection was lost'));
+    for (let i = 0; i < 400 && f.player.getSnapshot().phase !== 'error'; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(opened, 1);
+    assert.equal(f.player.getSnapshot().phase, 'error');
+    assert.deepEqual(f.events.filter(event => event.type === 'error').map(event => event.error.message), ['Playback recovery failed']);
+  } finally {await f.player.destroy();}
+});

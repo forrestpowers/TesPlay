@@ -1268,6 +1268,13 @@ export class CanvasPlayerEngine implements PlayerEngine {
           this.isInvocationAuthoritative(recoveryInvocation)
         )
           await this.fail(error, recoveryInvocation.operation);
+        // TesPlay patch: opening the media again can fail as well. The caller only knows the
+        // operation that recovery has replaced, so nothing would end the wait on the screen.
+        else if (
+          recoveryInvocation.operation !== operation &&
+          this.isInvocationAuthoritative(recoveryInvocation)
+        )
+          await this.handlePublicFailure(error, 'recovery', recoveryInvocation.operation);
         throw error;
       })
       .finally(() => {
