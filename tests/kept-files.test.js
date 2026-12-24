@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+
+function moduleUrl(path, replacements = {}) {
+  let code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
+  }).outputText;
+  for (const [name, url] of Object.entries(replacements)) code = code.replaceAll(`'${name}'`, `'${url}'`).replaceAll(`"${name}"`, `"${url}"`);
+  return 'data:text/javascript;base64,' + Buffer.from(code).toString('base64');
+}
+const { keepFiles, MAX_KEPT_BYTES } = await import(moduleUrl('../src/kept-files.ts', { './api': moduleUrl('../src/api.ts') }));
+globalThis.location ??= { origin: 'https://tesplay.test', href: 'https://tesplay.test/' };
+
+const url = 'https://tesplay.test/api/media/film';
+const identity = letter => 'mr1_' + letter.repeat(43);
+const content = (length = 100_000, seed = 7) => Uint8Array.from({ length }, (_, index) => (index * seed + (index >> 8)) & 255);
+
+/** A server for one file, sending 1000 bytes at a time and only when asked for more. */
+function server(bytes = content(), { id = identity('a'), status = 206, headers = {} } = {}) {
+  const state = { bytes, id, requests: [], sent: 0, cancelled: 0 };
+  state.fetch = async (input, init) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(new Headers(init?.headers).get('range') || '');
+    state.requests.push({ url: String(input), range: range?.[0] ?? null, method: init?.method || 'GET' });
+    const start = Number(range?.[1] || 0), end = range?.[2] ? Number(range[2]) + 1 : state.bytes.length;
+    let at = start;
+    const body = new ReadableStream({
+      pull(controller) {
+        init?.signal?.throwIfAborted();
+        const stop = Math.min(at + 1000, end);
+        controller.enqueue(state.bytes.slice(at, stop)); state.sent += stop - at; at = stop;
+        if (at >= end) controller.close();
+      },
+      cancel() { state.cancelled++; },
+    }, { highWaterMark: 0 });
+    return new Response(body, { status, headers: {
+      'content-type': 'video/mp4', 'content-length': String(end - start), 'content-range': `bytes ${start}-${end - 1}/${state.bytes.length}`,
+      ...(state.id ? { 'x-csp-representation-id': state.id } : {}), ...headers,
+    } });
+  };
+  return state;
+}
+const ask = (fetch, range, init = {}) => fetch(url, { ...init, headers: { Range: range } });
+/** Reads `length` bytes and leaves, as the reader of a media file does once it has what it wanted. */
+async function take(response, length) {
+  const reader = response.body.getReader(), parts = [];
+  for (let size = 0; size < length;) { const { value, done } = await reader.read(); if (done) break; parts.push(value); size += value.length; }
+  await reader.cancel();
+  return Buffer.concat(parts);
+}
+
+test('bytes read once are answered from memory as an exact range, and the rest comes from the server', async () => {
+  const film = server(), files = keepFiles(film.fetch);
+  files.keep(url);
+  const first = await ask(files.fetch, 'bytes=0-');
+  assert.equal(first.headers.get('x-csp-representation-id'), film.id);
+  assert.deepEqual(await take(first, 5000), Buffer.from(film.bytes.subarray(0, 5000)));
+  files.settle(url);
+  assert.equal(film.cancelled, 1, 'leaving the answer ends the request behind it');
+  assert.equal(film.sent, 5000, 'keeping bytes reads nothing the reader did not ask for');
+  // Again from the start, from the middle, and a bounded range: no request.
+  for (const [range, start, end] of [['bytes=0-', 0, 5000], ['bytes=1234-', 1234, 5000], ['bytes=1500-3499', 1500, 3500], ['bytes=4999-', 4999, 5000]]) {
+    const again = await ask(files.fetch, range);
+    assert.equal(again.status, 206);
+    assert.equal(again.headers.get('content-range'), `bytes ${start}-${end - 1}/${film.bytes.length}`);
+    assert.equal(again.headers.get('content-length'), String(end - start));
+    assert.equal(again.headers.get('content-type'), 'video/mp4');
+    assert.equal(again.headers.get('x-csp-representation-id'), film.id);
+    assert.deepEqual(Buffer.from(await again.arrayBuffer()), Buffer.from(film.bytes.subarray(start, end)));
+  }
+  assert.equal(film.requests.length, 1);
+  // What was not read before comes from the server, and is not kept: it is picture and sound.
+  for (let i = 0; i < 2; i++) assert.deepEqual(await take(await ask(files.fetch, 'bytes=5000-'), 2000), Buffer.from(film.bytes.subarray(5000, 7000)));
+  assert.deepEqual(film.requests.map(request => request.range), ['bytes=0-', 'bytes=5000-', 'bytes=5000-']);
+});
+
+test('separate and overlapping pieces are kept once and joined only where they touch', async () => {
+  const film = server(), files = keepFiles(film.fetch);
+  files.keep(url);
+  await take(await ask(files.fetch, 'bytes=10000-'), 3000);
+  await take(await ask(files.fetch, 'bytes=0-'), 2000);
+  // Runs into the first piece and past it.
+  await take(await ask(files.fetch, 'bytes=8000-'), 6000);
+  files.settle(url);
+  assert.equal((await ask(files.fetch, 'bytes=0-')).headers.get('content-range'), 'bytes 0-1999/100000');
+  const joined = await ask(files.fetch, 'bytes=9000-');
+  assert.equal(joined.headers.get('content-range'), 'bytes 9000-13999/100000');
+  assert.deepEqual(Buffer.from(await joined.arrayBuffer()), Buffer.from(film.bytes.subarray(9000, 14000)));
+  assert.equal(film.requests.length, 3);
+});
+
+test('a file that changed is noticed on the next request, and nothing of the old one is used after that', async () => {
+  const film = server(), files = keepFiles(film.fetch);
+  files.keep(url);
+  await take(await ask(files.fetch, 'bytes=0-'), 4000);
+  files.settle(url);
+  film.bytes = content(100_000, 11); film.id = identity('b');
+  const next = await ask(files.fetch, 'bytes=50000-');
+  assert.equal(next.headers.get('x-csp-representation-id'), identity('b'), 'the reader sees the new identity and stops');
+  await next.body.cancel();
+  const fresh = await ask(files.fetch, 'bytes=0-');
+  assert.equal(fresh.headers.get('x-csp-representation-id'), identity('b'));
+  assert.deepEqual(await take(fresh, 1000), Buffer.from(film.bytes.subarray(0, 1000)));
+  assert.equal(film.requests.length, 3);
+});
+
+test('a file without an identity, or a server that ignores ranges, is read as before', async () => {
+  for (const options of [{ id: null }, { id: null, headers: { etag: 'W/"weak"' } }, { status: 200 }]) {
+    const film = server(content(), options), files = keepFiles(film.fetch);
+    files.keep(url);
+    for (let i = 0; i < 2; i++) assert.deepEqual(await take(await ask(files.fetch, 'bytes=0-'), 1000), Buffer.from(film.bytes.subarray(0, 1000)));
+    assert.equal(film.requests.length, 2);
+  }
+});
+
+test('other addresses, methods and requests without a range pass through untouched', async () => {
+  const film = server(), files = keepFiles(film.fetch);
+  files.keep(url);
+  await take(await ask(files.fetch, 'bytes=0-'), 4000);
+  files.settle(url);
+  await take(await files.fetch(url), 1000);
+  await files.fetch(url, { method: 'DELETE', headers: { Range: 'bytes=0-' } });
+  await files.fetch(url + '2', { headers: { Range: 'bytes=0-' } });
+  await files.fetch(url, { headers: { Range: 'bytes=-500' } });
+  assert.equal(film.requests.length, 5);
+});
+
+test('an abandoned read is not answered, and closing the film forgets it', async () => {
+  const film = server(), files = keepFiles(film.fetch);
+  files.keep(url);
+  await take(await ask(files.fetch, 'bytes=0-'), 4000);
+  const gone = AbortSignal.abort(new DOMException('Closed', 'AbortError'));
+  await assert.rejects(ask(files.fetch, 'bytes=0-', { signal: gone }), { name: 'AbortError' });
+  files.release();
+  await take(await ask(files.fetch, 'bytes=0-'), 1000);
+  assert.equal(film.requests.length, 2);
+});
+
+test('what is kept of one file stays within its limit', async () => {
+  const chunk = new Uint8Array(1024 * 1024), total = 40 * 1024 * 1024;
+  let requests = 0;
+  const files = keepFiles(async (_input, init) => {
+    requests++;
+    let at = Number(/bytes=(\d+)/.exec(new Headers(init.headers).get('range'))[1]);
+    const start = at;
+    return new Response(new ReadableStream({ pull(controller) { controller.enqueue(chunk); at += chunk.length; if (at >= total) controller.close(); } }, { highWaterMark: 0 }),
+      { status: 206, headers: { 'content-range': `bytes ${start}-${total - 1}/${total}`, 'x-csp-representation-id': identity('a') } });
+  });
+  files.keep(url);
+  assert.equal((await take(await ask(files.fetch, 'bytes=0-'), total)).length, total);
+  files.settle(url);
+  assert.equal((await ask(files.fetch, 'bytes=0-')).headers.get('content-length'), String(MAX_KEPT_BYTES));
+  await ask(files.fetch, `bytes=${MAX_KEPT_BYTES}-`);
+  assert.equal(requests, 2);
+});

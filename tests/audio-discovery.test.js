@@ -22,6 +22,7 @@ const selectionUrl = moduleUrl('../src/playback-selection.ts', {
 });
 const { discoverAudioTracks } = await import(selectionUrl);
 const { createTesPlayAdapter } = await import(moduleUrl('../src/tesplayer-adapter.ts', {
+  './kept-files': moduleUrl('../src/kept-files.ts', { './api': apiUrl }),
   './api': apiUrl, './player-preferences': preferencesUrl, './playback-selection': selectionUrl,
   '@canvas-stream-player/contracts': import.meta.resolve('@canvas-stream-player/contracts'),
   '@canvas-stream-player/player': import.meta.resolve('@canvas-stream-player/player'),
@@ -131,6 +132,20 @@ test('the whole-probe deadline settles even when fetch ignores its abort signal'
   t.mock.timers.tick(60000);
   await nextTurn();
   assert.equal(requests, 1);
+});
+
+test('a slow but steady file is read to the end of its index: only ten silent seconds end discovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let controller;
+  fixture(t, async (_url, init) => rangeResponse(init, { body: new ReadableStream({ start(value) { controller = value; } }) }));
+  const discovery = discoverAudioTracks(url, 'picture', new AbortController().signal);
+  for (let at = 0, part = Math.ceil(bytes.length / 4); at < bytes.length; at += part) {
+    await nextTurn();
+    t.mock.timers.tick(9000);
+    controller.enqueue(new Uint8Array(bytes.subarray(at, at + part)));
+  }
+  controller.close();
+  assert.deepEqual((await discovery).tracks.map(track => track.language), ['eng', 'nld']);
 });
 
 test('repeated transport errors exhaust a finite retry allowance', async t => {

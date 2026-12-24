@@ -2,6 +2,7 @@ import { PlaybackSessionSchema, type PlaybackSession, type PlayerEngineServices,
 import { MAX_HLS_PLAYLIST_BYTES, readBoundedText } from '@canvas-stream-player/player';
 import type { MediaItem, Playback } from './types';
 import { discoverAudioTracks, playbackPath } from './playback-selection';
+import { keepFiles } from './kept-files';
 import { defaultPlayerPreferences, preferredLanguageTrack, preferredQuality } from './player-preferences';
 import { api, tesPlayFetch, AccessSessionExpiredError } from './api';
 
@@ -54,7 +55,9 @@ export function replayingFetch(read: () => PlaylistRead | undefined, used: () =>
 /** A host-side contract adapter over TesPlay's existing authenticated media URLs. */
 export async function createTesPlayAdapter(playback: Playback, item: MediaItem, signal: AbortSignal) {
   const ownedMedia = new Set<string>();
+  const files = keepFiles();
   const release = () => {
+    files.release();
     for (const path of ownedMedia) void api(path, {}, 'DELETE', undefined, true).catch(() => {});
     ownedMedia.clear();
   };
@@ -149,7 +152,8 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       startPlaylist = { url, text: inspected.text, contentType: inspected.contentType, at: inspected.at };
     }
     if (p.type !== 'hls' && kind === 'direct-file') {
-      if(!fileTracks){const catalogue=await discoverAudioTracks(audio || url,audio?'sound':'picture',operationSignal).catch(reason=>{operationSignal.throwIfAborted();if(reason instanceof AccessSessionExpiredError)throw reason;return {tracks:[],representationId:null};});fileTracks=catalogue.tracks;representationId=catalogue.representationId || undefined;}
+      // The engine opens the same file next, and again after each seek: keep its index (see kept-files.ts).
+      if(!fileTracks){const file=audio || url;files.keep(file);const catalogue=await discoverAudioTracks(file,audio?'sound':'picture',operationSignal,files.fetch).finally(()=>files.settle(file)).catch(reason=>{operationSignal.throwIfAborted();if(reason instanceof AccessSessionExpiredError)throw reason;return {tracks:[],representationId:null};});fileTracks=catalogue.tracks;representationId=catalogue.representationId || undefined;}
       tracks = fileTracks;
     } else if (!tracks.length) tracks = [{id:'default-audio',kind:'audio',codec:'aac',language:null,label:'Default audio',default:true,forced:false,selector:{kind:'endpoint',resourceId:audio?'sound':'picture'}}];
     if (useDefaults && p.settings?.audioTrackId === undefined) audioId = preferredLanguageTrack(tracks, (playback.defaults || defaultPlayerPreferences).audioLanguage)?.id || audioId;
@@ -211,6 +215,6 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       throw new Error(compatibilityFailure || 'This source needs a supported codec.');
     },
   };
-  const fetchForEngine = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; });
+  const fetchForEngine = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; }, files.fetch);
   return { session: current, services, fetch: fetchForEngine, get compatibilityFailure() { return compatibilityFailure; } };
 }

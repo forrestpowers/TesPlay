@@ -12,7 +12,7 @@ const preferencesUrl=moduleUrl('../src/player-preferences.ts');
 const {defaultPlaybackSettings,preferredSubtitleTrack}=await import(preferencesUrl);
 const selectionUrl=moduleUrl('../src/playback-selection.ts',{'./api':apiUrl,'./player-preferences':preferencesUrl,mediabunny:import.meta.resolve('mediabunny')});
 const {playbackPath,resolvePlayback}=await import(selectionUrl);
-const adapterUrl=moduleUrl('../src/tesplayer-adapter.ts',{'./api':apiUrl,'./player-preferences':preferencesUrl,'./playback-selection':selectionUrl,'@canvas-stream-player/contracts':import.meta.resolve('@canvas-stream-player/contracts'),'@canvas-stream-player/player':import.meta.resolve('@canvas-stream-player/player')});
+const adapterUrl=moduleUrl('../src/tesplayer-adapter.ts',{'./kept-files':moduleUrl('../src/kept-files.ts',{'./api':apiUrl}),'./api':apiUrl,'./player-preferences':preferencesUrl,'./playback-selection':selectionUrl,'@canvas-stream-player/contracts':import.meta.resolve('@canvas-stream-player/contracts'),'@canvas-stream-player/player':import.meta.resolve('@canvas-stream-player/player')});
 const {createTesPlayAdapter,replayingFetch,PLAYLIST_REPLAY_MS}=await import(adapterUrl);
 
 test('the server is asked only for what it uses; track and quality choices stay in the player',()=>{
@@ -60,9 +60,10 @@ test('direct files discover actual audio tracks with valid pinned selectors and 
   const bytes=readFileSync(new URL('./fixtures/two-audio.m4a',import.meta.url)),oldFetch=globalThis.fetch,oldLocation=globalThis.location;
   globalThis.location={origin:'https://tesplay.test',href:'https://tesplay.test/'};
   t.after(()=>{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;});
+  let reads=0;
   globalThis.fetch=async(_input,init)=>{
     if(init?.method==='DELETE')return Response.json({ok:true});
-    init?.signal?.throwIfAborted();
+    init?.signal?.throwIfAborted();reads++;
     const range=/bytes=(\d+)-(\d*)/.exec(new Headers(init?.headers).get('range')||'');
     const start=range?Number(range[1]):0,end=range?.[2]?Math.min(bytes.length-1,Number(range[2])):bytes.length-1;
     return new Response(bytes.subarray(start,end+1),{status:range?206:200,headers:{'Content-Type':'audio/mp4','X-Csp-Representation-Id':'mr1_'+ 'a'.repeat(43),'Content-Length':String(end-start+1),...(range?{'Content-Range':`bytes ${start}-${end}/${bytes.length}`}:{})}});
@@ -73,6 +74,13 @@ test('direct files discover actual audio tracks with valid pinned selectors and 
   assert.equal(adapter.session.selectedAudioTrackId,adapter.session.tracks[1].id);assert.equal(adapter.session.selectedQualityId,null);
   const endpoint=adapter.session.endpoints[0];assert.match(endpoint.representationId,/^mr1_[A-Za-z0-9_-]{43}$/);assert.equal(endpoint.representation,'mediabunny-track-number-per-type-v1');
   for(const track of adapter.session.tracks){assert.equal(track.selector.representationId,endpoint.representationId);assert.equal(track.selector.resourceId,endpoint.resourceId);assert.equal(track.selector.kind,'file-track');}
+  // The engine opens the file now, and again after a seek or a change of sound track: the index it reads first is already here.
+  const used=reads;
+  for(let i=0;i<2;i++){
+    const opening=await adapter.fetch('https://tesplay.test/api/media/file',{headers:{Range:'bytes=0-'}}),read=Buffer.from(await opening.arrayBuffer());
+    assert.equal(opening.status,206);assert.equal(opening.headers.get('x-csp-representation-id'),endpoint.representationId);assert.deepEqual(read,bytes.subarray(0,read.length));assert.ok(read.length>0);
+  }
+  assert.equal(reads,used);
   const switched=await adapter.services.requestSelection(adapter.session.id,{audioTrackId:adapter.session.tracks[1].id,expectedGenerationId:adapter.session.generationId},lifetime.signal);
   assert.equal(switched.selectedAudioTrackId,adapter.session.tracks[1].id);assert.equal(switched.endpoints[0].representationId,endpoint.representationId);
 });

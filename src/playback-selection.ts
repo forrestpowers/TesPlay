@@ -60,8 +60,8 @@ async function representation(response:Response, proxied:boolean):Promise<string
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`canvas-stream-player-media-representation-v1\0${response.url}\0${etag}\0${Number(total)}`));
   return `mr1_${base64Url(new Uint8Array(digest))}`;
 }
-/** Read container metadata, without creating decoders or starting playback. */
-export async function discoverAudioTracks(url: string, resourceId: string, signal: AbortSignal): Promise<{tracks:MediaTrack[];representationId:string|null}> {
+/** Read container metadata, without creating decoders or starting playback. `fetchFn` can keep what is read (see kept-files.ts). */
+export async function discoverAudioTracks(url: string, resourceId: string, signal: AbortSignal, fetchFn: typeof fetch = tesPlayFetch): Promise<{tracks:MediaTrack[];representationId:string|null}> {
   signal.throwIfAborted();
   const proxied=new URL(url,location.href).origin===location.origin;
   let representationId:string|null=null;
@@ -80,13 +80,16 @@ export async function discoverAudioTracks(url: string, resourceId: string, signa
   };
   const abort = () => stop(signal.reason);
   signal.addEventListener('abort', abort, { once: true });
-  const deadline = setTimeout(() => stop(new DOMException('Audio track discovery timed out.', 'TimeoutError')), 10000);
+  // Ten seconds with nothing arriving. The index of a long film can take longer than that on a
+  // weak connection; playback needs those same bytes, so giving up on it would save nothing.
+  const expire = () => stop(new DOMException('Audio track discovery timed out.', 'TimeoutError'));
+  let deadline = setTimeout(expire, 10000);
   try {
-    input = new Input({formats:ALL_FORMATS,source:new UrlSource(url,{
+    const source = new UrlSource(url,{
       fetchFn:async(resource,init)=>{
         const requestSignal=AbortSignal.any([probe.signal,...(init?.signal?[init.signal]:[])]);
         requestSignal.throwIfAborted();
-        const response=await tesPlayFetch(resource,{...init,signal:requestSignal});
+        const response=await fetchFn(resource,{...init,signal:requestSignal});
         try {
           requestSignal.throwIfAborted();
           const observed=await representation(response,proxied);
@@ -107,7 +110,9 @@ export async function discoverAudioTracks(url: string, resourceId: string, signa
       },
       handleUnhandledError:stop,
       requestInit:{credentials:proxied?'same-origin':'omit'},maxCacheSize:4*1024*1024,
-    })});
+    });
+    source.on('read', () => { if (!active) return; clearTimeout(deadline); deadline = setTimeout(expire, 10000); });
+    input = new Input({formats:ALL_FORMATS,source});
     const discover = async (sourceInput: Input) => {
       const tracks = await sourceInput.getAudioTracks();
       if(!representationId)return {tracks:[],representationId:null};
