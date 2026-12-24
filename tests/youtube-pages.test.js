@@ -68,5 +68,8 @@ test('the hub calls YouTube channels favorites and leaves IPTV category stars as
   assert.match(source('../src/LibraryBrowser.tsx') + source('../src/components.tsx'), /[Ss]tar/);
   // The LIVE mark of a YouTube card is given by a page that has just asked, never by a saved item.
   assert.match(source('../src/components.tsx'), /\(onAir \|\| item\.type === "live"\) && <span className="live-badge">/);
-  for (const file of ['../src/Home.tsx', '../src/App.tsx', '../src/GlobalSearch.tsx']) assert.doesNotMatch(source(file), /onAir/);
+  for (const file of ['../src/App.tsx', '../src/GlobalSearch.tsx']) assert.doesNotMatch(source(file), /onAir/);
+  // On Home only the rows YouTube has just answered carry it, not My list or Continue watching.
+  assert.equal(source('../src/Home.tsx').match(/onAir/g).length, 1);
+  assert.match(source('../src/Home.tsx'), /<Row title=\{shelf\.title\} onAir=/);
 });

@@ -37,9 +37,9 @@ export function ConnectorLogo({type}: {type:string}) {
   const service = services.find(s => s.id === (type==='m3u'?'xtream':type));
   return <span className={`service-logo ${service?.id || type}`} style={{color:service?.color}}>{type==='youtube'?<YouTubeLogo/>:service?.letters || type.slice(0,1).toUpperCase()}</span>;
 }
-export function RefreshButton({onRefresh, disabled=false, label='Refresh content'}: {onRefresh:()=>void;disabled?:boolean;label?:string}) {
+export function RefreshButton({onRefresh, disabled=false, ask=true, label='Refresh content'}: {onRefresh:()=>void;disabled?:boolean;/** Whole libraries take a while, so it asks first; one list does not. */ask?:boolean;label?:string}) {
   const [confirm,setConfirm]=useState(false);
-  return <><button type="button" className="icon-button" aria-label={label} disabled={disabled} onClick={()=>setConfirm(true)}><RefreshCw size={18}/></button>{confirm&&<Modal title="Refresh your content?" onClose={()=>setConfirm(false)}><p>Are you sure? Refreshing your connected libraries may take a while.</p><div className="form-actions"><button className="button primary" onClick={()=>{setConfirm(false);onRefresh();}}>Refresh content</button><button className="button ghost" onClick={()=>setConfirm(false)}>Cancel</button></div></Modal>}</>;
+  return <><button type="button" className="icon-button" aria-label={label} disabled={disabled} onClick={()=>ask?setConfirm(true):onRefresh()}><RefreshCw size={18}/></button>{confirm&&<Modal title="Refresh your content?" onClose={()=>setConfirm(false)}><p>Are you sure? Refreshing your connected libraries may take a while.</p><div className="form-actions"><button className="button primary" onClick={()=>{setConfirm(false);onRefresh();}}>Refresh content</button><button className="button ghost" onClick={()=>setConfirm(false)}>Cancel</button></div></Modal>}</>;
 }
 export const cardFormat = (item: MediaItem) => item.artwork || (item.type==='live'||item.type==='audio' ? 'logo' : ['movie','series'].includes(item.type) ? 'poster' : 'thumbnail');
 export function Busy({ label = "Loading your library" }: { label?: string }) {
@@ -247,6 +247,7 @@ export function Row({
   more,
   progress,
   presentation,
+  onAir,
 }: {
   title: string;
   subtitle?: string;
@@ -257,6 +258,8 @@ export function Row({
   more?: () => void;
   progress?: (i: MediaItem) => number | undefined;
   presentation?: "continue";
+  /** Every item is a YouTube broadcast that is on air now. */
+  onAir?: boolean;
 }) {
   const rail = useRef<HTMLDivElement>(null);
   return (
@@ -293,6 +296,7 @@ export function Row({
             saved={isSaved?.(item)}
             progress={progress?.(item)}
             presentation={presentation}
+            onAir={onAir}
           />
         ))}
       </div>

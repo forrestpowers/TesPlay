@@ -34,7 +34,10 @@ export async function loadHomeConnection(c: Connection, request: Request, signal
       if (!c.oauthAuthorized) return { shelves, issues: [] };
       const data = await request(`/youtube/${encodeURIComponent(c.id)}/feed${force ? '?refresh=1' : ''}`, signal);
       signal.throwIfAborted();
-      shelf('subscriptions', 'YouTube · Latest from your subscriptions', data.items || []);
+      // Broadcasts that are on air have a row of their own, as they have a tab of their own on the YouTube screen.
+      const live = (data.items || []).filter(item => item.contentKind === 'live');
+      if (live.length) shelf('live', 'YouTube · Live now', live, { kind: 'live' });
+      shelf('subscriptions', 'YouTube · Latest from your subscriptions', (data.items || []).filter(item => item.contentKind !== 'live'));
       return { shelves, issues };
     } else if (c.type === 'xtream') {
       const loaded = (id:string) => !Array.isArray(c.loadedCategories) || c.loadedCategories.includes(id);
@@ -93,7 +96,8 @@ export function readHomePreview(identity:string, c:Connection, stars:Starred[], 
     const saved=JSON.parse(storage.getItem(`tesplay:home:v1:${identity}`)||'{}')[c.id];
     if(saved?.fingerprint!==homePreviewFingerprint(c,stars)||!Array.isArray(saved.result?.shelves))return;
     if(saved.result.shelves.some((s:HomeShelf)=>s.connectionId!==c.id||typeof s.id!=='string'||typeof s.title!=='string'||!Array.isArray(s.items)||s.items.some(i=>typeof i.id!=='string'||typeof i.title!=='string')))return;
-    return {shelves:saved.result.shelves,issues:[]};
+    // What was on air on YouTube at the last visit may be over; that row waits for the new answer.
+    return {shelves:saved.result.shelves.filter((s:HomeShelf)=>c.type!=='youtube'||s.kind!=='live'),issues:[]};
   } catch { return; }
 }
 export function writeHomePreview(identity:string,c:Connection,stars:Starred[],result:HomeResult,storage:Pick<Storage,'getItem'|'setItem'>):void {

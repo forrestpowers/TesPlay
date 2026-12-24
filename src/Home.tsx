@@ -79,7 +79,7 @@ export default function Home({ cacheIdentity, connections, library: rawLibrary, 
       })}</div>
     </section> },
     ...continueGroups.filter(group => group.items.length).map(group => ({ id: group.id, title: group.title, node: <Row presentation="continue" title={group.title} items={group.items.map(p => p.item)} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} /> })),
-    ...(connected ? shelves.filter(s => s.items.length).map(shelf => ({ id: `shelf:${shelf.id}`, title: shelf.title, node: <Row title={shelf.title} items={shelf.items} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} more={() => viewAll(shelf)} /> })) : []),
+    ...(connected ? shelves.filter(s => s.items.length).map(shelf => ({ id: `shelf:${shelf.id}`, title: shelf.title, node: <Row title={shelf.title} onAir={shelf.items[0].contentKind === 'live'} items={shelf.items} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} more={() => viewAll(shelf)} /> })) : []),
     // Live channels: the ones you start most often come first.
     ...groupMyList(library.favorites).map(group => ({ id: `my-list:${group.id}`, title: `My list · ${group.title}`, node: <Row title={`My list · ${group.title}`} items={group.id === 'live' ? mostPlayedFirst(group.items, library.channelUse, itemKey) : group.items} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} more={() => onNavigate('list')} /> })),
   ];

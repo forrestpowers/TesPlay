@@ -182,6 +182,7 @@ export default function App() {
   const [browseCategory,setBrowseCategory]=useState('');
   const [browseParent,setBrowseParent] = useState<MediaItem|undefined>();
   const [youtubeChannel,setYouTubeChannel] = useState<{id:string;title:string}|undefined>();
+  const [youtubeLive,setYouTubeLive] = useState(false);
   const activeProfile = auth?.profiles?.find(
     (p) => p.id === auth.activeProfileId,
   );
@@ -421,7 +422,7 @@ export default function App() {
   function navigate(next: View) {
     if(signedIn && ['history','list'].includes(next))void loadLibrary().catch(e=>showToast(errorMessage(e)));
     setBrowseParent(undefined);
-    if(next === "apps") setYouTubeChannel(undefined);
+    if(next === "apps") { setYouTubeChannel(undefined); setYouTubeLive(false); }
     setView(next);
     const params = new URLSearchParams(location.search);
     params.set("view", next);
@@ -466,7 +467,7 @@ export default function App() {
     );
   }
   function browse(c: Connection) {
-    setBrowseParent(undefined); setYouTubeChannel(undefined);setBrowseCategory('');
+    setBrowseParent(undefined); setYouTubeChannel(undefined);setYouTubeLive(false);setBrowseCategory('');
     setSelectedConnection(c);
 
 
@@ -689,7 +690,7 @@ export default function App() {
           <Suspense fallback={<Busy label="Loading your home…" />}>
             <Home hideYouTubeShorts={hideYouTubeShorts} cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} key={auth?.activeProfileId || "preview"} connections={connections} library={rawLibrary} signedIn={signedIn} query={query} connectionsReady={connectionsReady} connectionsError={connectionsError} onReloadConnections={reloadConnections} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"} homeLayout={preferencesReady ? preferences.homeLayout : undefined} onHomeLayout={updateHomeLayout}
               onOpen={open} onFavorite={favorite} onDetails={inspect} onConnect={connect} onNavigate={navigate}
-              onBrowse={(c, parent, nextKind, channel, category) => { browse(c); if (parent) open(parent); else if (nextKind) setKind(nextKind); if(channel) setYouTubeChannel(channel);if(category)setBrowseCategory(category); }} />
+              onBrowse={(c, parent, nextKind, channel, category) => { browse(c); if (parent) open(parent); else if (nextKind) setKind(nextKind); if(channel) setYouTubeChannel(channel);if(c.type === 'youtube' && nextKind === 'live')setYouTubeLive(true);if(category)setBrowseCategory(category); }} />
           </Suspense>
         )}
         {view === "connections" && !(auth.user.canManageConnections ?? auth.user.role === "owner") && <section className="page-section"><div className="page-heading"><div><span className="eyebrow">Shared with you</span><h1>Your connections</h1><p>Your server owner manages these libraries and their settings.</p></div></div><div className="shared-connections">{connections.map(c=><button className="button ghost" key={c.id} onClick={()=>browse(c)}>{c.type==="youtube"?"YouTube":c.name}<ArrowRight size={17}/></button>)}</div>{!connections.length&&<Empty title="No libraries shared yet">Your server owner can give your account access in Accounts & access.</Empty>}</section>}
@@ -830,7 +831,7 @@ export default function App() {
         {view === "apps" && (
           <Suspense fallback={<Busy label="Loading YouTube…" />}>
             <YouTubeHub key={auth.activeProfileId || "preview"} hideYouTubeShorts={hideYouTubeShorts} cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} connections={connections} library={rawLibrary} onOpen={open} onFavorite={favorite} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"} onReloadConnections={reloadConnections}
-              onConnect={() => connect(connections.some(c => c.type === "youtube") ? undefined : "youtube")} initialConnectionId={selectedConnection?.type === "youtube" ? selectedConnection.id : undefined} initialChannel={youtubeChannel} onStar={star} onClearQueue={()=>void updateQueue("clear").catch(e=>showToast(errorMessage(e)))} onRemoveQueue={item=>void updateQueue("remove",item).catch(e=>showToast(errorMessage(e)))} />
+              onConnect={() => connect(connections.some(c => c.type === "youtube") ? undefined : "youtube")} initialConnectionId={selectedConnection?.type === "youtube" ? selectedConnection.id : undefined} initialChannel={youtubeChannel} initialLive={youtubeLive} onStar={star} onClearQueue={()=>void updateQueue("clear").catch(e=>showToast(errorMessage(e)))} onRemoveQueue={item=>void updateQueue("remove",item).catch(e=>showToast(errorMessage(e)))} />
           </Suspense>
         )}
         {view === "settings" && <Suspense fallback={<Busy label="Loading settings…"/>}><SettingsDashboard preferencesReady={preferencesReady} onHideYouTubeShorts={updateYouTubeShorts} onReloadPreferences={reloadPreferences} auth={auth} connections={allConnections} preferences={preferences} preferencesBusy={preferencesBusy} profileBusy={profileBusy} onAutoplay={updateAutoplay} onCarMode={updateCarMode} onRemovedCurrent={reloadAuth} onReloadConnections={refreshManagedConnections} onBrowse={browse} onManageProfiles={()=>setProfileOpen(true)} onSwitchProfile={async id=>{

@@ -25,8 +25,8 @@ function ChannelTile({value,detail,playlist,onAir,favorite,busy,onOpen,onStar}:{
   return <div className="youtube-channel-entry"><button className={`youtube-channel ${playlist?'youtube-playlist':''}`} onClick={onOpen}>{value.thumbnail?<img src={value.thumbnail} alt="" loading="lazy"/>:<span className="youtube-channel-fallback"><Users/></span>}<span><strong>{value.title}</strong><small className={onAir?'on-air':undefined}>{detail}</small></span>{playlist&&<Play size={17}/>}</button>{onStar&&<button className={`icon-button channel-star ${favorite?'selected':''}`} aria-label={`${favorite?'Remove':'Add'} ${value.title} ${favorite?'from':'to'} favorites`} aria-pressed={!!favorite} disabled={busy} onClick={onStar}><Star size={20} fill={favorite?'currentColor':'none'}/></button>}</div>;
 }
 
-export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeShorts = false,remoteOnly = false,cacheIdentity = '',onOpen,onFavorite,onConnect,onStar,onClearQueue,onRemoveQueue,initialConnectionId,initialChannel,canManage=false,onReloadConnections}: {
-  connections:Connection[];library:Library;hideYouTubeShorts?:boolean;/** A browser that is signed in as a remote only: the server gives it no Live or Favorites videos. */remoteOnly?:boolean;/** The account and profile that pages of an earlier visit belong to; without one, nothing is kept. */cacheIdentity?:string;onOpen:(item:MediaItem)=>void;onFavorite:(item:MediaItem)=>void;onConnect:()=>void;onStar:(value:Starred)=>void|Promise<void>;onClearQueue:()=>void;onRemoveQueue:(item:MediaItem)=>void;initialConnectionId?:string;initialChannel?:Collection;canManage?:boolean;onReloadConnections?:()=>Promise<void>;
+export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeShorts = false,remoteOnly = false,cacheIdentity = '',onOpen,onFavorite,onConnect,onStar,onClearQueue,onRemoveQueue,initialConnectionId,initialChannel,initialLive=false,canManage=false,onReloadConnections}: {
+  connections:Connection[];library:Library;hideYouTubeShorts?:boolean;/** A browser that is signed in as a remote only: the server gives it no Live or Favorites videos. */remoteOnly?:boolean;/** The account and profile that pages of an earlier visit belong to; without one, nothing is kept. */cacheIdentity?:string;onOpen:(item:MediaItem)=>void;onFavorite:(item:MediaItem)=>void;onConnect:()=>void;onStar:(value:Starred)=>void|Promise<void>;onClearQueue:()=>void;onRemoveQueue:(item:MediaItem)=>void;initialConnectionId?:string;initialChannel?:Collection;/** Start on the Live tab. */initialLive?:boolean;canManage?:boolean;onReloadConnections?:()=>Promise<void>;
 }) {
   const library=useMemo(()=>filterLibraryForYouTubeVisibility(rawLibrary,hideYouTubeShorts,connections),[rawLibrary,hideYouTubeShorts,connections]);
   const accounts=connections.filter(c=>c.type==='youtube');
@@ -36,7 +36,7 @@ export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeSh
   const showSignIn=!c||!c.oauthAuthorized;
   const createConnection=useCallback(async()=>{const r=await api<{connection:Connection}>('/connections',{type:'youtube',name:'YouTube',config:{authMode:'innertube'}});await onReloadConnections?.();return r.connection;},[onReloadConnections]);
   const signedIn=useCallback(async()=>{await onReloadConnections?.();},[onReloadConnections]);
-  const [pane,setPane]=useState<Pane>(initialChannel?'subscriptions':'home');
+  const [pane,setPane]=useState<Pane>(initialChannel?'subscriptions':initialLive?'live':'home');
   const [selection,setSelection]=useState<(Collection&{kind:'channel'|'playlist'})|null>(initialChannel?{...initialChannel,kind:'channel'}:null);
   // Every new request object asks once: the first page, a further page, or everything again from YouTube.
   const [draft,setDraft]=useState(''),[query,setQuery]=useState(''),[request,setRequest]=useState<{token?:string;fresh?:boolean}>({});
@@ -124,7 +124,7 @@ export default function YouTubeHub({connections,library:rawLibrary,hideYouTubeSh
   const nothing=!visible.length&&(tab==='favorites'||!page.collections.length)&&!groups.length&&!onAir.length;
   const updating=busy&&!!page.kept&&!nothing&&!!tab&&tab!=='search'&&tab!=='playlists';
   const cards=(items:MediaItem[])=><div className="catalog-grid youtube-video-grid">{items.map(item=><Card key={itemKey(item)} item={item} onAir={isOnAir(item)} onOpen={onOpen} onFavorite={onFavorite} saved={queued.has(itemKey(item))} progress={progress.get(itemKey(item))}/>)}</div>;
-  const heading=(title:string,detail:string,label:string)=><div className="youtube-feed-heading"><div><h2>{title}</h2><p>{detail}</p></div><div className="youtube-refresh">{updating&&<span className="youtube-updating" role="status"><LoaderCircle className="spin" size={16}/>Updating…</span>}<RefreshButton label={label} disabled={busy} onRefresh={refresh}/></div></div>;
+  const heading=(title:string,detail:string,label:string)=><div className="youtube-feed-heading"><div><h2>{title}</h2><p>{detail}</p></div><div className="youtube-refresh">{updating&&<span className="youtube-updating" role="status"><LoaderCircle className="spin" size={16}/>Updating…</span>}<RefreshButton ask={false} label={label} disabled={busy} onRefresh={refresh}/></div></div>;
   const channel=(value:Collection,detail:string)=><ChannelTile key={value.id} value={value} detail={detail} onAir={liveChannels.has(value.id)} playlist={pane==='playlists'} favorite={favoriteIds.has(value.id)} busy={starring===value.id} onOpen={()=>choose(value)} onStar={pane==='playlists'?undefined:()=>void star(value)}/>;
   const channelFavorite=!!selection&&favoriteIds.has(selection.id);
   return <section className="page-section youtube-hub">

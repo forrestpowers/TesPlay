@@ -42,6 +42,11 @@ test('YouTube signed in on the screen shows the latest from your subscriptions o
   assert.equal(result.shelves[0].title, 'YouTube · Latest from your subscriptions');
   assert.equal(result.shelves[0].items[0].title, 'New upload');
   assert.deepEqual(result.issues, []);
+  const onAir = { ...item('Broadcast', 'video', 'youtube'), contentKind: 'live' };
+  const mixed = await loadHomeConnection(signedIn, async () => ({ items: [onAir, item('Upload', 'video', 'youtube')] }), new AbortController().signal);
+  assert.deepEqual(mixed.shelves.map(shelf => [shelf.title, shelf.kind, shelf.items.map(i => i.title)]), [
+    ['YouTube · Live now', 'live', ['Broadcast']], ['YouTube · Latest from your subscriptions', undefined, ['Upload']],
+  ], 'broadcasts on air have their own row');
   const signedOut = await loadHomeConnection({ ...signedIn, oauthAuthorized: false }, () => { throw Error('Must not request the feed signed out'); }, new AbortController().signal);
   assert.deepEqual(signedOut, { shelves: [], issues: [] });
 });
@@ -105,5 +110,8 @@ test('Home preview survives a reload, isolates identities and invalidates change
   assert.equal(readHomePreview('owner:profile',c,[{connectionId:c.id,id:'live:1',kind:'category'}],storage),undefined);
   writeHomePreview('owner:profile',c,[],{shelves:[],issues:['524']},storage);
   assert.deepEqual(readHomePreview('owner:profile',c,[],storage),result);
+  const youtube=connection('youtube'),onAir={id:'youtube:live',title:'Live',connectionId:'youtube',kind:'live',items:[item('Broadcast','video','youtube')]},latest={id:'youtube:subscriptions',title:'Latest',connectionId:'youtube',items:[item('Upload','video','youtube')]};
+  writeHomePreview('owner:profile',youtube,[],{shelves:[onAir,latest],issues:[]},storage);
+  assert.deepEqual(readHomePreview('owner:profile',youtube,[],storage).shelves,[latest],'a broadcast of an earlier visit is not shown as live');
   values.set('tesplay:home:v1:owner:profile','invalid JSON');assert.equal(readHomePreview('owner:profile',c,[],storage),undefined);
 });
