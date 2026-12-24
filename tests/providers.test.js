@@ -369,6 +369,39 @@ test(
   },
 );
 
+test("the file behind a film or episode is asked for once, and again when an episode is new", async (t) => {
+  const asked = [];
+  let episodes = [{ id: 91, container_extension: "mkv" }];
+  const f = await fixture(t, { remoteData: async (input) => {
+    const u = new URL(input), action = u.searchParams.get("action");
+    asked.push(action);
+    if (action === "get_vod_info") return u.searchParams.get("vod_id") === "404" ? { info: [] } : { movie_data: { container_extension: "mp4" } };
+    return { episodes: { 1: episodes } };
+  } });
+  const id = f.add("xtream", { url: "http://203.0.113.10/", username: "user", password: "provider-secret" });
+  const play = async (item, kind) => {
+    const response = await f.request(`/api/playback?connectionId=${id}&itemId=${item}&kind=${kind}`);
+    return { status: response.status, ...(await response.json()) };
+  };
+  const calls = async (run) => { asked.length = 0; const result = await run(); return [result, [...asked]]; };
+  // The details screen, then Play.
+  let [film, first] = await calls(() => play(41, "movie"));
+  assert.equal(film.streamKind, "direct-file"); assert.deepEqual(first, ["get_vod_info"]);
+  assert.deepEqual((await calls(() => play(41, "movie")))[1], []);
+  assert.deepEqual((await calls(() => play("8:91:mkv", "episode")))[1], ["get_series_info"]);
+  assert.deepEqual((await calls(() => play("8:91:mkv", "episode")))[1], []);
+  // An episode added since is found; one that does not exist is an error every time.
+  episodes = [...episodes, { id: 92, container_extension: "mp4" }];
+  let [next, again] = await calls(() => play("8:92:mp4", "episode"));
+  assert.equal(next.status, 200); assert.deepEqual(again, ["get_series_info"]);
+  for (let i = 0; i < 2; i++) {
+    const [gone, tried] = await calls(() => play("8:93:mp4", "episode"));
+    assert.equal(gone.status, 404); assert.equal(gone.error, "Episode not found."); assert.deepEqual(tried, ["get_series_info"]);
+    const [none, triedFilm] = await calls(() => play(404, "movie"));
+    assert.equal(none.status, 404); assert.equal(none.error, "Movie not found."); assert.deepEqual(triedFilm, ["get_vod_info"]);
+  }
+});
+
 test("YouTube playback without InnerTube falls back to the resolver and keeps stream URLs private", async (t) => {
   const f = await fixture(t, {
     resolveYouTube: async (id) => {

@@ -218,7 +218,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   const fetchData = dependencies.remoteData || remoteData;
   const media = ctx.media || createMediaService(ctx);
   const resolveYouTube = dependencies.resolveYouTube || createYouTubeResolver();
-  const { catalogCached, catalogIndex, forget } = createProviderCache(ctx);
+  const { cacheKey, catalogCached, catalogIndex, forget } = createProviderCache(ctx);
   // Settings that change or remove a connection drop what is held in memory for it.
   ctx.forgetCatalog = (id) => {
     forget(id);
@@ -366,6 +366,31 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       if (titleProbes.size > 1000) titleProbes.delete(titleProbes.keys().next().value);
     }
     return value;
+  }
+  /**
+   * The file behind a movie or episode, as the provider lists it: `{ extension, duration }`. Its
+   * details ask for this, and so does Play a moment later, so the answer is kept for an hour. An
+   * episode the answer does not have is asked for again.
+   */
+  const titleFiles = new Map();
+  async function titleFile(c, kind, id, series) {
+    const key = `${cacheKey(c)}:${kind}:${series ?? id}`, hit = titleFiles.get(key);
+    const file = (extension, seconds) => ({ extension: String(extension || "mp4"), duration: Number(seconds) || 0 });
+    let files = hit && Date.now() - hit.at < 3600000 ? hit.files : null;
+    if (!files?.has(id)) {
+      if (kind === "episode") {
+        const data = await xtream(c, "get_series_info", { series_id: series });
+        files = new Map(Object.values(data.episodes || {}).flatMap(array).map((x) => [String(x.id), file(x.container_extension, x.info?.duration_secs)]));
+      } else {
+        const data = await xtream(c, "get_vod_info", { vod_id: id });
+        files = new Map(data.movie_data ? [[id, file(data.movie_data.container_extension, data.info?.duration_secs)]] : []);
+      }
+      if (!files.has(id)) throw providerError(kind === "episode" ? "Episode not found." : "Movie not found.", 404);
+      titleFiles.delete(key);
+      titleFiles.set(key, { at: Date.now(), files });
+      if (titleFiles.size > 200) titleFiles.delete(titleFiles.keys().next().value);
+    }
+    return files.get(id);
   }
   async function ensureXtream(req,c,kind,id) {
     if(!c.access && !Array.isArray(c.config.loadedCategories)) { const value={type:kind};ensure(req,c,value);return value; }
@@ -653,7 +678,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       const converted = () => compatibility ? { compatibility, isLive: true, ...(compatibility === "video" ? { carModeHeight: carHeight } : {}) } : {};
       if (c.type === "xtream") {
         if (!IPTV_KINDS.includes(kind === "episode" ? "series" : kind)) throw iptvOnDemandOff();
-        let category, extension, streamId, listedDuration = 0, titleDirect = {};
+        let category, extension, streamId, titleSource = null, titleDirect = {};
         if (kind === "live") {
           await ensureXtream(req,c,"live",id);
           category = "live";
@@ -663,26 +688,16 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
           const match = /^(\d+):(\d+):([a-zA-Z0-9]{1,8})$/.exec(id);
           if (!match) throw providerError("Invalid episode.");
           await ensureXtream(req,c,"series",match[1]);
-          const data = await xtream(c, "get_series_info", {
-            series_id: match[1],
-          });
-          const episode = Object.values(data.episodes || {})
-            .flatMap(array)
-            .find((x) => String(x.id) === match[2]);
-          if (!episode) throw providerError("Episode not found.", 404);
+          titleSource = await titleFile(c, "episode", match[2], match[1]);
           category = "series";
           streamId = match[2];
-          extension = String(episode.container_extension || "mp4");
-          listedDuration = Number(episode.info?.duration_secs) || 0;
         } else if (kind === "movie") {
           await ensureXtream(req,c,"movie",id);
-          const data = await xtream(c, "get_vod_info", { vod_id: numeric(id) });
-          if (!data.movie_data) throw providerError("Movie not found.", 404);
           category = "movie";
           streamId = numeric(id);
-          extension = String(data.movie_data.container_extension || "mp4");
-          listedDuration = Number(data.info?.duration_secs) || 0;
+          titleSource = await titleFile(c, "movie", streamId);
         } else throw providerError("Select an episode before playing.");
+        if (titleSource) extension = titleSource.extension;
         if (!/^[a-zA-Z0-9]{1,8}$/.test(extension))
           throw providerError("Invalid stream format.");
         const u = validateRemoteUrl(c.config.url);
@@ -698,7 +713,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
           // Already light enough for car mode, sound included: it plays as it is.
           if (plan?.direct) titleDirect = { carModeHeight: plan.carModeHeight, carModeDirect: true };
           else if (plan) {
-            const durationSeconds = probe.durationSeconds || (listedDuration > 0 ? Math.round(listedDuration) : null);
+            const durationSeconds = probe.durationSeconds || (titleSource.duration > 0 ? Math.round(titleSource.duration) : null);
             const requested = Math.max(0, Math.floor(Number(req.query.start) || 0));
             let start = durationSeconds ? Math.min(requested, Math.max(0, durationSeconds - 5)) : requested;
             // A passed-through picture can only begin on a keyframe: start there, so the
