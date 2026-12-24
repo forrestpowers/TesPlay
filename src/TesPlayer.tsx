@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import PlaybackStats from './PlaybackStats';
 import { carModeChannel, carModeChosenByViewer, HALF_FRAME_RATE_KEY, PLAYBACK_STATS_KEY, readDevicePreference, writeCarModeOverride, writeDevicePreference, type CarModeHeight } from './device-preferences';
 import { readYouTubeHeight, writeYouTubeAutoHeight, writeYouTubeHeight, youtubeAutoDefault } from './playback-selection';
+import { playerViewChanged } from './player-view';
 import { createPlaybackHealth, largerSize, smallerSize, type HealthVerdict } from './playback-health';
 import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Captions, Languages, SkipBack, SkipForward } from 'lucide-react';
 import { createTesPlayerEngine, probeMediaCapabilities } from '@canvas-stream-player/player';
@@ -64,6 +65,13 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   const vodDuration = vod ? playback.durationSeconds ?? null : null;
   const timeline = (state: PlayerSnapshot): PlayerSnapshot => vod ? { ...state, positionSeconds: vodOffset + state.positionSeconds, durationSeconds: vodDuration, seekableStartSeconds: 0, seekableEndSeconds: vodDuration, isLive: false } : state;
   const view = snapshot ? timeline(snapshot) : null;
+  // `snapshot` is what is drawn; `latest` is the engine's newest state, which most of the time
+  // differs in its position only and is not worth drawing (see player-view.ts).
+  const latest = useRef<PlayerSnapshot | null>(null), drawn = useRef<PlayerSnapshot | null>(null);
+  const draw = (state: PlayerSnapshot | null) => { drawn.current = state; setSnapshot(state); };
+  const seekBarShown = useRef(true);
+  const now = () => latest.current ? timeline(latest.current) : null;
+  const range = (state: PlayerSnapshot | null) => ({ start: state?.seekableStartSeconds ?? 0, end: state?.seekableEndSeconds ?? state?.durationSeconds ?? 0, position: state?.positionSeconds ?? 0 });
   const vodSeek = useRef(onVodSeek); vodSeek.current = onVodSeek;
   // Per-device settings: a car screen and a phone can differ.
   const [showStats, setShowStats] = useState(() => readDevicePreference(PLAYBACK_STATS_KEY));
@@ -71,7 +79,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   // Live car mode, or a movie or episode converted to a car mode size.
   const carModeHeight: CarModeHeight | null = playback.compatibility === 'video' || ((playback.compatibility === 'vod' || playback.carModeDirect) && playback.carModeHeight) ? (playback.carModeHeight === 480 ? 480 : 720) : null;
   // Live channels restart at the live edge; a movie or episode carries on from where it is.
-  const chooseCarMode = (height: CarModeHeight | null) => { if (height === carModeHeight) return; writeCarModeOverride(carModeChannel(item), height ?? 'off'); setSettings(false); if (item.type === 'live') freshRetry.current(); else vodSeek.current?.(view?.positionSeconds ?? 0); };
+  const chooseCarMode = (height: CarModeHeight | null) => { if (height === carModeHeight) return; writeCarModeOverride(carModeChannel(item), height ?? 'off'); setSettings(false); if (item.type === 'live') freshRetry.current(); else vodSeek.current?.(range(now()).position); };
   // YouTube picture sizes, served straight from YouTube: the choice is kept on this screen for
   // later videos, and this one reopens at the same place (a live broadcast at its live edge).
   const youtubeSizes = playback.provider === 'youtube' ? playback.youtubeQualities || [] : [];
@@ -131,7 +139,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   const [fullscreen,setFullscreen]=useState(false),[immersive,setImmersive]=useState(false),[settings,setSettings]=useState(false);
   const [controlsVisible,setControlsVisible]=useState(true),[seekFeedback,setSeekFeedback]=useState<{side:'left'|'right';seconds:number;key:number}|null>(null);
   const hideTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),feedbackTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),lastTap=useRef<{time:number;side:string}>({time:0,side:''}),lastTouchSeek=useRef(0);
-  const reveal=()=>{setControlsVisible(true);clearTimeout(hideTimer.current);hideTimer.current=setTimeout(()=>setControlsVisible(false),2500);};
+  const reveal=()=>{if(!seekBarShown.current&&latest.current)draw(latest.current);setControlsVisible(true);clearTimeout(hideTimer.current);hideTimer.current=setTimeout(()=>setControlsVisible(false),2500);};
   useEffect(()=>{const changed=()=>setFullscreen(document.fullscreenElement===surface.current);document.addEventListener('fullscreenchange',changed);return()=>{document.removeEventListener('fullscreenchange',changed);clearTimeout(hideTimer.current);clearTimeout(feedbackTimer.current);};},[]);
   useEffect(()=>{registerAacMainRelabelDecoder();},[]);
   useEffect(()=>{if(snapshot?.phase==='playing')reveal();},[snapshot?.phase]);
@@ -145,7 +153,9 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   };
   useEffect(()=>{const remote=(e:Event)=>{if((e as CustomEvent).detail.command==='fullscreen')toggleFullscreen();};window.addEventListener('aperture:remote',remote);return()=>window.removeEventListener('aperture:remote',remote);},[immersive,remoteOnly]);
   const remoteReporter = useRef(onRemoteState); remoteReporter.current = onRemoteState;
-  useEffect(()=>{const state=remotePlayback(view, remoteOnly || fullscreen || immersive, remoteOnly);remoteReporter.current?.(failed?{...state,phase:"error"}:state);},[snapshot,fullscreen,immersive,remoteOnly,failed]);
+  const reportRemote = useRef(() => {});
+  reportRemote.current = () => { const state=remotePlayback(now(), remoteOnly || fullscreen || immersive, remoteOnly);remoteReporter.current?.(failed?{...state,phase:"error"}:state); };
+  useEffect(()=>reportRemote.current(),[snapshot,fullscreen,immersive,remoteOnly,failed]);
   useEffect(()=>{
     const remote=(event:Event)=>{
       if ((event as CustomEvent).detail.command !== 'captions') return;
@@ -191,7 +201,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     let didComplete = false;
     let lastSavedPhase = '';
     adapterRef.current = null;
-    setSnapshot(null); setBusy(true); setFailed(false); setMessage('Getting your stream ready');
+    latest.current = null; draw(null); setBusy(true); setFailed(false); setMessage('Getting your stream ready');
     const save = (completed = false, stopped = false) => {
       if (!active || !didPlay || didComplete) return;
       const state = timeline(active.getSnapshot());
@@ -227,7 +237,9 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
           if (controller.signal.aborted) return;
           if (event.type === 'state') {
             const state = event.snapshot;
-            setSnapshot(state);
+            latest.current = state;
+            if (!drawn.current || playerViewChanged(timeline(drawn.current), timeline(state), seekBarShown.current)) draw(state);
+            else reportRemote.current();
             if (captionsWanted && !subtitlesChosen.current && !state.selectedSubtitleTrackId && state.subtitleTracks.some(track => captionChannel(track.id))) {
               captionsSeenAt ??= performance.now();
               const trackId = captionsToSwitchOn({ enabled: true, selectedId: null, tracks: state.subtitleTracks, preferred: readCaptionChannel(), waitedMs: performance.now() - captionsSeenAt });
@@ -307,14 +319,13 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
       }
     } catch (reason) { error(reason); }
   };
-  const start = view?.seekableStartSeconds ?? 0;
-  const end = view?.seekableEndSeconds ?? view?.durationSeconds ?? 0;
-  const position = view?.positionSeconds ?? 0;
+  const { start, end, position } = range(view);
   const isLive = view?.isLive ?? item.type === 'live';
   // Skips (buttons, double-tap, arrow keys) land on the nearest keyframe so the picture shows
   // at once; the seek bar goes to the exact time.
-  const seek = (value: number, snapToKeyframe = false) => { setScrub(null); if (isLive) return; const target = Math.max(start, Math.min(end, value)); if (vod) vodSeek.current?.(target); else void dispatch({ type: 'seek', positionSeconds: target, ...(snapToKeyframe ? { snapToKeyframe } : {}) }); };
+  const seek = (value: number, snapToKeyframe = false) => { setScrub(null); if (isLive) return; const {start,end}=range(now()); const target = Math.max(start, Math.min(end, value)); if (vod) vodSeek.current?.(target); else void dispatch({ type: 'seek', positionSeconds: target, ...(snapToKeyframe ? { snapToKeyframe } : {}) }); };
   const skip=(side:'left'|'right')=>{
+    const {start,end,position}=range(now());
     if(isLive || end<=start || failed)return;
     const amount=side==='left'?-10:10;seek(position+amount,true);
     setSeekFeedback(previous=>({side,seconds:previous?.side===side?previous.seconds+10:10,key:Date.now()}));
@@ -332,6 +343,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   const subtitleToggle=()=>{setSubtitleMenu(open=>!open);setAudioMenu(false);setSettings(false);};
   const audioUnlockRequired = !!snapshot && snapshot.audioTracks.length > 0 && !snapshot.audioUnlocked;
   const showControls=controlsVisible || snapshot?.phase!=='playing' || audioUnlockRequired || busy || settings || subtitleMenu || audioMenu;
+  seekBarShown.current=showControls&&!remoteOnly;
   const captions = snapshot?.activeSubtitleCues || [];
   return <div ref={surface} className={`tesplayer sutro-player ${immersive?'immersive':''} ${!remoteOnly&&showControls?'controls-visible':''}`} aria-label="TesPlayer" onPointerMove={remoteOnly?undefined:reveal} onKeyDownCapture={event=>{if(remoteOnly)return;reveal();if(event.key==='Escape' && immersive){event.preventDefault();event.stopPropagation();setImmersive(false);}}} onKeyDown={(event) => {
     if(remoteOnly)return;
@@ -339,6 +351,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     if(event.key==='Escape' && immersive){event.stopPropagation();setImmersive(false);return;}
     if(event.key.toLowerCase()==='f'){event.preventDefault();toggleFullscreen();}
     if (event.code === 'Space' || event.key.toLowerCase() === 'k') { event.preventDefault(); void toggle(); }
+    const {start,end,position}=range(now());
     if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && end > start) { event.preventDefault(); seek(position + (event.key === 'ArrowLeft' ? -10 : 10), true); }
     if (event.key.toLowerCase() === 'm') void dispatch({ type: 'set-muted', muted: !snapshot?.muted });
   }} tabIndex={remoteOnly?-1:0}>
@@ -390,7 +403,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
           }
           {(snapshot?.audioTracks.length||0)>1&&<div className="player-setting-row"><span>Audio</span><div className="player-track-choices">{snapshot?.audioTracks.map(track=><button className="player-choice" aria-pressed={snapshot.selectedAudioTrackId===track.id} key={track.id} disabled={busy} onClick={()=>void dispatch({type:'select-audio-track',trackId:track.id})}><Languages size={16}/>{track.label}</button>)}</div></div>}
           {(playback.carMode || carModeHeight)&&<div className="player-setting-row" title="The server converts this channel or title to a smaller size at 30 fps or less: smoother on a car screen and lighter on mobile data (720p about 3 Mbps, 480p about 1.3 Mbps)."><span>Car mode</span><div className="player-track-choices" role="group" aria-label="Car mode">{([[null,'Native'],[720,'720p'],[480,'480p']] as [CarModeHeight|null,string][]).map(([height,label])=><button key={label} className="player-choice" aria-pressed={carModeHeight===height} aria-label={height?`Car mode ${label}`:'Native stream, no car mode'} disabled={busy} onClick={()=>chooseCarMode(height)}>{label}</button>)}</div></div>}
-          <div className="player-setting-row"><span>Limit to 30 fps</span><button className={`player-mode-toggle ${halfFrameRate?'enabled':''}`} role="switch" aria-checked={halfFrameRate} aria-label="Limit 60 fps video to 30 fps" title="Shows every other frame of 50/60 fps video. Can look smoother on slower screens." disabled={busy} onClick={()=>{const value=!halfFrameRate;writeDevicePreference(HALF_FRAME_RATE_KEY,value);if(vod&&view)vodSeek.current?.(view.positionSeconds);else if(!isLive&&snapshot)restartAt.current=snapshot.positionSeconds;setHalfFrameRate(value);}}><span className="toggle-track"><i/></span><span>{halfFrameRate?'On':'Off'}</span></button></div>
+          <div className="player-setting-row"><span>Limit to 30 fps</span><button className={`player-mode-toggle ${halfFrameRate?'enabled':''}`} role="switch" aria-checked={halfFrameRate} aria-label="Limit 60 fps video to 30 fps" title="Shows every other frame of 50/60 fps video. Can look smoother on slower screens." disabled={busy} onClick={()=>{const value=!halfFrameRate;writeDevicePreference(HALF_FRAME_RATE_KEY,value);if(vod&&view)vodSeek.current?.(range(now()).position);else if(!isLive&&latest.current)restartAt.current=latest.current.positionSeconds;setHalfFrameRate(value);}}><span className="toggle-track"><i/></span><span>{halfFrameRate?'On':'Off'}</span></button></div>
           <div className="player-setting-row"><span>Playback stats</span><button className={`player-mode-toggle ${showStats?'enabled':''}`} role="switch" aria-checked={showStats} aria-label="Show playback stats" onClick={()=>{const value=!showStats;writeDevicePreference(PLAYBACK_STATS_KEY,value);setShowStats(value);}}><span className="toggle-track"><i/></span><span>{showStats?'On':'Off'}</span></button></div>
           <button className="text-button" disabled={!snapshot} onClick={()=>void dispatch({type:'set-aspect-mode',mode:snapshot?.aspectMode==='fill'?'fit':'fill'})}>{snapshot?.aspectMode==='fill'?'Fit picture':'Fill picture'}</button>
 
