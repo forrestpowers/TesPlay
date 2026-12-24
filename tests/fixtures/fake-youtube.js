@@ -6,13 +6,13 @@ export const channelId = name => `UC${name}${'_'.repeat(22 - name.length)}`;
 export const videoId = name => `${name}${'-'.repeat(11 - name.length)}`;
 
 /** A video on a channel page of the web app. */
-const lockup = ({ id, title, badge = '12:34', live = false, about = [] }) => ({ richItemRenderer: { content: { lockupViewModel: {
+export const lockup = ({ id, title, badge = '12:34', live = false, about = [] }) => ({ richItemRenderer: { content: { lockupViewModel: {
   contentId: id, contentType: 'LOCKUP_CONTENT_TYPE_VIDEO',
   contentImage: { thumbnailViewModel: { image: { sources: [{ url: `https://i.ytimg.com/vi/${id}/hq720.jpg`, width: 720 }] }, overlays: [{ thumbnailBottomOverlayViewModel: { badges: [{ thumbnailBadgeViewModel: { text: badge, badgeStyle: `THUMBNAIL_OVERLAY_BADGE_STYLE_${live ? 'LIVE' : 'DEFAULT'}` } }] } }] } },
   metadata: { lockupMetadataViewModel: { title: { content: title }, metadata: { contentMetadataViewModel: { metadataRows: [{ metadataParts: about.map(content => ({ text: { content } })) }] } } } },
 } } } });
 const goOn = token => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
-const channelPage = (channel, tab, items, token) => ({
+export const channelPage = (channel, tab, items, token) => ({
   metadata: { channelMetadataRenderer: { title: channel.title, externalId: channel.id, avatar: { thumbnails: [{ url: picture(channel.picture || channel.id), width: 900 }] } } },
   contents: { twoColumnBrowseResultsRenderer: { tabs: [
     { tabRenderer: { title: 'Home', selected: !tab, endpoint: { commandMetadata: { webCommandMetadata: { url: `/@${channel.id}/featured` } } }, content: {} } },

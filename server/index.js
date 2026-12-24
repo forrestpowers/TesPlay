@@ -144,7 +144,7 @@ export async function createApp(options = {}) {
   app.use(express.json({ limit: "64kb", strict: true }));
   const connections = createConnectionContext(store);
   let remote;
-  const library = createLibraryContext(store, { getProfileId, getConnection: connections.getConnection });
+  const library = createLibraryContext(store, { getProfileId, getConnection: connections.getConnection, artwork: (...args) => ctx.artwork?.(...args) });
   const { visibleLibrary, ownedItem } = library;
   const ctx = {
     ...connections,
@@ -208,7 +208,7 @@ export async function createApp(options = {}) {
   const requireConnectionManager=(req,res,next)=>req.session.scope!=='remote' && req.user.canManageConnections?next():next(httpError(403,'This account cannot manage connections.'));
   ctx.requireConnectionManager = requireConnectionManager;
   registerConnectionRoutes(app, { store, ctx, requireOwner:requireConnectionManager });
-  registerLibraryRoutes(app, { store, ctx, getProfileId, visibleLibrary, ownedItem });
+  registerLibraryRoutes(app, { store, ctx, getProfileId, stars: library.stars, visibleLibrary, ownedItem });
   registerAccountRoutes(app, { store, requireOwner, qrAuth });
   // Provider authorization/settings belong to each connection's owner. Token refreshes inside
   // authenticated browsing still update the original encrypted connector.

@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { providerError, validateRemoteUrl } from './media.js';
 import { plainText } from './text.js';
 import { createLiveSession } from './youtube-live.js';
-import { createAnswerCache, gather, interleave } from './youtube-pages.js';
+import { createAnswerCache, gather, interleave, newestFirst } from './youtube-pages.js';
 import { allowLargeResponseHeaders } from './fetch-limits.js';
 
 // Google's documented endpoints for a client you create yourself ("TVs and Limited Input devices").
@@ -34,6 +34,9 @@ const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/, CHANNEL_ID = /^UC[A-Za-z0-9_-]{22}$/, PL
 const CHANNEL_TAB = { videos: 'EgZ2aWRlb3PyBgQKAjoA', streams: 'EgdzdHJlYW1z8gYECgJ6AA==' };
 const LIVE_PAGE = { browseId: 'UC4R8DWoMoI7CAwX8_LjQHig', params: 'EgdsaXZldGFikgEDCKEK' }; // youtube.com/live
 const LIVE_CHECKS = 60; // favorite channels asked per page of the Live tab
+const FAVORITES_PER_PAGE = 30; // favorite channels read per page of the Favorites tab
+/** A channel picture at the size the app shows; YouTube hands out the same picture at many sizes. */
+const avatarUrl = url => url?.replace(/=s\d+(?:-[^/=]*)?$/, '=s176-c-k-c0x00ffffff-no-rj');
 const SHORT_TYPES = new Set(['ReelItem', 'ShortsLockupView']);
 const text = value => plainText(value == null ? '' : typeof value === 'string' ? value : typeof value.text === 'string' ? value.text : typeof value.toString === 'function' ? value.toString() : '').trim();
 
@@ -334,6 +337,7 @@ export function createInnertubeService({
   const clients = new Map(); // `${connectionId}:${role}` -> { key, promise }; roles: browse (current TV client), player (TV_PLAYER_CLIENT)
   const pages = new Map(); // continuation token -> { feed, userId, connectionId, expires, map }
   const resolved = new Map(); // `${connectionId}:${videoId}` -> { result, expires }: stream URLs stay valid for hours
+  const channelLists = createAnswerCache({ lifetime: 10 * 60000, max: 600, now }); // uploads per channel, first page
   const onAir = createAnswerCache({ lifetime: 2 * 60000, max: 1000, now }); // what is on air, per channel
   let anonymous = null, anonymousExpires = 0, library = null;
   // A client the user created in Google Cloud wins; otherwise YouTube's own TV-app client, read
@@ -581,6 +585,7 @@ export function createInnertubeService({
     const response = await guard(() => yt.actions.execute('/browse', args));
     const page = rawTvPage(await response.data);
     const result = mappers[kind](c, page.tiles);
+    noteChannels(result.channels || []); noteUploads(result.items || []);
     return { ...result, next: page.continuation ? (r, own) => tvPage(r, own, { continuation: page.continuation }, kind) : null };
   }
   const browse = (browseId, kind) => async (req, c, token) => token ? continuation(req, c, token) : hand(req, c, await tvPage(req, c, { browseId }, kind));
@@ -596,24 +601,16 @@ export function createInnertubeService({
     if (token) return continuation(req, c, token);
     const page = feed => ({ ...mappers.items(c, feedNodes(feed)), next: feed.has_continuation ? async () => page(await guard(() => feed.getContinuation())) : null });
     const [videos, mixed] = await Promise.all([guard(() => yt.search(q, { type: 'video' })), guard(() => yt.search(q)).catch(() => null)]);
-    return { ...hand(req, c, page(videos)), channels: uniqueBy([...(mixed?.channels || []), ...feedNodes(mixed, 'channels')].map(channelItem), 'id').slice(0, 12) };
+    const channels = uniqueBy([...(mixed?.channels || []), ...feedNodes(mixed, 'channels')].map(channelItem), 'id').slice(0, 12);
+    noteChannels(channels);
+    return { ...hand(req, c, page(videos)), channels };
   }
   async function channelVideos(req, c, channelId, token) {
     if (!CHANNEL_ID.test(String(channelId))) throw providerError('Invalid YouTube channel.');
     if (token) return continuation(req, c, token);
-    // Public channel pages list uploads newest first through the web client; the TV surface mixes shelves.
-    try {
-      const yt = await anonymousClient();
-      const channel = await guard(() => yt.getChannel(channelId));
-      if (!channel.has_videos) throw providerError('This channel has no available uploads.', 404);
-      const title = text(channel.metadata?.title);
-      const map = feed => ({ items: uniqueBy(feedNodes(feed).map(n => videoItem(n, { connectionId: c.id, channel: { id: channelId, title } }, now())), 'id') });
-      const paged = feed => ({ ...map(feed), next: feed.has_continuation ? async () => paged(await guard(() => feed.getContinuation())) : null });
-      return hand(req, c, paged(await guard(() => channel.getVideos())));
-    } catch (error) {
-      if (error?.status === 404) throw error;
-      return hand(req, c, await tvPage(req, c, { browseId: channelId, params: CHANNEL_TAB.videos }, 'items'));
-    }
+    const { items, more } = await uploads(req, c, channelId, { maxAge: 3 * 60000 });
+    const page = (list, further) => ({ items: own(c, list), next: further ? async (r, current) => { const value = await further(r, current); return page(value.items, value.more); } : null });
+    return hand(req, c, page(items, more));
   }
   async function playlistVideos(req, c, playlistId, token) {
     if (!PLAYLIST_ID.test(String(playlistId))) throw providerError('Invalid YouTube playlist.');
@@ -630,6 +627,66 @@ export function createInnertubeService({
     return response.data;
   }
   const isLive = item => item?.contentKind === 'live';
+  /** Channel pictures and last uploads as seen in YouTube's answers, for the favorites kept on this server. */
+  const pictures = new Map(), lastUpload = new Map();
+  const note = (map, id, value) => { map.delete(id); map.set(id, value); if (map.size > 5000) map.delete(map.keys().next().value); };
+  const channelPicture = id => pictures.get(id);
+  const noteChannels = list => { for (const { id, thumbnail } of list) if (thumbnail) note(pictures, id, avatarUrl(thumbnail)); };
+  const noteUploads = items => { for (const { channelId, publishedAt, contentKind } of items) if (channelId && publishedAt && !contentKind && !(lastUpload.get(channelId) > publishedAt)) note(lastUpload, channelId, publishedAt); };
+  /** A channel's public page lists its uploads newest first; the TV app's version of it mixes shelves. */
+  async function publicUploads(channelId) {
+    const first = rawWebPage(await publicPage({ browseId: channelId, params: CHANNEL_TAB.videos }));
+    if (first.channel) noteChannels([{ id: channelId, thumbnail: first.channel.picture }]);
+    if (first.tab !== 'videos') throw providerError('This channel has no available uploads.', 404);
+    const channel = { id: channelId, title: first.channel?.title };
+    const list = page => {
+      const items = uniqueBy(page.nodes.map(n => videoItem(n, { channel }, now())), 'id');
+      noteUploads(items);
+      return { items, more: page.continuation ? async () => list(rawWebPage(await publicPage({ continuation: page.continuation }))) : null };
+    };
+    return list(first);
+  }
+  /** The same through the signed-in TV client, for a server YouTube does not answer without an account. */
+  async function signedUploads(req, c, channelId) {
+    const list = page => ({ items: page.items.filter(item => !item.channelId || item.channelId === channelId).map(item => ({ ...item, channelId })), more: page.next ? async (r, current) => list(await page.next(r, current)) : null });
+    return list(await tvPage(req, c, { browseId: channelId, params: CHANNEL_TAB.videos }, 'items'));
+  }
+  async function uploads(req, c, channelId, options) {
+    try { return await channelLists.load(channelId, () => publicUploads(channelId), options); }
+    catch (error) {
+      if (error?.status === 404 || !innertubeSignedIn(c)) throw error;
+      return channelLists.load(`${c.id}:${channelId}`, () => signedUploads(req, c, channelId), options);
+    }
+  }
+  /** On a page of many channels, the list from an earlier visit beats waiting for one that is slow or fails. */
+  async function uploadsSoon(req, c, channelId, options) {
+    const asked = uploads(req, c, channelId, options), old = channelLists.last(channelId) || channelLists.last(`${c.id}:${channelId}`);
+    if (!old) return asked;
+    const stale = { ...old, stale: true };
+    let timer;
+    const patience = new Promise(resolve => { timer = setTimeout(resolve, 5000, stale); });
+    return Promise.race([asked.catch(error => { if (error?.status === 404) throw error; return stale; }), patience]).finally(() => clearTimeout(timer));
+  }
+  /**
+   * The newest videos of the favorite channels only, and which of those channels are on air. The
+   * channels come from this server, so this works without the account's subscriptions.
+   */
+  async function favoriteVideos(req, c, token, { favorites = [], fresh = false } = {}) {
+    if (token) return continuation(req, c, token);
+    // With more favorites than one page reads, the ones known to have uploaded lately go first.
+    const unknown = new Date(now() - 2 * 86400000).toISOString(), last = channel => lastUpload.get(channel.id) || unknown;
+    const order = favorites.length > FAVORITES_PER_PAGE ? [...favorites].sort((a, b) => last(b).localeCompare(last(a))) : favorites;
+    const ask = newestFirst(order.map(channel => (r, current) => uploadsSoon(r, current, channel.id, { fresh })), { budget: FAVORITES_PER_PAGE, now });
+    // A premiere that is on air stands among the uploads; one still to come has nothing to play yet.
+    const page = ({ items, more, partial, waiting }) => ({
+      items: own(c, items.filter(item => !['live', 'upcoming'].includes(item.contentKind))), live: own(c, items.filter(isLive)), partial, waiting,
+      next: more ? async (r, current) => page(await more(r, current)) : null,
+    });
+    const [first, checks] = await Promise.all([ask(req, c), gather(favorites.slice(0, LIVE_CHECKS), channel => broadcasts(channel.id, { fresh }), { deadline: 6000 })]);
+    const onScreen = page(first), live = uniqueBy([...own(c, interleave(checks.map(answer => answer?.value || []))), ...onScreen.live], 'id');
+    if (!first.items.length && !live.length && first.errors.length) throw first.errors[0];
+    return hand(req, c, { ...onScreen, live, partial: onScreen.partial || checks.some(answer => !answer?.value) });
+  }
   const own = (c, items) => items.map(item => ({ ...item, connectionId: c.id }));
   /**
    * What a channel broadcasts right now, however long ago it started. YouTube sends /live of a
@@ -640,6 +697,7 @@ export function createInnertubeService({
     const link = await publicPage({ url: `https://www.youtube.com/channel/${channelId}/live` }, '/navigation/resolve_url');
     if (!VIDEO_ID.test(String(link?.endpoint?.watchEndpoint?.videoId || ''))) return [];
     const page = rawWebPage(await publicPage({ browseId: channelId, params: CHANNEL_TAB.streams }));
+    if (page.channel) noteChannels([{ id: channelId, thumbnail: page.channel.picture }]);
     const channel = { id: channelId, title: page.channel?.title };
     return uniqueBy(page.nodes.map(n => videoItem(n, { channel }, now())), 'id').filter(item => isLive(item) && item.channelId === channelId);
   }, options);
@@ -856,12 +914,12 @@ export function createInnertubeService({
     log.warn?.(`YouTube InnerTube could not resolve ${videoId} (${lastReason}); falling back to yt-dlp.`);
     return null;
   }
-  return { mode: isInnertubeMode, signedIn: innertubeSignedIn, configured, potConfigured, startSignIn, signInStatus, cancelSignIn, signOut, home, live, subscriptionsFeed, history, channels, playlists, search, channelVideos, playlistVideos, test, resolve, forget, warm,
+  return { mode: isInnertubeMode, signedIn: innertubeSignedIn, configured, potConfigured, startSignIn, signInStatus, cancelSignIn, signOut, home, live, favorites: favoriteVideos, channelPicture, subscriptionsFeed, history, channels, playlists, search, channelVideos, playlistVideos, test, resolve, forget, warm,
     _internal: { pending, pages, clients, resolved } };
 }
 
 /** Express routes under /api/youtube/:connectionId for YouTube connections. */
-export function registerInnertubeRoutes(app, { connection, route, art, service, favorites = { list: () => [] }, limiter = (req, res, next) => next() }) {
+export function registerInnertubeRoutes(app, { connection, route, art, service, favorites = { list: () => [], learn() {}, picture: art }, limiter = (req, res, next) => next() }) {
   const root = '/api/youtube/:connectionId';
   const token = req => { const value = String(req.query.pageToken || ''); if (value.length > 64 || !/^[A-Za-z0-9_-]*$/.test(value)) throw providerError('Invalid YouTube page.'); return value || undefined; };
   // The Refresh button asks YouTube; opening a page may use an answer from the last few minutes.
@@ -870,10 +928,13 @@ export function registerInnertubeRoutes(app, { connection, route, art, service, 
   const withArt = (req, c, result) => ({
     ...result,
     ...(result.items ? { items: pictured(req, c, result.items) } : {}),
+    ...(result.live ? { live: pictured(req, c, result.live) } : {}),
     ...(result.groups ? { groups: result.groups.map(group => ({ ...group, items: pictured(req, c, group.items) })) } : {}),
     ...(result.channels ? { channels: result.channels.map(ch => ({ ...ch, thumbnail: art(req, c, ch.thumbnail) })) } : {}),
     ...(result.playlists ? { playlists: result.playlists.map(pl => ({ ...pl, thumbnail: art(req, c, pl.thumbnail) })) } : {}),
   });
+  /** Favorites keep their channel's picture on this server; it comes from YouTube's answers, never from the browser. */
+  const learnPictures = (req, c) => { for (const { id, picture } of favorites.list(req, c)) { const seen = service.channelPicture?.(id); if (seen && seen !== picture) favorites.learn(req, c, id, seen); } };
   // The shared route() helper does not pass next; InnerTube handlers need it to fall through.
   const only = handler => (req, res, next) => Promise.resolve().then(() => {
     const c = connection(req, req.params.connectionId, 'youtube');
@@ -887,9 +948,14 @@ export function registerInnertubeRoutes(app, { connection, route, art, service, 
   app.post(root + '/signout', only(async (req, res, c) => { owner(req, c); await service.signOut(req, c); res.json({ ok: true }); }));
   app.get(root + '/home', only(async (req, res, c) => { service.warm?.(req, c); res.json(withArt(req, c, await service.home(req, c, token(req)))); }));
   app.get(root + '/live', only(async (req, res, c) => res.json(withArt(req, c, await service.live(req, c, token(req), { favorites: favorites.list(req, c), fresh: refresh(req) })))));
+  app.get(root + '/favorites', only(async (req, res, c) => {
+    const page = await service.favorites(req, c, token(req), { favorites: favorites.list(req, c), fresh: refresh(req) });
+    learnPictures(req, c);
+    res.json({ ...withArt(req, c, page), channels: favorites.list(req, c).map(({ id, title, picture }) => ({ id, title, thumbnail: favorites.picture(req, c, picture) })) });
+  }));
   app.get(root + '/history', only(async (req, res, c) => res.json(withArt(req, c, await service.history(req, c, token(req))))));
   app.get(root + '/feed', only(async (req, res, c) => res.json({ ...withArt(req, c, await service.subscriptionsFeed(req, c, token(req))), channelRows: [], basis: 'subscriptions' })));
-  app.get(root + '/subscriptions', only(async (req, res, c) => res.json(withArt(req, c, await service.channels(req, c, token(req))))));
+  app.get(root + '/subscriptions', only(async (req, res, c) => { const page = await service.channels(req, c, token(req)); learnPictures(req, c); res.json(withArt(req, c, page)); }));
   app.get(root + '/playlists', only(async (req, res, c) => res.json(withArt(req, c, await service.playlists(req, c, token(req))))));
   app.get(root + '/search', only(async (req, res, c) => res.json(withArt(req, c, await service.search(req, c, req.query.q, token(req))))));
   app.get(root + '/channel/:channelId/videos', only(async (req, res, c) => res.json(withArt(req, c, await service.channelVideos(req, c, req.params.channelId, token(req))))));

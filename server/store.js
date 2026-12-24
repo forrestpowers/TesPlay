@@ -305,8 +305,15 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     toggleStar(profileId,value) {
       const params=[profileId,value.connectionId,value.kind,value.id];
       if(db.prepare("SELECT item_id FROM profile_stars WHERE profile_id=? AND connection_id=? AND kind=? AND item_id=?").get(...params)) db.prepare("DELETE FROM profile_stars WHERE profile_id=? AND connection_id=? AND kind=? AND item_id=?").run(...params);
-      else { if(stars(profileId).length>=500) throw httpError(400,"You can star up to 500 channels and categories."); db.prepare("INSERT INTO profile_stars VALUES (?,?,?,?,?)").run(...params,JSON.stringify(value)); }
+      else { if(stars(profileId).length>=500) throw httpError(400,value.kind==="channel"?"You can keep up to 500 favorite channels and starred categories.":"You can star up to 500 channels and categories."); db.prepare("INSERT INTO profile_stars VALUES (?,?,?,?,?)").run(...params,JSON.stringify(value)); }
       return stars(profileId);
+    },
+    /** The address of a favorite channel's picture, when it is new or has changed. */
+    setStarPicture(profileId,connectionId,id,picture) {
+      const row=db.prepare("SELECT metadata FROM profile_stars WHERE profile_id=? AND connection_id=? AND kind='channel' AND item_id=?").get(profileId,connectionId,id);
+      if(!row) return;
+      const value=JSON.parse(row.metadata);
+      if(value.picture!==picture) db.prepare("UPDATE profile_stars SET metadata=? WHERE profile_id=? AND connection_id=? AND kind='channel' AND item_id=?").run(JSON.stringify({...value,picture}),profileId,connectionId,id);
     },
     updateQueue(profileId,action,item) {
       const key=item?itemKey(item):"";

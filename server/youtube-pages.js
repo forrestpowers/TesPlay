@@ -59,3 +59,46 @@ export function interleave(lists) {
   const longest = Math.max(0, ...lists.map(list => list.length));
   return Array.from({ length: longest }, (_, index) => lists.filter(list => index < list.length).map(list => list[index])).flat();
 }
+
+/** When each entry of a list that runs newest first was published; one without a date takes its neighbour's. */
+function dated(items, now) {
+  const times = items.map(item => Date.parse(item.publishedAt || ''));
+  let known = times.find(Number.isFinite) ?? now;
+  return items.map((item, index) => ({ item, at: known = Number.isFinite(times[index]) ? times[index] : known }));
+}
+/**
+ * One list, newest first, out of many that each run newest first. `sources` are functions that
+ * answer { items, more } where `more` goes on from there. A page asks at most `budget` times:
+ * every source once, and one again only when what it still holds could belong on this page.
+ * What was not asked yet (`waiting`) is asked by the pages after it.
+ */
+export function newestFirst(sources, { count = 40, budget = 30, now = Date.now, ...limits } = {}) {
+  // Nothing a source has not given yet is newer than its `bound`.
+  let open = sources.map(load => ({ load, bound: Infinity })), pool = [];
+  const seen = new Set();
+  return async function page(...context) {
+    const errors = [];
+    let left = budget, partial = false;
+    const started = Date.now();
+    while (left > 0 && Date.now() - started < (limits.deadline ?? 12000)) {
+      const edge = pool.length >= count ? pool[count - 1].at : -Infinity;
+      const due = open.filter(source => source.bound > edge).sort((a, b) => b.bound === a.bound ? 0 : b.bound - a.bound).slice(0, left);
+      if (!due.length) break;
+      left -= due.length;
+      const answers = await gather(due, source => source.load(...context), limits);
+      due.forEach((source, index) => {
+        const { value, error } = answers[index] || {};
+        source.bound = -Infinity;
+        if (!value) { if (error?.status !== 404) { partial = true; if (error) errors.push(error); } return; }
+        if (value.stale) partial = true;
+        const list = dated(value.items, now());
+        for (const entry of list) if (!seen.has(entry.item.id)) { seen.add(entry.item.id); pool.push(entry); }
+        if (value.more && list.length) { source.load = value.more; source.bound = list.at(-1).at; }
+      });
+      open = open.filter(source => source.bound > -Infinity);
+      pool.sort((a, b) => b.at - a.at);
+    }
+    const items = pool.splice(0, count).map(entry => entry.item);
+    return { items, partial, errors, waiting: open.filter(source => source.bound === Infinity).length, more: pool.length || open.length ? page : null };
+  };
+}

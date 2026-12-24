@@ -5,6 +5,7 @@ import express from 'express';
 import {
   createInnertubeService, registerInnertubeRoutes, videoItem, channelItem, playlistItem, chooseStreams, pickVideo, videoQualities, youtubeHeight, audioRank, relativeDate, clockDuration, rawTvPage, TV_SCOPES, TV_PLAYER_CLIENT, SIGN_IN_REQUIRED,
 } from '../server/youtube-innertube.js';
+import { channelPage, lockup as webVideo } from './fixtures/fake-youtube.js';
 
 const NOW = Date.parse('2026-11-23T12:00:00Z');
 const run = v => ({ toString: () => v, runs: [{ text: v }] });
@@ -177,6 +178,8 @@ function fixture({ config = {}, info, fetchResponses = [], probe = async () => t
       browses: [],
       actions: { execute: async (endpoint, args) => {
         yt.browses.push({ endpoint, args });
+        // The web client's channel page; the TV client answers the same request with tiles.
+        if (!options.client_type && args.browseId === 'UCSMOQeBJ2RAnuFungnQOxLg') return { data: channelPage({ id: args.browseId, title: 'Blender' }, 'videos', [webVideo({ id: 'pvUy69I_Xuk', title: 'Channel upload', about: ['1K views', '2 days ago'] })]) };
         const pages = {
           FEwhat_to_watch: tvResponse([rawTile('aqz-KE-bpKQ', 'Home one', [[{ run: 'Blender' }], ['9.7K views', '3 days ago']], { badge: '10:35' })], 'home-page-2'),
           'home-page-2': tvResponse([rawTile('MF1qEhBSfq4', 'Home two', [['Blender'], ['1K views']])]),
@@ -191,7 +194,6 @@ function fixture({ config = {}, info, fetchResponses = [], probe = async () => t
         return { data: Promise.resolve(data) };
       } },
       search: async (q, filters) => filters?.type === 'video' ? feedOf([{ type: 'Video', video_id: 'aqz-KE-bpKQ', title: run(`Result for ${q}`) }]) : { ...feedOf([]), channels: [{ type: 'Channel', author: { id: 'UCSMOQeBJ2RAnuFungnQOxLg', name: 'Blender' } }] },
-      getChannel: async id => ({ has_videos: true, metadata: { title: 'Blender' }, getVideos: async () => feedOf([lockup('pvUy69I_Xuk', 'Channel upload', ['1K views', '2 days ago'])]) }),
     };
     created.push(yt);
     return yt;
@@ -321,6 +323,7 @@ test('browsing uses one signed-in TV client per connection, refreshes expired to
   assert.equal(channel.items[0].title, 'Channel upload', 'public channel uploads come from the anonymous web client, newest first');
   assert.equal(channel.items[0].subtitle, 'Blender'); assert.equal(channel.items[0].channelId, 'UCSMOQeBJ2RAnuFungnQOxLg');
   assert.equal(f.created.length, 2, 'channel pages use the anonymous client');
+  assert.equal(f.created[1].options.retrieve_player, false, 'which needs no player script to read a page'); assert.equal(f.created[1].browses.length, 1, 'and one request');
   await assert.rejects(f.service.channelVideos(f.req, c, 'bad'), { status: 400 });
   const lesson = (await f.service.playlistVideos(f.req, c, 'WL')).items[0];
   assert.equal(lesson.title, 'Lesson 1'); assert.equal(lesson.subtitle, 'ThoracicSurgeons');

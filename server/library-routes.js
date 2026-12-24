@@ -2,7 +2,22 @@ import { assertAllowed } from "./access.js";
 import { categoryLoaded } from './iptv-selection.js';
 import { cleanText, httpError, validateMediaItem } from "./security.js";
 import { isRetiredConnection } from "./connection-routes.js";
-export function createLibraryContext(store, { getProfileId, getConnection }) {
+export function createLibraryContext(store, { getProfileId, getConnection, artwork = () => undefined }) {
+  /**
+   * A favorite channel's picture as a link of this server; the address it was found at stays here.
+   * The same picture keeps the same link while the server runs, so browsers load it once.
+   */
+  const links = new Map();
+  const picture = (req, c, url) => {
+    if (!url) return undefined;
+    const key = `${req.user.id}:${getProfileId(req)}:${c.id}:${url}`;
+    let link = links.get(key);
+    if (!link && (link = artwork(req, c, url))) {
+      links.set(key, link);
+      if (links.size > 2000) links.delete(links.keys().next().value);
+    }
+    return link;
+  };
   /**
    * Looks a connection up for this request, once. A library holds many titles of a few
    * connections, and each lookup decrypts the connection's settings; one request used to
@@ -28,6 +43,10 @@ export function createLibraryContext(store, { getProfileId, getConnection }) {
     try { return !isRetiredConnection(connectionOf(item.connectionId)); }
     catch { return true; }
   };
+  const shownStar = (req, connectionOf) => ({ picture: url, ...star }) => {
+    const thumbnail = star.kind === "channel" && picture(req, connectionOf(star.connectionId), url);
+    return thumbnail ? { ...star, thumbnail } : star;
+  };
   const stars = (req, connectionOf = connections(req)) =>
     store.stars(getProfileId(req)).filter((s) => {
       try {
@@ -50,10 +69,13 @@ export function createLibraryContext(store, { getProfileId, getConnection }) {
       } catch {
         return false;
       }
-    });
+    }).map(shownStar(req, connectionOf));
   /** The favorite YouTube channels of the active profile for one connection, in the order they were added. */
-  const favoriteChannels = (req, connectionId) =>
-    store.stars(getProfileId(req)).filter((s) => s.kind === "channel" && s.connectionId === connectionId);
+  const favoriteChannels = {
+    list: (req, c) => store.stars(getProfileId(req)).filter((s) => s.kind === "channel" && s.connectionId === c.id),
+    learn: (req, c, id, url) => store.setStarPicture(getProfileId(req), c.id, id, url),
+    picture,
+  };
   function visibleLibrary(req) {
     const state = store.libraryState(getProfileId(req));
     const connectionOf = connections(req);
@@ -99,7 +121,7 @@ export function createLibraryContext(store, { getProfileId, getConnection }) {
 
 export function registerLibraryRoutes(
   app,
-  { store, ctx, getProfileId, visibleLibrary, ownedItem },
+  { store, ctx, getProfileId, stars, visibleLibrary, ownedItem },
 ) {
   app.get("/api/library/state", (req, res) => res.json(visibleLibrary(req)));
   // Live channels have no position to resume; their checkpoints count how often each channel
@@ -186,14 +208,15 @@ export function registerLibraryRoutes(
       throw httpError(400, "Choose a YouTube channel.");
     if (value.kind === "category" && !["xtream", "m3u"].includes(c.type))
       throw httpError(400, "Choose an IPTV category.");
-    res.json({
-      stars: store.toggleStar(getProfileId(req), {
-        connectionId: c.id,
-        kind: value.kind,
-        id,
-        title,
-      }),
+    const url = value.kind === "channel" && ctx.channelPicture?.(id);
+    store.toggleStar(getProfileId(req), {
+      connectionId: c.id,
+      kind: value.kind,
+      id,
+      title,
+      ...(url ? { picture: url } : {}),
     });
+    res.json({ stars: stars(req) });
   });
   app.post("/api/library/queue", (req, res) => {
     verifyProfile(req);
