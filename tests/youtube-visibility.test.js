@@ -26,6 +26,14 @@ test('the YouTube duration heuristic hides only known positive lengths up to and
   assert.equal(youtubeItemVisible(video('short', 20), false), true);
 });
 
+test('a YouTube broadcast is never taken for a Short, whatever was measured or however it was filmed', () => {
+  assert.equal(youtubeItemVisible(video('live', undefined, { contentKind: 'live' }), true), true);
+  assert.equal(youtubeItemVisible(video('live', 90, { contentKind: 'live' }), true), true);
+  assert.equal(youtubeItemVisible(video('live', undefined, { contentKind: 'live', externalUrl: 'https://www.youtube.com/shorts/live' }), true), true);
+  const watched = { ...video('live', undefined, { contentKind: 'live' }) };
+  assert.equal(filterYouTubeItems([watched], true, [connection], [{ item: watched, seconds: 60, duration: 100, updatedAt: '' }]).length, 1);
+});
+
 test('short non-YouTube videos and live/audio media stay visible, including when marked as reels', () => {
   for (const providerType of ['xtream', 'm3u']) {
     assert.equal(youtubeItemVisible(video('other', 20, { providerType, source: providerType, connectionId: providerType, contentKind: 'shorts' }), true, [connection]), true, providerType);

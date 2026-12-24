@@ -20,6 +20,8 @@ export type MediaItem = {
   addedAt?: string;
   providerType?: string;
   contentKind?: string;
+  /** How many watch a YouTube broadcast that is on air, as YouTube writes it ("5.2K"). */
+  viewers?: string;
   artwork?: "poster" | "logo" | "thumbnail";
   watched?: boolean;
   resumeSeconds?: number;
@@ -55,7 +57,8 @@ export type Connection = {
   onDemand?: boolean;
 };
 export type Grant = { connectionId: string; kinds: string[]; categories: string[] | null };
-export type Starred = { connectionId: string; kind: "channel" | "category"; id: string; title: string };
+/** A starred IPTV category, or a favorite YouTube channel with its picture once the server knows it. */
+export type Starred = { connectionId: string; kind: "channel" | "category"; id: string; title: string; thumbnail?: string };
 export type Library = {
   stars?: Starred[];
   /** How often each live channel is started and for how long it plays (by item key), recent use weighted more. */

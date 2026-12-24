@@ -45,6 +45,8 @@ export function youtubeItemVisible(item: MediaItem, hide: boolean, connections: 
   const youtube = shortsUrl || item.providerType?.toLowerCase() === 'youtube' || item.source?.toLowerCase() === 'youtube'
     || connections.some(connection => connection.id === item.connectionId && connection.type === 'youtube');
   if (!youtube) return true;
+  // A broadcast can be upright and minutes old; it is still not a Short.
+  if (item.contentKind === 'live') return true;
   if (shortsUrl || shortKinds.has(item.contentKind?.trim().toLowerCase() || '')) return false;
   // Unknown length stays visible. A short ordinary upload also matches this heuristic.
   return !(knownDuration(item.duration) && item.duration <= 180);

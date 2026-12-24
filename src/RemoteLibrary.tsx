@@ -11,6 +11,7 @@ export default function RemoteLibrary({
   connections,
   library,
   hideYouTubeShorts = false,
+  remoteOnly = false,
   onOpen,
   onFavorite,
   onStar,
@@ -21,6 +22,7 @@ export default function RemoteLibrary({
   connections: Connection[];
   library: Library;
   hideYouTubeShorts?: boolean;
+  remoteOnly?: boolean;
   onOpen: (item: MediaItem) => void;
   onFavorite: (item: MediaItem) => void;
   onStar: (value: Starred) => void;
@@ -133,6 +135,7 @@ export default function RemoteLibrary({
             initialConnectionId={source.id}
             initialChannel={channel}
             library={library}
+            remoteOnly={remoteOnly}
             hideYouTubeShorts={hideYouTubeShorts}
             onOpen={open}
             onFavorite={onFavorite}

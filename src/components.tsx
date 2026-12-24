@@ -143,6 +143,7 @@ export function Card({
   saved = false,
   progress,
   presentation,
+  onAir = false,
 }: {
   item: MediaItem;
   onOpen: (i: MediaItem) => void;
@@ -150,6 +151,8 @@ export function Card({
   saved?: boolean;
   progress?: number;
   presentation?: "continue";
+  /** A YouTube broadcast that is on air now; a saved item cannot know whether it still is. */
+  onAir?: boolean;
 }) {
   const details = useContext(MediaDetailsContext);
   const youtube = isYouTubeItem(item);
@@ -190,7 +193,7 @@ export function Card({
             <Play size={25} fill="currentColor" />
           )}
         </span>}
-        {item.type === "live" && <span className="live-badge">LIVE</span>}
+        {(onAir || item.type === "live") && <span className="live-badge">LIVE</span>}
         {progress !== undefined && (
           <span className="watch-progress">
             <span style={{ width: `${Math.min(progress, 100)}%` }} />
@@ -214,6 +217,7 @@ export function Card({
                     : item.duration
                       ? `${Math.round(item.duration / 60)} min`
                       : item.source),
+              onAir && item.viewers && `${item.viewers} watching`,
             ]
               .filter(Boolean)
               .join(" · ")}

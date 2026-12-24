@@ -463,6 +463,7 @@ export default function Remote({
                   connections={connections}
                   library={rawLibrary}
                   hideYouTubeShorts={hideYouTubeShorts}
+                  remoteOnly={auth.scope === "remote"}
                   onOpen={open}
                   onFavorite={onFavorite}
                   onStar={onStar}
