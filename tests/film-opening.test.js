@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import express from 'express';
 import { createMediaService, parseRange } from '../server/media.js';
@@ -168,11 +167,12 @@ async function opening(url, { have = '', encoding = 'br, gzip', viewer } = {}) {
   return { response, about, pieces, end: pieces.length ? pieces.at(-1).position + pieces.at(-1).bytes.length : 0 };
 }
 
-/** What the pieces hold and where; the network cuts them differently each time. In few letters: a difference between long buffers takes gigabytes to describe. */
-function content({ pieces }) {
-  const parts = [];
-  for (const { position, bytes } of pieces) { if (parts.at(-1)?.end === position) { parts.at(-1).hash.update(bytes); parts.at(-1).end += bytes.length; } else parts.push({ position, end: position + bytes.length, hash: createHash('sha256').update(bytes) }); }
-  return parts.map(({ position, end, hash }) => `${position}-${end} ${hash.digest('hex')}`);
+/** Where the pieces begin, and where the last one ends. Each has to hold what the film has there. How far one goes on depends on what the network had delivered when it was enough. */
+function places({ pieces, end }, film) {
+  const from = [];
+  let last;
+  for (const { position, bytes } of pieces) { assert.ok(film.subarray(position, position + bytes.length).equals(bytes), `the film's own bytes at ${position}`); if (position !== last) from.push(position); last = position + bytes.length; }
+  return [...from, end];
 }
 
 test('the player gets the index compressed, then plays on over the same provider connection', async t => {
@@ -364,7 +364,7 @@ test('the index at the end is read as well while the provider still counts the c
   assert.equal(await quiet(), 0);
   state.limit = 1; state.lag = 300; state.ranges.length = 0;
   const again = await opening(await play(4000));
-  assert.deepEqual(content(again), content(whole));
+  assert.deepEqual(places(again, film), places(whole, film)); assert.equal(places(whole, film).length, 3, 'the front, the index and its end');
   assert.ok(state.refused >= 1); assert.equal(state.ranges.length, 2 + state.refused, 'the front, and the end as often as it takes');
   assert.equal(await quiet(), 0);
   // The front was read, so the file is the right one, whatever became of the index.
