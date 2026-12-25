@@ -169,6 +169,18 @@ test('a player that goes on after a break takes the provider’s connection from
   assert.equal(state.most, 1);
 });
 
+test('a playlist whose token the provider retired is renewed at the account’s address', async (t) => {
+  const state = await panel(t), { url } = await (await state.fetch('/api/playback?connectionId=c&itemId=7&kind=live')).json();
+  assert.equal((await state.fetch(url)).status, 200); assert.equal(state.next, 1);
+  for (const status of [403, 404, 502]) {
+    state.tokens.clear(); state.expired = status; await wait(1050);
+    const again = await state.fetch(url);
+    if (status === 403) { assert.equal(again.status, 200); assert.match(await again.text(), /^#EXTM3U/); assert.equal(state.next, 2); }
+    // Not over and over: each renewal may count as another viewer.
+    else { assert.equal(again.status, 502); assert.equal(state.next, 2); }
+  }
+});
+
 test('the segment sent ahead is the one playback begins with', () => {
   const list = (n) => `#EXTM3U\n#EXT-X-DISCONTINUITY-SEQUENCE:3\n${Array.from({ length: n }, (_, i) => `#EXTINF:10,\n/api/media/m_${i}\n`).join('')}`;
   assert.equal(firstSegment(list(6), 2)[1], 'm_4'); assert.equal(firstSegment(list(1), 2)[1], 'm_0'); assert.equal(firstSegment(list(0), 2), null);
