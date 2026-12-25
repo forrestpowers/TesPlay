@@ -63,6 +63,10 @@ const KEYFRAME_SNAP_MAX_SECONDS = 5;
 const MAX_FRAME_WAIT_MS = 50;
 /** TesPlay patch: how far a full audio queue drains before it is filled up again. */
 const AUDIO_REFILL_SECONDS = 0.25;
+/** TesPlay patch: a live channel that played on for this long has recovered. */
+const RECOVERED_AFTER_SECONDS = 30;
+/** TesPlay patch: how much live sound is collected before it is heard. */
+const LIVE_SOUND_LEAD_SECONDS = 0.2;
 const ADAPTIVE_MIN_INTERVAL_SECONDS = 1 / 40;
 const ADAPTIVE_WARMUP_FRAMES = 60;
 const ADAPTIVE_WINDOW_FRAMES = 120;
@@ -325,6 +329,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
   // TesPlay patch: closed captions decoded from the video stream (CC1 to CC4).
   private readonly captions = new EmbeddedCaptions();
   private lastProgressMonotonic = 0;
+  /** TesPlay patch: where the last hard recovery took place. */
+  private hardRecoveryPosition = 0;
   /** Epoch milliseconds, written as text only when a snapshot is taken. */
   private lastProgressAt: number | null = null;
   private nextInvocationId = 0;
@@ -1317,6 +1323,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       }
       return;
     }
+    this.forgetPastRecoveries();
     if (this.state.diagnostics.hardRecoveryCount >= this.policy.maxHardRecoveries) {
       await this.fail(
         new EngineFault('RECOVERY_EXHAUSTED', 'Hard recovery limit reached', {
@@ -1331,12 +1338,25 @@ export class CanvasPlayerEngine implements PlayerEngine {
     const shouldResume = this.state.phase === 'playing' || this.state.phase === 'stalled';
     this.updatePosition();
     const position = this.state.positionSeconds;
+    this.hardRecoveryPosition = position;
     this.state.phase = 'seeking';
     this.emitState();
     this.ensureInvocationCurrent(invocation);
     this.reportDetached('recovery', 'hard', { reason, attempt }, operation);
     this.ensureInvocationCurrent(invocation);
     await this.seek(position, shouldResume, invocation);
+  }
+
+  /**
+   * TesPlay patch: the recovery limit is for one trouble that does not go away. A channel that has
+   * played on since the last recovery is well again; three bad moments in an evening do not end it.
+   */
+  private forgetPastRecoveries(): void {
+    if (
+      this.state.isLive &&
+      this.state.positionSeconds >= this.hardRecoveryPosition + RECOVERED_AFTER_SECONDS
+    )
+      this.state.diagnostics.hardRecoveryCount = 0;
   }
 
   private async openPipeline(
@@ -2007,6 +2027,9 @@ export class CanvasPlayerEngine implements PlayerEngine {
             this.state.diagnostics.frameRateMode = 'half';
             continue;
           }
+          // TesPlay patch: a live channel shows its first picture the moment it is decoded. It
+          // stands still until the sound that sets the pace begins, some tenths of a second later.
+          if (this.state.isLive && operation.lastVideoTimestamp === null) this.drawSample(sample);
           const due = await this.waitUntilVideoDue(mediaTimestamp, start, operation);
           this.ensureCurrent(operation);
           const now = this.presentationNow();
@@ -2297,8 +2320,14 @@ export class CanvasPlayerEngine implements PlayerEngine {
       operation.basePresentationTime +
       (mediaTimestamp - start) / this.state.playbackRate +
       presentationDelaySeconds('audio', this.state.diagnostics.signedAvOffsetMs);
+    // TesPlay patch: live sound that begins, or begins again after running dry, waits a moment for
+    // the pieces after it. Played the instant it was decoded, each following piece came a little
+    // late, which was heard as a second or two of crackling.
+    const begins =
+      this.state.isLive &&
+      (!this.clock.isAudioAnchored || operation.nextAudioTime <= context.currentTime);
     const scheduleAt = Math.max(
-      context.currentTime + 0.01,
+      context.currentTime + (begins ? LIVE_SOUND_LEAD_SECONDS : 0.01),
       ideal,
       operation.nextAudioTime,
     );
@@ -2989,6 +3018,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
         if (this.isCancellation(demotionError, operation)) return;
       }
     }
+    this.forgetPastRecoveries();
     if (
       this.state.diagnostics.hardRecoveryCount < this.policy.maxHardRecoveries &&
       operation.pipeline
