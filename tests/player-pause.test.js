@@ -170,3 +170,23 @@ test('a picture that is due during a pause waits for its end', async () => {
     await f.do('play'); await wait(80); assert.equal(shown, true); await due;
   } finally { await f.player.destroy(); }
 });
+
+test('a channel that comes as one stream begins anew after a pause, and one with a window goes on where it was', async () => {
+  for (const [seekableEnd, place] of [[null, 0], [120, 12]]) {
+    const f = await playing({ isLive: true }), { player } = f, { runVideo } = player, starts = [];
+    player.runVideo = (track, origin, start, operation) => { starts.push(Math.floor(start)); return runVideo(track, origin, start, operation); };
+    player.applyPipelineMetadata = CanvasPlayerEngine.prototype.applyPipelineMetadata; player.inspectTracks = async () => ({ duration: null, seekableStart: 0, seekableEnd });
+    try {
+      await f.do('pause'); assert.equal(f.phase(), 'paused'); await f.do('play'); assert.equal(f.phase(), 'playing');
+      assert.equal(f.opened, 1); assert.deepEqual(starts, [place]);
+      // The same when it is opened again after a break.
+      await f.do('seek', { positionSeconds: 12 }); assert.deepEqual(starts, [place, place]);
+      // Breaks with a good while of playing between them do not add up.
+      if (seekableEnd === null) for (let i = 0; i < 6; i++) {
+        player.state.positionSeconds = 40; player.clock.seek(40, performance.now());
+        await player.recover(true, 'test', player.operation); assert.equal(f.phase(), 'playing');
+        assert.equal(player.getSnapshot().diagnostics.hardRecoveryCount, 1); assert.equal(starts.at(-1), 0);
+      }
+    } finally { await player.destroy(); }
+  }
+});

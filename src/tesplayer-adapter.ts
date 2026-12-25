@@ -259,7 +259,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   const fetchForEngine: typeof fetch = async (input, init) => {
     if (live?.answers(input, init)) return live.fetch(input, init);
     // A channel that comes as one long answer, converted for this screen, has no end: something broke it off then.
-    if (current.isLive && current.streamKind === 'continuous-ts') return untilItEnds(await replaying(input, init), () => { channelBrokeOff = true; });
+    if (current.isLive && current.streamKind === 'continuous-ts') { channelBrokeOff = false; return untilItEnds(await replaying(input, init), () => { channelBrokeOff = true; }); }
     if (playback.compatibility !== 'vod') return replaying(input, init);
     // After a failure the engine would read the whole conversion again, from its beginning.
     if (converting && elsewhere?.()) return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));

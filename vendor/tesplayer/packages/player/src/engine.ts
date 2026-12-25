@@ -2036,6 +2036,14 @@ export class CanvasPlayerEngine implements PlayerEngine {
     this.state.durationSeconds = this.session?.isLive ? null : metadata.duration;
     this.state.seekableStartSeconds = Math.max(0, metadata.seekableStart);
     this.state.seekableEndSeconds = metadata.seekableEnd;
+    // TesPlay patch: a channel that comes as one stream without an end begins anew with every
+    // connection. Waiting for the place where it had been before a pause held picture and sound
+    // back for as long as it had played by then, and each recovery began that wait again.
+    if (this.state.isLive && metadata.seekableEnd === null) {
+      this.state.positionSeconds = 0;
+      this.hardRecoveryPosition = 0;
+      this.clock.seek(0, this.services.now());
+    }
     this.state.selectedQualityId = pipeline.actualQualityId;
     this.state.selectedAudioTrackId = pipeline.actualAudioTrackId;
     this.state.diagnostics.videoCodec = metadata.videoCodec ?? null;
