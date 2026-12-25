@@ -57,7 +57,7 @@ test('after an on-demand start or seek, audio waits for the first video frame at
   assert.ok(video.indexOf('mediaTimestamp < start) continue;') < video.indexOf('operation.markVideoReady?.();'), 'ready only after preroll frames are skipped');
   assert.match(video, /finally \{\s*\/\/ TesPlay patch[^\n]*\n\s*operation\.markVideoReady\?\.\(\);/, 'a finished or failed video track releases audio');
   const audio = engine.slice(engine.indexOf('  private async runAudio('), engine.indexOf('  private async runMp2Audio('));
-  assert.ok(audio.indexOf('await this.waitForVideoReady(operation);') < audio.indexOf('this.scheduleAudioBuffer('), 'the first buffer waits before it is scheduled');
+  assert.ok(audio.indexOf('await this.waitForVideoReady(operation);') < audio.indexOf('this.playOrGather('), 'the first buffer waits before it is scheduled');
   assert.match(engine, /const VIDEO_READY_TIMEOUT_MS = 8000;/);
 });
 

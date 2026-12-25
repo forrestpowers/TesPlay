@@ -355,7 +355,8 @@ if (
   const server = instance.app.listen(
     port,
     process.env.HOST || "127.0.0.1",
-    () => {
+    (error) => {
+      if (error) { console.error(`TesPlay cannot start: ${error.message}`); process.exit(1); }
       console.log(
         `TesPlay is ready on http://${process.env.HOST || "127.0.0.1"}:${port}`,
       );

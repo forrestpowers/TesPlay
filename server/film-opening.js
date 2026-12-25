@@ -11,7 +11,7 @@
 //
 // On the way past, what the header says is read here too (film-facts.js): whether the film can be
 // played as it is, or has to be converted, is known before the index is complete.
-import { element, elements, matroskaFacts, mp4Facts, unsigned } from "./film-facts.js";
+import { element, elements, fieldsOf, matroskaFacts, mp4Facts, unsigned } from "./film-facts.js";
 
 /** The least the player's reader fetches from any place it opens (Mediabunny's UrlSource). */
 const READ_AT_LEAST = 512 * 1024;
@@ -126,7 +126,7 @@ async function readMatroskaIndex(file) {
     if (next.size === null || !await file.reach(position, next.header + next.size)) return false;
     if (next.id === INFO) {
       info = await whole(position, next);
-      for (const field of elements(info.subarray(next.header))) if (field.id === TIMESTAMP_SCALE) scale = unsigned(field.data) || 1e6;
+      scale = unsigned(fieldsOf(info.subarray(next.header)).get(TIMESTAMP_SCALE)) || 1e6;
     }
     if (file.listening && next.id === TRACKS) tracks = await whole(position, next);
     if (file.listening && next.id === CUES) file.cues = await whole(position, next);

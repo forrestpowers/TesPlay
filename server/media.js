@@ -478,6 +478,11 @@ const pauseAfterCuts = (film, signal) => {
   return pause > 0 ? delay(pause, undefined, { signal }) : null;
 };
 
+/** Answers that may be different a moment later, as when the provider still counts a connection that has just been closed. */
+export const PASSING = [403, 408, 409, 429, 500, 502, 503, 504, 509];
+/** How long to wait before asking again after such an answer, each time in a row. */
+export const RETRY_MS = [250, 500, 1000];
+
 /** Resolves when `res` takes more, and also when its viewer has left: whoever waits here has something to close. */
 const room = (res) => new Promise((resolve) => {
   if (res.destroyed) return resolve();
@@ -572,7 +577,7 @@ export function createMediaService(ctx) {
     if (record.viewer) {
       if (viewing.size >= 1000) viewing.delete(viewing.keys().next().value);
       viewing.set(record.viewer, record);
-      convertAhead(record, req.res);
+      convertAhead(record, req.res, req.session?.id);
     }
     return `/api/media/${id}`;
   }
@@ -720,7 +725,9 @@ export function createMediaService(ctx) {
         let converted, body;
         try {
           // Asked for when the title was opened (see convertAhead), or else now.
-          ({ converted, body } = await (item.conversion?.take(conversion.signal, paused) ?? convert(item, conversion.signal, paused).then((converted) => ({ converted, body: converted }))));
+          ({ converted, body } = await (item.conversion?.take(conversion.signal, paused) ?? { body: null }));
+          // Not asked for yet, or the transcoder was restarted since.
+          if (!body || body.destroyed) converted = body = await convert(item, conversion.signal, paused);
         } catch (error) {
           if (controller.signal.aborted) throw error;
           // Pangolin answers a resource that still requires its login with a redirect to the sign-in page.
@@ -747,6 +754,8 @@ export function createMediaService(ctx) {
           return unavailable(502, `${transcoder.host} answered with a web page instead of video. Turn off the Pangolin login for that resource and check that it points at the transcoder.`);
         }
         if (vod) {
+          // The provider's file is not the one that was read earlier: next time it is read again.
+          if (converted.headers["x-tesplay-replaced"]) item.failed?.();
           controller.signal.removeEventListener("abort", leave);
           const relay = item.relay = relayConversion(body, {
             wait: ctx.conversionWaitMs,
@@ -756,7 +765,7 @@ export function createMediaService(ctx) {
           });
           relays.set(relay, { session: req.session?.id, connectionId: item.connectionId });
           conversion.signal.addEventListener("abort", relay.end, { once: true });
-          relay.attach(0, res);
+          if (!relay.attach(0, res)) { relay.end(); res.destroy(); }
           return;
         }
         res.once("close", () => { converted.destroy(); body.destroy(); });
@@ -1078,7 +1087,7 @@ export function createMediaService(ctx) {
    *
    * With `facts`, what is in the film is read on the way: `header` resolves as soon as that is
    * known and `index` when all of it has been read, both to null when the file does not say.
-   * `close()` resolves when the provider's connection is closed.
+   * `close()` resolves when the provider's connection is closed. `failed` is called when the file cannot be opened.
    */
   function openFilm({ url, headers, allowedPrivateHosts, fromStart, failed, facts = false }, answer) {
     if (answer?.destroyed) return null;
@@ -1106,11 +1115,19 @@ export function createMediaService(ctx) {
     // The viewer left before the player knew the address.
     answer?.once("close", () => { if (!answer.writableFinished) controller.abort(); });
     const open = async (from) => {
-      const upstream = connection = await requestRemote(url, {
-        headers: { ...headers, Range: `bytes=${from}-` }, allowedPrivateHosts,
-        timeout: 45000, signal: controller.signal, onSocket: (socket) => socketKeeper(owner)(socket),
-      });
-      upstream.on("error", () => {});
+      let upstream = null;
+      for (const pause of [...RETRY_MS, null]) {
+        try {
+          upstream = connection = await requestRemote(url, {
+            headers: { ...headers, Range: `bytes=${from}-` }, allowedPrivateHosts,
+            timeout: 45000, signal: controller.signal, onSocket: (socket) => socketKeeper(owner)(socket),
+          });
+          upstream.on("error", () => {});
+        } catch (error) { if (pause === null || controller.signal.aborted) throw error; upstream = null; }
+        if (pause === null || upstream && !PASSING.includes(upstream.statusCode)) break;
+        upstream?.destroy();
+        await delay(pause, undefined, { signal: controller.signal });
+      }
       const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(upstream.headers["content-range"] || ""));
       const type = String(upstream.headers["content-type"] || "application/octet-stream"), total = Number(range?.[3]);
       if (upstream.statusCode !== 206 || Number(range?.[1]) !== from || Number(range[2]) !== total - 1 || !MEDIA_TYPE.test(type)) {
@@ -1122,9 +1139,11 @@ export function createMediaService(ctx) {
       const version = createHmac("sha256", versionKey).update([url, total, etag, modified].join("\0")).digest("base64url");
       return { total, type, upstream, version, identity: version, headers: { etag, "last-modified": modified }, body: upstream.iterator({ destroyOnReturn: false }), close: () => upstream.destroy() };
     };
+    let opened = false;
     opening.about = new Promise((resolve) => {
       opening.index = readFilmOpening(async (from) => {
         const connection = await open(from);
+        opened = true;
         resolve(connection);
         return connection;
       }, (position, bytes) => { for (const part of frame(position, bytes)) pieces.write(part); }, { header: tellHeader }).then(async ({ starts, cues, rest }) => {
@@ -1134,7 +1153,7 @@ export function createMediaService(ctx) {
           opening.rest = { ...rest.connection, at: rest.at };
         } else rest?.connection.close();
         return { starts, cues };
-      }).catch(() => { if (!controller.signal.aborted) failed?.(); return null; }).finally(() => { resolve(null); tellHeader?.(null); pieces.end(); });
+      }).catch(() => { if (!opened && !controller.signal.aborted) failed?.(); return null; }).finally(() => { resolve(null); tellHeader?.(null); pieces.end(); });
     });
     opening.wait();
     return opening;
@@ -1365,7 +1384,7 @@ export function createMediaService(ctx) {
    * A passed-through picture is asked for by the time of its keyframe, and FFmpeg looks for one a
    * little before the time it is given, so without the addition it began at the keyframe before.
    */
-  const convert = (item, signal, paused) => requestRemote(transcoder.endpoint, {
+  const askForConversion = (item, signal, paused) => requestRemote(transcoder.endpoint, {
     method: "POST",
     headers: { Authorization: `Bearer ${transcoder.token}`, "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1379,22 +1398,39 @@ export function createMediaService(ctx) {
     allowedPrivateHosts: transcoder.allowedPrivateHosts, connectHost: transcoder.connectHost,
     timeout: 60000, signal, paused, onSocket: socketKeeper(item),
   });
+  const FAILS_AT_ONCE_MS = 5000;
+  /**
+   * A transcoder that knows no excerpts opens a film only once. Where one connection at a time is allowed, the
+   * one that was just closed here may still count then: when it fails at once, it is asked again a little later.
+   */
+  async function convert(item, signal, paused) {
+    const patient = item.remux !== "vod" || (await transcoderState()).excerpts;
+    for (const pause of patient ? [null] : [500, 1000, null]) {
+      const asked = Date.now(), converted = await askForConversion(item, signal, paused);
+      if (pause === null || converted.statusCode !== 502 || Date.now() - asked > FAILS_AT_ONCE_MS) return converted;
+      converted.resume();
+      await delay(pause, undefined, { signal });
+    }
+  }
   /** How much of a conversion waits here for its player. */
   const AHEAD_BYTES = 2 * 1024 * 1024;
   // The conversion each viewer watches, by title: going to another place in it starts a new one.
   const viewing = new Map();
+  // The conversions that no player has asked for yet, by what ends them, with the browser and the account each is for.
+  const ahead = new Map();
   /**
    * Asks for a conversion while the answer that carries its address travels to the player, and
    * keeps what comes until the player asks for it. One nobody asks for is ended.
    */
-  function convertAhead(item, answer) {
+  function convertAhead(item, answer, session) {
     if (answer?.destroyed) return;
     const controller = new AbortController(), body = new PassThrough({ highWaterMark: AHEAD_BYTES }), end = () => controller.abort();
     const timer = setTimeout(end, OPENING_WAIT_MS);
     timer.unref?.();
     (item.controllers ??= new Set()).add(controller);
+    ahead.set(end, { session, connectionId: item.connectionId });
     answer?.once("close", () => { if (!answer.writableFinished) end(); });
-    controller.signal.addEventListener("abort", () => { clearTimeout(timer); item.controllers.delete(controller); item.conversion = null; }, { once: true });
+    controller.signal.addEventListener("abort", () => { clearTimeout(timer); ahead.delete(end); item.controllers.delete(controller); item.conversion = null; }, { once: true });
     let paused = () => true;
     const response = convert(item, controller.signal, () => paused()).then((converted) => {
       if (converted.statusCode < 400) {
@@ -1407,7 +1443,7 @@ export function createMediaService(ctx) {
     body.on("error", () => {});
     item.conversion = {
       take(signal, held) {
-        clearTimeout(timer); paused = held;
+        clearTimeout(timer); ahead.delete(end); paused = held;
         item.conversion = null;
         signal.addEventListener("abort", end, { once: true });
         return response;
@@ -1416,22 +1452,19 @@ export function createMediaService(ctx) {
   }
   /**
    * Something is opened in this browser: a conversion that waits for its player there is not wanted any
-   * more, and gives its connection back before the provider is asked for anything else. Says whether
-   * there was one.
+   * more, and gives its connection back before the provider is asked for anything else.
    */
   function endWaiting(req, connection) {
-    let ended = false;
-    for (const [relay, { session, connectionId }] of relays)
-      if (!relay.attached && session === req.session?.id && connectionId === connection.id) { relay.end(); ended = true; }
-    return ended;
+    const here = ({ session, connectionId }) => session === req.session?.id && connectionId === connection.id;
+    for (const [relay, whose] of relays) if (!relay.attached && here(whose)) relay.end();
+    for (const [end, whose] of ahead) if (here(whose)) end();
   }
-  /** Ends the conversion this viewer watches of this title, as another one follows. Says whether there was one. */
+  /** Ends the conversion this viewer watches of this title, as another one follows. */
   function endConversion(viewer) {
     const item = viewing.get(viewer), running = [...item?.controllers ?? []];
     viewing.delete(viewer);
     for (const controller of running) controller.abort();
     item?.relay?.end();
-    return running.length > 0;
   }
   /**
    * Whether the transcoder is there, asked at most every half minute: `up` is false when nothing
@@ -1467,6 +1500,7 @@ export function createMediaService(ctx) {
     if (response.statusCode !== 200) throw providerError("The transcoder could not read this title.", 502);
     return JSON.parse(text);
   }
+  const FURTHEST_KEYFRAME_SECONDS = 60;
   /**
    * Where a passed-through picture begins for a position: the keyframe at or before
    * it. Null when the transcoder cannot say; playback then starts as asked.
@@ -1483,7 +1517,8 @@ export function createMediaService(ctx) {
       });
       const text = await readBody(response, 64 * 1024);
       const landed = response.statusCode === 200 ? JSON.parse(text).keyframeSeconds : null;
-      return typeof landed === "number" && landed >= 0 && landed <= seconds + 0.5 ? landed : null;
+      // From a provider that sends no ranges only the film's beginning can be read, which is no keyframe nearby.
+      return typeof landed === "number" && landed >= Math.max(0, seconds - FURTHEST_KEYFRAME_SECONDS) && landed <= seconds + 0.5 ? landed : null;
     } catch { return null; }
   }
   /** Whether someone is watching: something is being relayed, or was a moment ago (a channel comes in pieces). */

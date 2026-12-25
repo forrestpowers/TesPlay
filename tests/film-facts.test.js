@@ -71,7 +71,8 @@ test('what the header does not say for certain is left to the transcoder', async
     'a codec that is not known': film('V_MS/VFW/FOURCC', null), 'sound that is not known': film(AVC, RECORDS.h264, 'A_QUICKTIME'), 'no picture': mkv({ tracks: [track(1, 'A_AAC'), track(2, 'A_AAC')] }).bytes,
     'a list of tracks that is cut short': mkv({ list: Buffer.concat([track(1, AVC, { record: RECORDS.h264 }), track(2, 'A_AC3').subarray(0, 30)]) }).bytes,
     'MP4 sound that is not known': mp4({ tracks: [picture('avc1', RECORDS.h264), sound('mp4a', esds(0x99))] }), 'an MP4 film in fragments': mp4({ more: [box('mvex', Buffer.alloc(8))] }),
-    'an MP4 index with something broken in it': mp4({ more: [Buffer.from('000fffff74726163', 'hex')] }), 'another kind of file': Buffer.concat([Buffer.from('RIFF0000AVI LIST'), Buffer.alloc(100_000)]), 'nothing much': Buffer.alloc(40_000),
+    'a list of tracks that does not end': mkv({ list: Buffer.concat([track(1, AVC, { record: RECORDS.h264 }), track(2, 'A_AC3'), Buffer.from('ae80'.repeat(130_000), 'hex')]) }).bytes,
+    'an MP4 index that does not end': mp4({ more: [Buffer.from('0000000866726565'.repeat(130_000), 'hex')] }), 'an MP4 index with something broken in it': mp4({ more: [Buffer.from('000fffff74726163', 'hex')] }), 'another kind of file': Buffer.concat([Buffer.from('RIFF0000AVI LIST'), Buffer.alloc(100_000)]), 'nothing much': Buffer.alloc(40_000),
   };
   for (const [name, bytes] of Object.entries(noAnswer)) assert.equal(await facts(bytes), null, name);
   assert.equal((await facts(mkv().bytes.subarray(0, 100))) ?? null, null, 'a file cut short in its header');

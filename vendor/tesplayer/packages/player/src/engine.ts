@@ -81,6 +81,17 @@ interface Still {
 const RECOVERED_AFTER_SECONDS = 30;
 /** TesPlay patch: how much live sound is collected before it is heard. */
 const LIVE_SOUND_LEAD_SECONDS = 0.2;
+/**
+ * TesPlay patch: a film whose sound ran dry goes on once this much is there. When it arrives this many times
+ * faster than it plays, less will do, and twice as much each time it runs dry again soon (see playOrGather).
+ */
+const GATHER_SECONDS = 5;
+const GATHER_LESS_SECONDS = 1;
+const GATHER_FASTER = 1.5;
+/** TesPlay patch: sound this late has run dry. A short gap is played over, unless the last one was this short a time ago. */
+const DRY_MS = 40;
+const SHORT_GAP_MS = 250;
+const NEXT_GAP_MS = 30_000;
 const ADAPTIVE_MIN_INTERVAL_SECONDS = 1 / 40;
 const ADAPTIVE_WARMUP_FRAMES = 60;
 const ADAPTIVE_WINDOW_FRAMES = 120;
@@ -182,6 +193,11 @@ type IntervalHandle = ReturnType<typeof setInterval>;
 
 type InvocationDomain = 'generation' | 'selection' | 'subtitle' | 'audio' | 'controls';
 
+interface SoundPiece {
+  readonly buffer: AudioBuffer;
+  readonly mediaTimestamp: number;
+}
+
 interface Operation {
   readonly generation: number;
   readonly controller: AbortController;
@@ -215,6 +231,11 @@ interface Operation {
   gain: GainNode | null;
   nextAudioTime: number;
   audioEnded: boolean;
+  /** TesPlay patch: sound that is collected after it ran dry, since when, and when it last ran dry. */
+  gathered: { readonly since: number; readonly pieces: SoundPiece[]; seconds: number } | null;
+  ranDryAt: number;
+  /** TesPlay patch: how many times in a row that was soon after the time before. */
+  ranDryTimes: number;
   basePresentationTime: number;
   lastVideoTimestamp: number | null;
   terminalError: boolean;
@@ -2402,19 +2423,22 @@ export class CanvasPlayerEngine implements PlayerEngine {
       this.ensureCurrent(operation);
       await this.waitForVideoReady(operation);
       await this.waitForAudioCapacity(operation);
-      this.scheduleAudioBuffer(
-        wrapped.buffer,
-        this.normalizeMediaTimestamp(
-          'audio',
-          wrapped.timestamp,
-          timelineOrigin,
-          start,
-          operation,
-        ),
+      this.playOrGather(
+        {
+          buffer: wrapped.buffer,
+          mediaTimestamp: this.normalizeMediaTimestamp(
+            'audio',
+            wrapped.timestamp,
+            timelineOrigin,
+            start,
+            operation,
+          ),
+        },
         start,
         operation,
       );
     }
+    this.playGathered(start, operation);
   }
 
   private async runMp2Audio(
@@ -2469,23 +2493,88 @@ export class CanvasPlayerEngine implements PlayerEngine {
         pcm.channelData.forEach((channel, index) => {
           buffer.copyToChannel(new Float32Array(channel), index);
         });
-        this.scheduleAudioBuffer(
-          buffer,
-          this.normalizeMediaTimestamp(
-            'audio',
-            encoded.timestamp,
-            timelineOrigin,
-            start,
-            operation,
-          ),
+        this.playOrGather(
+          {
+            buffer,
+            mediaTimestamp: this.normalizeMediaTimestamp(
+              'audio',
+              encoded.timestamp,
+              timelineOrigin,
+              start,
+              operation,
+            ),
+          },
           start,
           operation,
         );
       }
+      this.playGathered(start, operation);
     } finally {
       await this.disposeMp2Decoder(decoder);
       operation.mp2Decoders.delete(decoder);
     }
+  }
+
+  /**
+   * TesPlay patch: on a line that is slower than the film, or after a gap, the sound runs dry. It was played on
+   * with each piece the instant that came, for which its pictures, still to be decoded, were always too late: the
+   * picture stood still, or nearly, while the sound went on in crumbs. Now so much is collected first that both
+   * go on together, for longer than was waited. A single short gap is still played over.
+   */
+  private playOrGather(piece: SoundPiece, start: number, operation: Operation): void {
+    const now = this.services.now();
+    if (!operation.gathered) {
+      const lateMs = this.soundLateMs(piece.mediaTimestamp, start, operation);
+      const again = now - operation.ranDryAt < NEXT_GAP_MS;
+      if (lateMs > DRY_MS) operation.ranDryAt = now;
+      if (this.state.isLive || lateMs <= DRY_MS || (lateMs <= SHORT_GAP_MS && !again)) {
+        this.scheduleAudioBuffer(piece.buffer, piece.mediaTimestamp, start, operation);
+        return;
+      }
+      operation.ranDryTimes = again ? operation.ranDryTimes + 1 : 1;
+      operation.gathered = { since: now, pieces: [], seconds: 0 };
+    }
+    const { gathered } = operation;
+    gathered.pieces.push(piece);
+    // What arrives is progress, though nothing moves yet.
+    this.lastProgressMonotonic = now;
+    // As much as there is to hear, or as much of the film as it is spread over.
+    gathered.seconds = Math.max(
+      gathered.seconds + piece.buffer.duration,
+      piece.mediaTimestamp + piece.buffer.duration - (gathered.pieces[0] ?? piece).mediaTimestamp,
+    );
+    const less = GATHER_LESS_SECONDS * 2 ** (operation.ranDryTimes - 1);
+    if (
+      gathered.seconds >= Math.min(GATHER_SECONDS, this.policy.maxAudioSeconds) ||
+      (gathered.seconds >= less &&
+        gathered.seconds * 1000 >= GATHER_FASTER * (now - gathered.since))
+    )
+      this.playGathered(start, operation);
+  }
+
+  /** TesPlay patch: also when nothing more comes, at the end of the film. */
+  private playGathered(start: number, operation: Operation): void {
+    const pieces = operation.gathered?.pieces ?? [];
+    operation.gathered = null;
+    if (pieces.length > 0) operation.ranDryAt = this.services.now();
+    for (const { buffer, mediaTimestamp } of pieces)
+      this.scheduleAudioBuffer(buffer, mediaTimestamp, start, operation);
+  }
+
+  /** TesPlay patch: how much too late this piece of sound would be heard, after everything before it. */
+  private soundLateMs(mediaTimestamp: number, start: number, operation: Operation): number {
+    const context = this.audioContext;
+    if (!context || !this.clock.isAudioAnchored || operation.nextAudioTime > context.currentTime)
+      return 0;
+    return (context.currentTime - this.soundDue(mediaTimestamp, start, operation)) * 1000;
+  }
+
+  private soundDue(mediaTimestamp: number, start: number, operation: Operation): number {
+    return (
+      operation.basePresentationTime +
+      (mediaTimestamp - start) / this.state.playbackRate +
+      presentationDelaySeconds('audio', this.state.diagnostics.signedAvOffsetMs)
+    );
   }
 
   private scheduleAudioBuffer(
@@ -2503,10 +2592,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
     source.playbackRate.value = this.state.playbackRate;
     source.connect(this.ensureGain(operation));
     this.ensureCurrent(operation);
-    const ideal =
-      operation.basePresentationTime +
-      (mediaTimestamp - start) / this.state.playbackRate +
-      presentationDelaySeconds('audio', this.state.diagnostics.signedAvOffsetMs);
+    const ideal = this.soundDue(mediaTimestamp, start, operation);
     // TesPlay patch: live sound that begins, or begins again after running dry, waits a moment for
     // the pieces after it. Played the instant it was decoded, each following piece came a little
     // late, which was heard as a second or two of crackling.
@@ -3331,6 +3417,9 @@ export class CanvasPlayerEngine implements PlayerEngine {
       gain: null,
       nextAudioTime: 0,
       audioEnded: false,
+      gathered: null,
+      ranDryAt: Number.NEGATIVE_INFINITY,
+      ranDryTimes: 0,
       basePresentationTime: 0,
       lastVideoTimestamp: null,
       terminalError: false,

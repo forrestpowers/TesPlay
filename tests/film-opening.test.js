@@ -107,11 +107,13 @@ test('what is not a film, is cut short, is too large or changes on the way is le
 
 /** The relay in front of a provider that serves `state.bytes` slowly enough to see what is left open. */
 async function relay(t, bytes, options = {}) {
-  const state = { bytes, etag: '"one"', ranges: [], open: 0, refused: 0, partial: true };
+  const state = { bytes, etag: '"one"', ranges: [], open: 0, refused: 0, failed: 0, partial: true };
   const provider = http.createServer(async (req, res) => {
     state.ranges.push(req.headers.range); state.open++;
     let drained = () => {};
-    res.once('close', () => { state.open--; drained(); }).on('drain', () => drained());
+    // A provider may go on counting a connection for `lag` milliseconds after it was closed.
+    const uncount = () => { state.open--; };
+    res.once('close', () => { if (state.lag) setTimeout(uncount, state.lag); else uncount(); drained(); }).on('drain', () => drained());
     if (state.open > (state.limit ?? Infinity)) { state.refused++; res.writeHead(state.refusal ?? 403); return res.end('Too many connections'); }
     const range = state.partial && parseRange(req.headers.range, state.bytes.length);
     res.writeHead(range ? 206 : 200, { 'Content-Type': 'video/mp4', ETag: state.etag, ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${state.bytes.length}` } : {}) });
@@ -129,7 +131,7 @@ async function relay(t, bytes, options = {}) {
   const service = createMediaService({ getProfileId: () => 'profile', getConnection: () => null, ...options }), app = express();
   app.use((req, _res, next) => { req.user = { id: req.headers['x-viewer'] || 'viewer' }; next(); });
   app.get('/play', (req, res) => {
-    const url = service.register(req, { id: req.query.account }, { url: 'http://203.0.113.10/film.mp4', kind: 'video', film: { fromStart: req.query.start === '0' } });
+    const url = service.register(req, { id: req.query.account }, { url: 'http://203.0.113.10/film.mp4', kind: 'video', film: { fromStart: req.query.start === '0', failed: () => { state.failed++; } } });
     if (req.query.hang === undefined) res.json({ url });
   });
   app.get('/api/media/:token', service.handler);
@@ -320,6 +322,24 @@ test('a film that the provider cuts off time after time is left alone for longer
   // The viewer's own line breaking is not that.
   state.cut = false; const other = await play(4000, 'two'); await opening(other);
   for (let i = 0; i < 5; i++) { const leave = new AbortController(), at = performance.now(), response = await fetch(other, { headers: { Range: `bytes=${5 * MB}-` }, signal: leave.signal }); await response.body.getReader().read(); assert.ok(performance.now() - at < 150); leave.abort(); await delay(20); }
+});
+
+test('the index at the end is read as well while the provider still counts the connection before', async t => {
+  const film = mp4({ indexAt: 'end' }), { state, play, quiet } = await relay(t, film);
+  const whole = await opening(await play(4000));
+  assert.equal(await quiet(), 0);
+  state.limit = 1; state.lag = 300; state.ranges.length = 0;
+  const again = await opening(await play(4000));
+  assert.deepEqual(again.pieces, whole.pieces);
+  assert.equal(state.ranges.length, 4, 'the front, and the end at the third time of asking'); assert.equal(state.refused, 2);
+  assert.equal(await quiet(), 0);
+  // The front was read, so the file is the right one, whatever became of the index.
+  state.limit = 1; state.lag = 60_000;
+  assert.equal((await opening(await play(4000))).pieces.length > 0, true); await delay(2200);
+  assert.equal(state.failed, 0);
+  // One that does not open at all is looked up again.
+  assert.equal((await opening(await play(4000))).response.status, 204);
+  assert.equal(state.failed, 1); state.open = 0;
 });
 
 test('a refusal is passed on when it is not about a second connection', async t => {

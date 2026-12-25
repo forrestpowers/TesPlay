@@ -33,7 +33,14 @@ export function* elements(bytes) {
   }
 }
 export const unsigned = (data) => data?.length && data.length <= 6 ? data.readUIntBE(0, data.length) : NaN;
-const fieldsOf = (data) => { const fields = new Map(); for (const { id, data: value } of elements(data)) if (!fields.has(id)) fields.set(id, value); return fields; };
+/** No film has a list this long. One made of millions of empty entries would hold up everybody's streams. */
+const MAX_ENTRIES = 1000;
+export const fieldsOf = (data) => {
+  const fields = new Map();
+  let count = 0;
+  for (const { id, data: value } of elements(data)) { if (++count > MAX_ENTRIES) break; if (!fields.has(id)) fields.set(id, value); }
+  return fields;
+};
 
 /* ---------- The picture's own header (sequence parameter set) ---------- */
 
@@ -199,8 +206,9 @@ export async function matroskaFacts({ info, tracks, total, sample = async () => 
   const scale = unsigned(about.get(TIMESTAMP_SCALE)) || 1e6, duration = floating(about.get(DURATION)) * scale / 1e9;
   const entries = [], others = [];
   const list = [...elements(tracks)][0]?.data ?? Buffer.alloc(0);
-  let read = 0;
+  let read = 0, count = 0;
   for (const { id, data, whole } of elements(list)) {
+    if (++count > MAX_ENTRIES) return null;
     read += whole.length;
     if (id !== TRACK_ENTRY) continue;
     const fields = fieldsOf(data), type = unsigned(fields.get(TRACK_TYPE)), codecId = String(fields.get(CODEC) ?? "").replace(/\0+$/, "");
@@ -233,7 +241,7 @@ const SOUND_BOXES = { "ac-3": "ac3", "ec-3": "eac3", dtsc: "dts", dtsh: "dts", d
 const OBJECT_TYPES = { 0x20: "mpeg4", 0x21: "h264", 0x23: "hevc", 0x40: "aac", 0x66: "aac", 0x67: "aac", 0x68: "aac", 0x69: "mp3", 0x6b: "mp3", 0xa5: "ac3", 0xa6: "eac3", 0xa9: "dts", 0xad: "opus" };
 
 function* boxes(bytes, from = 0) {
-  for (let at = from; at + 8 <= bytes.length;) {
+  for (let at = from, count = 0; at + 8 <= bytes.length && count < MAX_ENTRIES; count++) {
     let size = bytes.readUInt32BE(at), head = 8;
     if (size === 1 && at + 16 <= bytes.length) { size = Number(bytes.readBigUInt64BE(at + 8)); head = 16; }
     if (size < head || at + size > bytes.length) return;

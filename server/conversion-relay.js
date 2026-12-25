@@ -62,6 +62,8 @@ export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES
   source.once("end", () => finish(false));
   source.on("error", () => finish(true));
   source.once("close", () => finish(true));
+  // Broken already, it tells nobody any more.
+  if (source.destroyed) finish(true);
 
   return {
     attach(from, response) {

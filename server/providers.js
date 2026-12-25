@@ -722,7 +722,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       // The channel this one takes over from: many accounts allow one connection at a time.
       for (const token of String(req.query.replaces || "").split(",", 4))
         try { if (token) media.release(req, token); } catch { /* Another profile's stream: it ends when its player leaves. */ }
-      const ended = media.endWaiting(req, c);
+      media.endWaiting(req, c);
       // Server audio conversion (AC-3 to AAC) and car mode (a 720p30 stream
       // from the transcoder) need a continuous MPEG-TS source and are offered
       // for live channels only. Car mode without a configured transcoder plays
@@ -779,8 +779,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
             failed() { titleSource.forget(); titles.forget(title); } };
           // The same title in the same browser: this playback follows another, and takes its provider connection.
           const viewer = createHash("sha256").update([req.session?.id, ctx.getProfileId(req), title.key].join("\0")).digest("base64url");
-          const again = req.query.start !== undefined && media.endConversion(viewer) || ended;
-          const { probe, plan, opening } = await titles.decide(title, (probe) => planTitleConversion(probe, titleCarHeight, { dolby: req.query.sound === "dolby" }), { fromStart: film?.fromStart, answer: res, again });
+          if (req.query.start !== undefined) media.endConversion(viewer);
+          const { probe, plan, opening } = await titles.decide(title, (probe) => planTitleConversion(probe, titleCarHeight, { dolby: req.query.sound === "dolby" }), { fromStart: film?.fromStart, answer: res });
           if (film) Object.assign(film, { opening, failed: title.failed });
           // Already light enough for car mode, sound included: it plays as it is.
           if (plan?.direct) titleDirect = { carModeHeight: plan.carModeHeight, carModeDirect: true };
@@ -791,7 +791,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
             // A title's details only ask how it plays. Play asks for a place in it, and the
             // conversion begins while this answer travels.
             const playing = req.query.start !== undefined;
-            const { start, input } = playing ? await titles.place(title, plan, wanted, { answer: res, again }) : { start: wanted };
+            const { start, input } = playing ? await titles.place(title, plan, wanted, { answer: res }) : { start: wanted };
             return res.json({
               url: media.register(req, c, {
                 url: u.toString(), allowedPrivateHosts: privateHosts(c.config.url), kind: "video",

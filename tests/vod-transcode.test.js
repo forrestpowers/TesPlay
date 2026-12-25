@@ -174,6 +174,7 @@ test("the media proxy asks the transcoder for a file conversion from the saved p
   const fake = http.createServer(async (req, res) => {
     let text = "";
     for await (const chunk of req) text += chunk;
+    if (req.url === "/health") return res.end('{"ok":true}');
     received.push(JSON.parse(text));
     res.writeHead(200, { "content-type": "video/mp2t" });
     res.end(Buffer.alloc(188, 0x47));
@@ -195,21 +196,86 @@ test("the media proxy asks the transcoder for a file conversion from the saved p
   assert.deepEqual(received, [{ url: "http://203.0.113.21/movie/user/secret/7.mkv", height: 1080, mode: "vod", start: 1234, fps: 30 }]);
 });
 
+/** The media service with a transcoder that answers as `answer(res, count)` does, and says `health` of itself. */
+async function converting(t, answer, health = { ok: true, excerpts: true }) {
+  const state = { asked: 0, open: 0 };
+  const fake = http.createServer(async (req, res) => {
+    for await (const _ of req);
+    if (req.url === "/health") return res.end(JSON.stringify(health));
+    state.open++; res.once("close", () => { state.open--; });
+    answer(res, ++state.asked);
+  });
+  await new Promise((resolve) => fake.listen(0, "127.0.0.1", resolve));
+  const original = http.request;
+  http.request = (url, options, callback) => original(new URL(`http://127.0.0.1:${fake.address().port}${url.pathname}`), { ...options, agent: false, lookup: undefined }, callback);
+  const service = createMediaService({ getProfileId: () => "profile", getConnection: () => null, transcoderUrl: "http://203.0.113.40:4190", transcoderToken: TOKEN });
+  const app = express(), session = { id: "browser" };
+  app.use((req, _res, next) => { Object.assign(req, { user: { id: "viewer" }, session }); next(); });
+  app.get("/api/media/:token", service.handler);
+  const viewer = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => viewer.once("listening", resolve));
+  t.after(async () => { http.request = original; fake.closeAllConnections(); viewer.closeAllConnections(); await Promise.all([new Promise((r) => fake.close(r)), new Promise((r) => viewer.close(r))]); });
+  let forgotten = 0;
+  const register = (more) => `http://127.0.0.1:${viewer.address().port}${service.register({ user: { id: "viewer" }, session }, { id: "account" }, { url: "http://203.0.113.21/movie/user/secret/7.mkv", kind: "video", remux: "vod", transcodeStart: 0, transcodeHeight: 720, failed: () => { forgotten++; }, ...more })}`;
+  return { state, service, session, register, get forgotten() { return forgotten; } };
+}
+const video = (res, headers) => { res.writeHead(200, { "content-type": "video/mp2t", ...headers }); res.write(Buffer.alloc(188 * 10, 0x47)); };
+const refusal = (res) => { res.writeHead(502, { "content-type": "application/json" }); res.end('{"error":"This title could not be converted."}'); };
+
+test("a transcoder that opens a film only once is asked again while the provider still counts the connection before", async (t) => {
+  const older = await converting(t, (res, count) => { if (count < 2) return refusal(res); video(res); res.end(); }, { ok: true });
+  assert.equal((await fetch(older.register())).status, 200); assert.equal(older.state.asked, 2); assert.equal(older.forgotten, 0);
+});
+
+test("one that asks the provider again by itself is asked once", async (t) => {
+  const newer = await converting(t, refusal);
+  const answer = await fetch(newer.register());
+  assert.equal(answer.status, 502); assert.match((await answer.json()).error, /could not be converted/); assert.equal(newer.state.asked, 1);
+  assert.equal(newer.forgotten, 1);
+});
+
+test("a conversion begun ahead that broke before its player came is asked for again", async (t) => {
+  const { state, register } = await converting(t, (res, count) => { video(res); if (count === 1) setTimeout(() => res.destroy(), 20); else res.end(); });
+  const url = register({ viewer: "someone" });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200); assert.equal((await response.arrayBuffer()).byteLength, 1880); assert.equal(state.asked, 2);
+});
+
+test("a conversion no player has come for gives its place to what is opened next in the same browser", async (t) => {
+  const { state, service, session, register } = await converting(t, (res) => video(res)), open = async (count) => { for (let i = 0; i < 100 && state.open !== count; i++) await new Promise((resolve) => setTimeout(resolve, 10)); return state.open; };
+  register({ viewer: "someone" });
+  assert.equal(await open(1), 1);
+  service.endWaiting({ session: { id: "another browser" } }, { id: "account" }); service.endWaiting({ session }, { id: "another account" });
+  await new Promise((resolve) => setTimeout(resolve, 50)); assert.equal(state.open, 1);
+  service.endWaiting({ session }, { id: "account" });
+  assert.equal(await open(0), 0);
+  // One that is being watched is left alone.
+  const response = await fetch(register({ viewer: "someone" })); await response.body.getReader().read();
+  service.endWaiting({ session }, { id: "account" });
+  await new Promise((resolve) => setTimeout(resolve, 50)); assert.equal(state.open, 1);
+});
+
+test("what was learned of a file is forgotten when the transcoder finds another one", async (t) => {
+  const film = await converting(t, (res) => { video(res, { "x-tesplay-replaced": "1" }); res.end(); });
+  assert.equal((await fetch(film.register())).status, 200); assert.equal(film.forgotten, 1);
+});
+
 // A service with a transcoder that only notes what it is asked, and fails where `works(attempt)` says so.
-async function noted(t, { works = () => true, reads = false, request = async () => { throw new Error("not used"); }, limit = 3 } = {}) {
+async function noted(t, { works = () => true, reads = false, stalls = false, request = async () => { throw new Error("not used"); }, limit = 3, ...options } = {}) {
   const started = [], running = new Set();
   const transcoder = { encoder: "software", limit, get active() { return running.size; }, start({ file, copyVideo = false, tonemap = null, signal }) {
     const attempt = { start: file.start, origin: file.origin, url: file.url, copyVideo, tonemap }, output = new PassThrough(), good = works(attempt);
     started.push(attempt); running.add(attempt);
     let ended; const exit = new Promise((resolve) => { ended = resolve; });
     const stop = () => { if (!running.has(attempt)) return; setTimeout(() => { running.delete(attempt); ended({ code: good ? null : 1, stderr: "" }); }, 20); output.end(); };
-    if (good) output.write(Buffer.alloc(188, 0x47)); else if (reads) fetch(file.url).then((answer) => answer.arrayBuffer()).catch(() => {}).finally(stop); else stop();
+    if (stalls) { /* Neither a picture nor an end. */ } else if (good) output.write(Buffer.alloc(188, 0x47)); else if (reads) fetch(file.url).then((answer) => answer.arrayBuffer()).catch(() => {}).finally(stop); else stop();
     signal?.addEventListener("abort", stop, { once: true });
     return { output, stop, exit };
   } };
   const relay = createInputRelay({ request });
   t.after(() => relay.close());
-  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, relay, probe: async () => ({}), log: {} }));
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, relay, probe: async () => ({}), log: {}, ...options }));
   return { started, running, relay, post: (body, signal) => fetch(base + "/transcode", { method: "POST", signal, headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ mode: "vod", height: 1080, url: "http://203.0.113.9/movie/u/p/1.mkv", ...body }) }), health: async () => (await fetch(base + "/health")).json() };
 }
 const input = { head: Buffer.alloc(20_000, 1).toString("base64"), from: 5000, size: 90_000_000, origin: 0.04 };
@@ -228,6 +294,25 @@ test("a conversion from the film's own header falls back to the film alone, and 
   assert.equal(response.status, 200); await response.body.cancel();
   assert.deepEqual(plain.started.map(({ copyVideo, origin }) => [copyVideo, origin]), [[true, 0.04], [false, 0.04], [true, undefined]]);
   assert.notEqual(plain.started[1].url, plain.started[2].url);
+});
+
+test("a film that the provider has replaced is converted afresh, and TesPlay learns of it", async (t) => {
+  const service = await noted(t, { works: ({ origin }) => origin === undefined, reads: true, request: async (_url, { headers }) => Object.assign(Readable.from([Buffer.alloc(188, 0x47)]), { statusCode: 206, headers: { "content-range": `${headers.Range.replace("=", " ")}1999/2000` } }) });
+  const response = await service.post({ start: 60, copyVideo: true, input });
+  assert.equal(response.status, 200); assert.equal(response.headers.get("x-tesplay-replaced"), "1"); await response.body.cancel();
+  // What was decided about the picture was decided about another file.
+  assert.deepEqual(service.started.map(({ copyVideo, origin }) => [copyVideo, origin]), [[true, 0.04], [false, undefined]]);
+  assert.notEqual(service.started[0].url, service.started[1].url);
+  const same = await service.post({ start: 60, copyVideo: true });
+  assert.equal(same.headers.get("x-tesplay-replaced"), null); assert.equal(service.started[2].copyVideo, true); await same.body.cancel();
+});
+
+test("a provider that accepts the connection and then says nothing is given up after a while", async (t) => {
+  const service = await noted(t, { stalls: true, firstBytesMs: 300 }), began = performance.now();
+  const response = await service.post({ start: 60, copyVideo: true });
+  assert.equal(response.status, 502); assert.match((await response.json()).error, /could not be converted/);
+  assert.ok(performance.now() - began < 2000); assert.equal(service.started.length, 1, "nor is it asked in another way");
+  assert.equal(service.running.size, 0); assert.equal(service.relay.open, 0);
 });
 
 test("another place in a film waits until the conversion before has let go of the provider", async (t) => {

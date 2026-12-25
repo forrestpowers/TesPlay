@@ -142,7 +142,7 @@ function readHead(stream, bytes, ms, signal) {
   });
 }
 
-export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_PROFILE, allowedPrivateHosts = [], prebufferMs = 0, relay = null, probe = null, liveProbe = null, passthrough = true, request = requestRemote, log = console, now = Date.now }) {
+export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_PROFILE, allowedPrivateHosts = [], prebufferMs = 0, relay = null, probe = null, liveProbe = null, passthrough = true, firstBytesMs = FIRST_BYTES_MS, request = requestRemote, log = console, now = Date.now }) {
   const json = (res, status, body) => {
     if (res.headersSent) return res.destroy();
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
@@ -203,7 +203,9 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       }
       const vod = body?.mode === "vod";
       if (vod && !relay) return json(res, 404, { error: "This transcoder does not convert movies." });
-      let job, entry = null, sent = 0;
+      let job, entry = null, sent = 0, changed = false, stuck = false, watchdog;
+      // A conversion that never produces output is stuck on the provider.
+      const watch = () => { watchdog = setTimeout(() => { if (sent) return; stuck = true; job?.stop(); }, firstBytesMs); };
       const viewer = vod && typeof body.viewer === "string" ? body.viewer.slice(0, 100) : null, before = viewers.get(viewer);
       if (viewer) {
         const leave = async () => { res.destroy(); controller.abort(); job?.stop(); await job?.exit; await entry?.release(); };
@@ -230,19 +232,24 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
         ];
         // With the header TesPlay has read, and when that does not work from the film's file alone.
         const attempts = [...(excerpt ? ways.map((way) => ({ way, excerpt })) : []), ...ways.map((way) => ({ way, excerpt: null }))];
-        res.once("close", () => void entry?.release());
+        res.once("close", () => { clearTimeout(watchdog); void entry?.release(); });
+        watch();
+        let given;
         for (const [index, { way, excerpt }] of attempts.entries()) {
-          if (excerpt && entry?.replaced) continue;
-          if (!entry || !excerpt && attempts[index - 1]?.excerpt) {
+          // Another file than TesPlay has read: neither its header nor what was decided about the picture holds.
+          if (changed && (excerpt || way.copyVideo)) continue;
+          if (given !== excerpt) {
             await entry?.release();
-            entry = await relay.register(source.toString(), { excerpt });
+            entry = await relay.register(source.toString(), { excerpt: given = excerpt });
             if (controller.signal.aborted) return void entry.release();
           }
           job = transcoder.start({ ...converting, ...way, file: { url: entry.url, start: begin, ...(excerpt ? { origin: excerpt.origin } : {}) } });
+          if (stuck) job.stop();
           if (index === attempts.length - 1) break;
           const worked = await produced(job), { replaced, refused } = entry;
+          changed ||= replaced;
           // The way is not to blame when the viewer left, or the provider does not give the file.
-          if (controller.signal.aborted || !worked && refused != null) break;
+          if (controller.signal.aborted || !worked && (stuck || refused != null)) break;
           if (worked || !replaced) tonemapResult(way.tonemap, worked);
           if (worked) break;
           const { code, stderr } = await job.exit;
@@ -292,7 +299,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       };
       job.output.on("data", (chunk) => {
         sent += chunk.length;
-        if (!res.headersSent) res.writeHead(200, { "content-type": "video/mp2t", "cache-control": "no-store" });
+        if (!res.headersSent) res.writeHead(200, { "content-type": "video/mp2t", "cache-control": "no-store", ...(changed ? { "x-tesplay-replaced": "1" } : {}) });
         if (held) {
           held.push(chunk);
           holdTimer ??= setTimeout(release, prebufferMs);
@@ -303,8 +310,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
           res.once("drain", () => job.output.resume());
         }
       });
-      // A conversion that never produces output is stuck on the provider.
-      const watchdog = setTimeout(() => { if (!sent) job.stop(); }, FIRST_BYTES_MS);
+      if (!vod) watch();
       res.once("close", () => { clearTimeout(watchdog); clearTimeout(holdTimer); job.stop(); });
       const { error, code, stderr } = await job.exit;
       clearTimeout(watchdog);

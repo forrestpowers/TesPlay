@@ -1,6 +1,6 @@
 import http from "node:http";
 import { randomBytes } from "node:crypto";
-import { requestRemote } from "./media.js";
+import { PASSING, requestRemote, RETRY_MS } from "./media.js";
 
 // The files FFmpeg reads for a movie or an episode.
 //
@@ -21,10 +21,6 @@ const AHEAD_BYTES = 4 * 1024 * 1024;
 const READ_ON = 1024 * 1024;
 /** After an answer from memory FFmpeg often goes elsewhere: wait this long before opening the file for more. */
 const ELSEWHERE_MS = 150;
-/** How long to wait before trying a refused or broken connection again, each time in a row. */
-const RETRY_MS = [250, 500, 1000];
-/** Answers that may be different a moment later, as when the provider still counts the connection before. */
-const PASSING = [403, 408, 409, 429, 500, 502, 503, 504, 509];
 const CLUSTER = 0x1f43b675;
 
 /** Bytes in a row, from `start` to `end`. */
