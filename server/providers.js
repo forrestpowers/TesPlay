@@ -2,7 +2,8 @@ import { plainText, mediaDate } from "./text.js";
 import { createYouTubeResolver } from "./youtube.js";
 import { createInnertubeService, registerInnertubeRoutes, youtubeHeight, YOUTUBE_HEIGHTS } from "./youtube-innertube.js";
 import { createSabrBridge } from "./youtube-sabr.js";
-import { createProviderCache, readSlabs } from "./provider-cache.js";
+import { createProviderCache, pacer } from "./provider-cache.js";
+import { marksHeavy } from "./catalog-text.js";
 import { queryIndexes, tmdbSized, TMDB_CARD, TMDB_STILL, TMDB_BACKDROP } from "./catalog-index.js";
 import { categoryLoaded } from './iptv-selection.js';
 import { validateConnection } from './connection-routes.js';
@@ -289,20 +290,22 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   }
   async function xtream(c, action, params = {}) {
     const result = await fetchData(xtreamUrl(c, action, params), {
-      allowedPrivateHosts: privateHosts(c.config.url),
+      allowedPrivateHosts: privateHosts(c.config.url), gzip: true,
     });
     if (result?.user_info && String(result.user_info.auth) !== "1")
       throw providerError("The IPTV provider rejected these credentials.");
     return result;
   }
   /**
-   * A film, series or channel list as the provider sends it. Its bytes are kept as they
-   * arrive and read on a second thread, because a long list would otherwise hold up
-   * every other request while it is being read.
+   * A film, series or channel list as the provider sends it, compressed when it can. It is read
+   * on a second thread while it arrives, because a long list would otherwise hold up every
+   * other request.
    */
-  async function xtreamListing(c, action, params = {}) {
+  async function xtreamListing(c, action, params = {}, gzip = true) {
     if (dependencies.remoteData) return { value: await xtream(c, action, params) };
-    const response = await request(xtreamUrl(c, action, params), { allowedPrivateHosts: privateHosts(c.config.url) });
+    const response = await request(xtreamUrl(c, action, params), {
+      allowedPrivateHosts: privateHosts(c.config.url), headers: gzip ? { "Accept-Encoding": "gzip" } : {},
+    });
     if (response.statusCode < 200 || response.statusCode >= 300) {
       response.resume();
       throw providerError(
@@ -310,12 +313,12 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         response.statusCode === 401 || response.statusCode === 403 ? 400 : 502,
       );
     }
-    return readSlabs(response, LISTING_MAX_BYTES, () => providerError("The provider response is too large.", 502), Number(response.headers?.["content-length"]) || 0);
+    return { stream: response, maxBytes: LISTING_MAX_BYTES, ...(response.headers?.["content-encoding"] ? { plain: () => xtreamListing(c, action, params, false) } : {}) };
   }
   async function readPlaylist(c) {
     return parseM3U(
       c.config.content || (await fetchData(c.config.url, {
-        text: true,
+        text: true, gzip: true,
         allowedPrivateHosts: privateHosts(c.config.url),
         maxBytes: 32 * 1024 * 1024,
       })),
@@ -331,24 +334,24 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   const iptvOnDemand = dependencies.iptvOnDemand ?? process.env.IPTV_ON_DEMAND === '1';
   const IPTV_KINDS = iptvOnDemand ? ['live', 'movie', 'series'] : ['live'];
   const iptvOnDemandOff = () => providerError('IPTV movies and series are not available.', 404);
-  /** The prepared list of one kind of title; see catalog-index.js. Made once, then read from memory. */
-  function xtreamIndex(c, kind, force = false) {
-    const action = xtreamActions[kind];
-    const selected = c.config.loadedCategories;
-    if (!Array.isArray(selected))
-      return catalogIndex(c, kind, [{ name: action, load: () => xtreamListing(c, action) }], { force });
-    const ids = [...new Set(selected.filter(id => id.startsWith(`${kind}:`)))];
-    return catalogIndex(c, kind, ids.map(id => ({
+  /** The provider lists one kind of title is made of: all of them in one, or one per chosen category. */
+  function xtreamLists(c, kind) {
+    const action = xtreamActions[kind], selected = c.config.loadedCategories;
+    if (!Array.isArray(selected)) return [{ name: action, load: () => xtreamListing(c, action) }];
+    return [...new Set(selected.filter(id => id.startsWith(`${kind}:`)))].map(id => ({
       name: `${action}:${id}`, load: () => xtreamListing(c, action, { category_id: id.split(':')[1] }),
-    })), { selected, force });
+    }));
   }
+  /** The prepared list of one kind of title; see catalog-index.js. Made once, then read from memory. */
+  const xtreamIndex = (c, kind, force = false) =>
+    catalogIndex(c, kind, xtreamLists(c, kind), { selected: Array.isArray(c.config.loadedCategories) ? c.config.loadedCategories : null, force });
+  const categoryActions = { movie: 'get_vod_categories', series: 'get_series_categories', live: 'get_live_categories' };
   async function iptvCategories(c, kinds, force = false, draft = false) {
     const read = (resource, get) => draft ? get() : catalogCached(c, resource, get, force);
     if (c.type === 'm3u') return [...new Set((await (draft ? readPlaylist(c) : playlist(c, force))).map(x => x.category || '__ungrouped__'))]
       .map(id => ({ id, name: id === '__ungrouped__' ? 'Uncategorized' : id, kind: 'live' }));
     return (await Promise.all(kinds.map(async kind => {
-      const raw = await read(`categories:${kind}`, () => xtream(c,
-        { movie: 'get_vod_categories', series: 'get_series_categories', live: 'get_live_categories' }[kind]));
+      const raw = await read(`categories:${kind}`, () => xtream(c, categoryActions[kind]));
       return array(raw).filter(x => x?.category_id != null).map(x => ({
         id: `${kind}:${x.category_id}`, name: cleanText(x.category_name), kind,
       }));
@@ -552,35 +555,13 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         // Access is decided once per category, then titles are read from the prepared lists.
         const sources = await Promise.all(kinds.map(async (k) => {
           const index = await xtreamIndex(c, k, force);
+          if (p.q) await index.prepareSearch(pacer());
           return { index, mask: Uint8Array.from(index.catIds, (id) => ((!category || id === category) && permitted(req, c, { type: k, category: id }) ? 1 : 0)) };
         }));
-        // Home previews should show the most recent titles whose provider supplied
-        // valid artwork. Keep the complete catalog and an empty-artwork fallback.
-        const { hits, hasMore } = queryIndexes(sources, {
-          q: p.q, page: p.page, limit: p.limit, sortRecent: req.query.sort === "recent",
-          preferArtwork: req.query.artwork === 'prefer' && kinds.every(k => k !== 'live'),
-        });
-        const paged = { items: hits.map(({ source, position }) => {
-          const item = itemBase(c, source.index.item(position));
-          return {
-            ...item,
-            poster: art(req, c, item.poster),
-            ...(item.backdrop ? { backdrop: art(req, c, item.backdrop) } : {}),
-          };
-        }), hasMore };
         const categories = (
           await Promise.all(
             kinds.map(async (k) => {
-              const raw = await catalogCached(c, `categories:${k}`, () =>
-                xtream(
-                  c,
-                  {
-                    movie: "get_vod_categories",
-                    series: "get_series_categories",
-                    live: "get_live_categories",
-                  }[k],
-                ), force,
-              ).catch(() => []);
+              const raw = await catalogCached(c, `categories:${k}`, () => xtream(c, categoryActions[k]), force).catch(() => []);
               return array(raw)
                 .filter((x) => x?.category_id != null)
                 .map((x) => ({
@@ -594,6 +575,22 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         const categoryLabels = new Map(
           categories.map((entry) => [entry.id, entry.label]),
         );
+        // Some providers write 4K in the category instead of the title.
+        for (const source of sources) source.heavy = Uint8Array.from(source.index.catIds, (id) => (marksHeavy(categoryLabels.get(id)) ? 1 : 0));
+        // Home previews should show the most recent titles whose provider supplied
+        // valid artwork, each film once. Keep the complete catalog and an empty-artwork fallback.
+        const preview = req.query.artwork === 'prefer' && kinds.every(k => k !== 'live'), sortRecent = req.query.sort === "recent";
+        const { hits, hasMore } = queryIndexes(sources, {
+          q: p.q, page: p.page, limit: p.limit, sortRecent, preferArtwork: preview, onePerFilm: preview && sortRecent,
+        });
+        const paged = { items: hits.map(({ source, position }) => {
+          const item = itemBase(c, source.index.item(position));
+          return {
+            ...item,
+            poster: art(req, c, item.poster),
+            ...(item.backdrop ? { backdrop: art(req, c, item.backdrop) } : {}),
+          };
+        }), hasMore };
         paged.items = paged.items.map((item) => ({
           ...item,
           categoryLabel:

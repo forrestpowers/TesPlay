@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { constants, createBrotliCompress, createGzip } from "node:zlib";
 import { createAudioRemuxer } from "./audio-remux.js";
 import { frame, readFilmOpening } from "./film-opening.js";
+import { unpacked } from "./unpack.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -204,7 +205,7 @@ export async function readBody(stream, max = 16 * 1024 * 1024) {
   for await (const chunk of stream) {
     size += chunk.length;
     if (size > max) {
-      stream.destroy();
+      stream.destroy?.();
       throw providerError("The provider response is too large.", 502);
     }
     parts.push(chunk);
@@ -212,8 +213,9 @@ export async function readBody(stream, max = 16 * 1024 * 1024) {
   return Buffer.concat(parts).toString("utf8");
 }
 
-export async function remoteData(url, options = {}) {
-  const response = await requestRemote(url, options);
+/** `gzip` offers the provider to send the answer compressed; `maxBytes` limits what it unpacks to. */
+export async function remoteData(url, { gzip = false, ...options } = {}) {
+  const response = await requestRemote(url, gzip ? { ...options, headers: { "Accept-Encoding": "gzip", ...options.headers } } : options);
   if (response.statusCode < 200 || response.statusCode >= 300) {
     response.resume();
     throw providerError(
@@ -221,7 +223,10 @@ export async function remoteData(url, options = {}) {
       response.statusCode === 401 || response.statusCode === 403 ? 400 : 502,
     );
   }
-  const body = await readBody(response, options.maxBytes);
+  let body;
+  try { body = await readBody(gzip ? unpacked(response) : response, options.maxBytes); }
+  // Compressed, but it does not unpack: ask once more as before.
+  catch (error) { if (error?.reason !== "invalid") throw error; return remoteData(url, options); }
   if (options.text) return body;
   try {
     return JSON.parse(body);

@@ -6,12 +6,14 @@
 //
 // Here each list a provider sends is turned once into a "part": the titles exactly as the
 // API serves them, already written out as JSON, beside small numeric columns (category,
-// date added, whether the poster address is usable) and the lower-cased titles for search.
-// A part is one block of bytes, so it is stored encrypted as it is, read back without
-// parsing, and handed between threads without copying. Parts are joined into an index per
-// connection and kind; a request reads only the entries it returns.
+// date added, TMDB number, whether the poster address is usable) and the words of its titles
+// for search. A part is one block of bytes, so it is stored encrypted as it is, read back
+// without parsing, and handed between threads without copying. Parts are joined into an index
+// per connection and kind; a request reads only the entries it returns.
 import { plainText, mediaDate } from "./text.js";
 import { validateRemoteUrl } from "./media.js";
+import { readName } from "./catalog-text.js";
+import { search } from "./catalog-search.js";
 
 export const TMDB_CARD = "w342", TMDB_STILL = "w300", TMDB_BACKDROP = "w1280";
 // An ordinary TMDB picture address: parsing and rebuilding it would give the same text back.
@@ -51,6 +53,32 @@ const align8 = (n) => (n + 7) & ~7;
 /** A provider's answer as a list: providers send one object where a list of one is meant. */
 export const listOf = (value) => (value == null ? [] : Array.isArray(value) ? value : [value]);
 
+// What `flags` says about a title: it has a poster that can be shown; its name says 4K, HDR or H.265.
+export const HAS_POSTER = 1, HEAVY = 2;
+/** Names as numbers: the words used, and per name which words in what order (see `readName`). */
+function wordColumns(kind, names, years) {
+  const words = [], wordIndex = new Map(), ids = [], shape = new Uint8Array(names.length * 3), heavy = new Uint8Array(names.length);
+  for (let i = 0; i < names.length; i++) {
+    const name = readName(names[i], { live: kind === "live", year: years?.[i] });
+    for (const word of name.words) {
+      let id = wordIndex.get(word);
+      if (id === undefined) { id = words.length; words.push(word); wordIndex.set(word, id); }
+      ids.push(id);
+    }
+    shape[i * 3] = name.lead; shape[i * 3 + 1] = name.main; shape[i * 3 + 2] = name.words.length;
+    if (name.heavy) heavy[i] = 1;
+  }
+  return { words, wordIds: Uint32Array.from(ids), shape, heavy };
+}
+/**
+ * What a channel's programme guide is kept under: channels that carry the same guide id show
+ * the same programmes, except one that runs an hour later ("BBC One +1").
+ */
+const guideKey = (x) => {
+  const id = String(x.epg_channel_id ?? "").trim().toLowerCase().slice(0, 200).replace(/\s+/g, " ");
+  return id && `${id}${/\+\s?(\d{1,2})\b/.exec(String(x.name ?? ""))?.[0].replace(/\s/g, "") ?? ""}`;
+};
+
 /**
  * Entries `from` to `to` of an Xtream list as one part. Entries without an identifier are
  * left out, as the catalogue always has.
@@ -59,8 +87,8 @@ export function buildPart(kind, raw, from = 0, to = raw.length) {
   const size = Math.max(0, to - from);
   let json = Buffer.allocUnsafeSlow(Math.max(1024, size * 320)), used = 0, count = 0, differingKeys = false;
   const offsets = new Uint32Array(size + 1), cats = new Uint32Array(size), added = new Float64Array(size), flags = new Uint8Array(size);
-  const idLens = new Uint32Array(size), keyLens = new Uint32Array(size), titleLens = new Uint32Array(size);
-  const ids = [], keys = [], titles = [], catNames = [], catIndex = new Map();
+  const idLens = new Uint32Array(size), keyLens = new Uint32Array(size), tmdb = new Uint32Array(size), guides = new Uint32Array(size);
+  const ids = [], keys = [], titles = [], years = [], catNames = [], catIndex = new Map(), guideNames = [], guideIndex = new Map();
   for (let n = from; n < to; n++) {
     const x = raw[n];
     if (!x || (x.stream_id == null && x.series_id == null)) continue;
@@ -68,13 +96,11 @@ export function buildPart(kind, raw, from = 0, to = raw.length) {
     const title = plainText(x.name), addedAt = mediaDate(x.added || x.last_modified);
     const poster = kind === "live" ? x.stream_icon : tmdbSized(x.stream_icon || x.cover, TMDB_CARD);
     const backdrop = kind === "series" ? firstUrl(x.backdrop_path) : undefined;
-    const categoryName = String(x.category_id ?? "");
+    const categoryName = String(x.category_id ?? ""), year = String(x.year || x.releaseDate?.slice?.(0, 4) || "");
     const text = JSON.stringify({
       id, title, addedAt, type: kind, poster,
       ...(backdrop ? { backdrop: tmdbSized(backdrop, TMDB_BACKDROP) } : {}),
-      description: plainText(x.plot),
-      year: String(x.year || x.releaseDate?.slice?.(0, 4) || ""),
-      category: `${kind}:${categoryName}`,
+      description: plainText(x.plot), year, category: `${kind}:${categoryName}`,
     });
     if (used + text.length * 3 > json.length) {
       const grown = Buffer.allocUnsafeSlow(Math.max(json.length * 2, used + text.length * 3));
@@ -88,13 +114,22 @@ export function buildPart(kind, raw, from = 0, to = raw.length) {
     cats[count] = category;
     added[count] = Date.parse(addedAt || "") || 0;
     // Only film and series rows ask for titles with a poster.
-    flags[count] = kind !== "live" && usableArtwork(poster) ? 1 : 0;
-    const lower = title.toLowerCase();
-    ids.push(id); keys.push(key); titles.push(lower);
-    idLens[count] = id.length; keyLens[count] = key.length; titleLens[count] = lower.length;
+    flags[count] = kind !== "live" && usableArtwork(poster) ? HAS_POSTER : 0;
+    const film = kind === "live" ? 0 : Number(x.tmdb_id ?? x.tmdb);
+    if (film > 0 && film < 2 ** 32) tmdb[count] = film;
+    const guide = kind === "live" ? guideKey(x) : "";
+    if (guide) {
+      let at = guideIndex.get(guide);
+      if (at === undefined) { guideNames.push(guide); guideIndex.set(guide, at = guideNames.length); }
+      guides[count] = at;
+    }
+    ids.push(id); keys.push(key); titles.push(title); years.push(year);
+    idLens[count] = id.length; keyLens[count] = key.length;
     if (key !== id) differingKeys = true;
     count++;
   }
+  const names = wordColumns(kind, titles, years);
+  for (let i = 0; i < count; i++) if (names.heavy[i]) flags[i] |= HEAVY;
   const sections = [
     ["json", json.subarray(0, used)],
     ["offsets", offsets.subarray(0, count + 1)],
@@ -103,15 +138,19 @@ export function buildPart(kind, raw, from = 0, to = raw.length) {
     ["flags", flags.subarray(0, count)],
     ["ids", Buffer.from(ids.join(""), "utf8")],
     ["idLens", idLens.subarray(0, count)],
-    ["titles", Buffer.from(titles.join(""), "utf8")],
-    ["titleLens", titleLens.subarray(0, count)],
+    ["words", Buffer.from(names.words.join("\n"), "utf8")],
+    ["wordIds", names.wordIds],
+    ["shape", names.shape],
+    ...(kind === "live"
+      ? [["guideNames", Buffer.from(guideNames.join("\n"), "utf8")], ["guides", guides.subarray(0, count)]]
+      : [["tmdb", tmdb.subarray(0, count)]]),
     // The key a title is looked up by differs from the identifier served only for odd provider data.
     ...(differingKeys ? [["keys", Buffer.from(keys.join(""), "utf8")], ["keyLens", keyLens.subarray(0, count)]] : []),
   ];
   const layout = {};
   let length = 0;
   for (const [name, data] of sections) { layout[name] = [length, data.byteLength]; length = align8(length + data.byteLength); }
-  const header = Buffer.from(JSON.stringify({ v: 1, kind, count, le: LITTLE_ENDIAN, catNames, sections: layout }), "utf8");
+  const header = Buffer.from(JSON.stringify({ v: 2, kind, count, le: LITTLE_ENDIAN, catNames, sections: layout }), "utf8");
   const base = align8(8 + header.length);
   const out = Buffer.allocUnsafeSlow(base + length).fill(0);
   out.write(MAGIC, 0, "latin1");
@@ -132,15 +171,19 @@ export async function buildParts(kind, value, pause) {
   return parts;
 }
 
-/** A part's bytes as readable columns. Nothing is copied unless the bytes are misaligned. */
+/**
+ * A part's bytes as readable columns. Nothing is copied unless the bytes are misaligned.
+ * Parts of version 1 have no TMDB numbers, guide ids or words: they are shown and searched all
+ * the same until the list is fetched again, which `outdated` asks for.
+ */
 export function decodePart(buffer) {
   if (!Buffer.isBuffer(buffer)) buffer = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
   if (buffer.length < 8 || buffer.toString("latin1", 0, 4) !== MAGIC) throw new Error("Not a catalogue part.");
   const headerLength = buffer.readUInt32LE(4);
   const header = JSON.parse(buffer.toString("utf8", 8, 8 + headerLength));
-  if (header.v !== 1 || header.le !== LITTLE_ENDIAN) throw new Error("Unsupported catalogue part.");
-  const base = align8(8 + headerLength);
-  const bytes = (name) => { const [offset, length] = header.sections[name]; return buffer.subarray(base + offset, base + offset + length); };
+  if (![1, 2].includes(header.v) || header.le !== LITTLE_ENDIAN) throw new Error("Unsupported catalogue part.");
+  const base = align8(8 + headerLength), { kind, count, sections } = header;
+  const bytes = (name) => { const [offset, length] = sections[name]; return buffer.subarray(base + offset, base + offset + length); };
   const column = (name, Type) => {
     const data = bytes(name), start = data.byteOffset;
     return start % Type.BYTES_PER_ELEMENT === 0
@@ -152,14 +195,18 @@ export function decodePart(buffer) {
     for (let i = 0, at = 0; i < lengths.length; at += lengths[i++]) out[i] = text.slice(at, at + lengths[i]);
     return out;
   };
-  const idLens = column("idLens", Uint32Array), titleLens = column("titleLens", Uint32Array);
+  const lines = (name) => { const text = bytes(name).toString("utf8"); return text ? text.split("\n") : []; };
+  const idLens = column("idLens", Uint32Array), outdated = header.v !== 2;
   return {
-    kind: header.kind, count: header.count, bytes: buffer.length, catNames: header.catNames,
+    kind, count, bytes: buffer.length, outdated, catNames: header.catNames,
     json: bytes("json"), offsets: column("offsets", Uint32Array), cats: column("cats", Uint32Array),
     added: column("added", Float64Array), flags: column("flags", Uint8Array),
+    tmdb: sections.tmdb ? column("tmdb", Uint32Array) : null,
+    guides: sections.guides ? { names: lines("guideNames"), ids: column("guides", Uint32Array) } : null,
     ids: () => strings("ids", idLens),
-    keys: () => (header.sections.keys ? strings("keys", column("keyLens", Uint32Array)) : strings("ids", idLens)),
-    titles: () => strings("titles", titleLens),
+    keys: () => (sections.keys ? strings("keys", column("keyLens", Uint32Array)) : strings("ids", idLens)),
+    names: () => (outdated ? wordColumns(kind, strings("titles", column("titleLens", Uint32Array)))
+      : { words: lines("words"), wordIds: column("wordIds", Uint32Array), shape: column("shape", Uint8Array) }),
   };
 }
 
@@ -201,9 +248,9 @@ function positionOf(starts, count, at) {
 export async function composeIndex(kind, parts, selected = null, pause) {
   const total = parts.reduce((sum, part) => sum + part.count, 0);
   const partOf = new Uint32Array(total), localOf = new Uint32Array(total), cats = new Uint32Array(total);
-  const added = new Float64Array(total), flags = new Uint8Array(total);
-  const keys = new Array(total), titles = new Array(total), catIds = [], catIndex = new Map();
-  const seen = selected ? new Map() : null;
+  const added = new Float64Array(total), flags = new Uint8Array(total), keys = new Array(total), catIds = [], catIndex = new Map();
+  const seen = selected ? new Map() : null, step = pause || (() => {});
+  const guideNames = [null], guideIndex = new Map(), guides = kind === "live" ? new Uint32Array(total) : null, NO_ANSWER = 0xffffffff;
   let count = 0;
   for (let p = 0; p < parts.length; p++) {
     const part = parts[p];
@@ -214,41 +261,101 @@ export async function composeIndex(kind, parts, selected = null, pause) {
       if (index === undefined) { index = catIds.length; catIds.push(id); catIndex.set(id, index); }
       return index;
     });
-    if (category.some((index) => index >= 0)) {
-      const partKeys = part.keys(), partTitles = part.titles();
-      for (let i = 0; i < part.count; i++) {
-        const global = category[part.cats[i]];
-        if (global < 0) continue;
-        let slot = count;
-        if (seen) {
-          const earlier = seen.get(partKeys[i]);
-          if (earlier !== undefined) slot = earlier; else seen.set(partKeys[i], count);
-        }
-        partOf[slot] = p; localOf[slot] = i; cats[slot] = global; added[slot] = part.added[i]; flags[slot] = part.flags[i];
-        keys[slot] = partKeys[i]; titles[slot] = partTitles[i];
-        if (slot === count) count++;
+    if (!category.some((index) => index >= 0)) continue;
+    const guideOf = guides && part.guides?.names.map((name) => {
+      let at = guideIndex.get(name);
+      if (at === undefined) { at = guideNames.length; guideNames.push(name); guideIndex.set(name, at); }
+      return at;
+    });
+    const partKeys = part.keys();
+    for (let i = 0; i < part.count; i++) {
+      const global = category[part.cats[i]];
+      if (global < 0) continue;
+      let slot = count;
+      if (seen) {
+        const earlier = seen.get(partKeys[i]);
+        if (earlier !== undefined) slot = earlier; else seen.set(partKeys[i], count);
       }
+      partOf[slot] = p; localOf[slot] = i; cats[slot] = global; added[slot] = part.added[i]; flags[slot] = part.flags[i];
+      if (guides) guides[slot] = !guideOf ? NO_ANSWER : part.guides.ids[i] && guideOf[part.guides.ids[i] - 1];
+      keys[slot] = partKeys[i];
+      if (slot === count) count++;
     }
-    if (pause) await pause();
+    await step();
   }
-  keys.length = count; titles.length = count;
-  const titleStarts = new Uint32Array(count + 1), keyStarts = new Uint32Array(count + 1);
-  let titleAt = 0, keyAt = 1;
-  for (let i = 0; i < count; i++) {
-    titleStarts[i] = titleAt; titleAt += titles[i].length + 1;
-    keyStarts[i] = keyAt; keyAt += keys[i].length + 1;
+  keys.length = count;
+  const keyStarts = new Uint32Array(count + 1);
+  let keyAt = 1;
+  for (let i = 0; i < count; i++) { keyStarts[i] = keyAt; keyAt += keys[i].length + 1; }
+  keyStarts[count] = keyAt;
+  const keyText = `\n${keys.join("\n")}\n`;
+  await step();
+  // The copies of one film ("Kill", "4K: Kill"), each pointing to the next, the last to the first.
+  let copies = null, tmdb = null;
+  if (parts.some((part) => part.tmdb)) {
+    copies = new Uint32Array(count); tmdb = new Uint32Array(count);
+    const last = new Map();
+    for (let i = 0; i < count; i++) {
+      const film = tmdb[i] = parts[partOf[i]].tmdb?.[localOf[i]] ?? 0, before = film ? last.get(film) : undefined;
+      if (before === undefined) copies[i] = i; else { copies[i] = copies[before]; copies[before] = i; }
+      if (film) last.set(film, i);
+      if (!(i & 8191)) await step();
+    }
   }
-  titleStarts[count] = titleAt; keyStarts[count] = keyAt;
-  if (pause) await pause();
-  const titleText = titles.join("\n"), keyText = `\n${keys.join("\n")}\n`;
-  if (pause) await pause();
   const recent = await newestFirst(added, count, pause);
   const used = new Set(partOf.subarray(0, count));
+  let searchable = null;
+  /** What a search needs: which words each title has, in order, and which titles have each word. */
+  async function prepare(step = () => {}) {
+    // Every word once, with a number; `spelled[p]` turns a part's own word numbers into these.
+    const words = new Map(), spelled = [];
+    for (const [p, part] of parts.entries()) {
+      if (!used.has(p)) { spelled.push(null); continue; }
+      const names = part.names(), numbers = new Uint32Array(names.words.length), starts = new Uint32Array(part.count + 1);
+      await step();
+      for (let i = 0; i < numbers.length; i++) {
+        let number = words.get(names.words[i]);
+        if (number === undefined) words.set(names.words[i], number = words.size);
+        numbers[i] = number;
+      }
+      for (let i = 0; i < part.count; i++) starts[i + 1] = starts[i] + names.shape[i * 3 + 2];
+      spelled.push({ numbers, starts, wordIds: names.wordIds, shape: names.shape });
+      await step();
+    }
+    const shape = new Uint8Array(count * 3), nameStarts = new Uint32Array(count + 1), uses = new Uint32Array(words.size + 1);
+    for (let i = 0; i < count; i++) {
+      const { shape: from } = spelled[partOf[i]], local = localOf[i] * 3;
+      shape[i * 3] = from[local]; shape[i * 3 + 1] = from[local + 1]; shape[i * 3 + 2] = from[local + 2];
+      nameStarts[i + 1] = nameStarts[i] + from[local + 2];
+      if (!(i & 8191)) await step();
+    }
+    const nameWords = new Uint32Array(nameStarts[count]);
+    for (let i = 0; i < count; i++) {
+      const { numbers, starts, wordIds } = spelled[partOf[i]];
+      for (let from = starts[localOf[i]], at = nameStarts[i]; at < nameStarts[i + 1]; at++) uses[(nameWords[at] = numbers[wordIds[from++]]) + 1]++;
+      if (!(i & 8191)) await step();
+    }
+    for (let w = 0; w < words.size; w++) uses[w + 1] += uses[w];
+    const titlesOf = new Uint32Array(nameWords.length), filled = uses.slice();
+    for (let i = 0; i < count; i++) {
+      for (let at = nameStarts[i]; at < nameStarts[i + 1]; at++) titlesOf[filled[nameWords[at]]++] = i;
+      if (!(i & 8191)) await step();
+    }
+    const list = [...words.keys()], wordStarts = new Uint32Array(list.length + 1);
+    for (let w = 0, at = 1; w <= list.length; w++) { wordStarts[w] = at; if (w < list.length) at += list[w].length + 1; }
+    const wordText = `\n${list.join("\n")}\n`;
+    await step();
+    // The word map takes about 80 bytes a word.
+    this.bytes += count * 7 + 8 * nameWords.length + words.size * 88 + 2 * wordText.length;
+    Object.assign(this, { words, wordText, wordStarts, uses, titlesOf, nameWords, nameStarts, shape });
+  }
   return {
     kind, count, catIds,
-    cats: cats.subarray(0, count), added: added.subarray(0, count), flags: flags.subarray(0, count), recent,
-    titleText, titleStarts,
-    bytes: [...used].reduce((sum, p) => sum + parts[p].bytes, 0) + count * 29 + 2 * (titleText.length + keyText.length),
+    cats: cats.subarray(0, count), added: added.subarray(0, count), flags: flags.subarray(0, count), recent, copies, tmdb,
+    outdated: parts.some((part) => part.outdated),
+    bytes: [...used].reduce((sum, p) => sum + parts[p].bytes, 0) + count * (25 + (copies ? 8 : 0) + (guides ? 4 : 0)) + keyText.length,
+    /** Makes ready for searches; until then the lists can be shown, not searched. Done once. */
+    prepareSearch(pause) { return searchable ??= prepare.call(this, pause); },
     /** The title at `position`, as the API serves it (before per-request fields). */
     item(position) {
       const part = parts[partOf[position]], local = localOf[position];
@@ -269,83 +376,120 @@ export async function composeIndex(kind, parts, selected = null, pause) {
       const position = this.find(key);
       return position < 0 ? undefined : catIds[cats[position]];
     },
+    /**
+     * What the programme guide of the channel listed under `key` is kept under: null when the
+     * provider gives it no guide id, undefined when that is not known.
+     */
+    guideOf(key) {
+      const position = guides ? this.find(key) : -1;
+      return position < 0 || guides[position] === NO_ANSWER ? undefined : guideNames[guides[position]];
+    },
   };
 }
 
-/** Marks, per title, whether its lower-cased title contains `needle`; or the next match from `from`. */
-function nextMatch(index, needle, from) {
-  const text = index.titleText, starts = index.titleStarts;
-  for (let at = text.indexOf(needle, from); at !== -1; at = text.indexOf(needle, at + 1)) {
-    const position = positionOf(starts, index.count, at);
-    // A match must lie inside one title, not run across the line that separates two.
-    if (at + needle.length <= starts[position + 1] - 1) return position;
-  }
-  return -1;
+/** The titles that match (`match[i]` is not 255), best first; equals stay in `order`, or in the list's when that is null. */
+function ranked(match, order) {
+  const at = new Uint32Array(257), count = match.length;
+  for (let i = 0; i < count; i++) at[match[i] + 1]++;
+  const result = new Uint32Array(count - at[256]);
+  for (let how = 1; how < 256; how++) at[how] += at[how - 1];
+  for (let n = 0; n < count; n++) { const i = order === null ? n : order[n], how = match[i]; if (how !== 255) result[at[how]++] = i; }
+  return result;
 }
-
 /**
  * One page of the titles that pass, with whether more follow.
- * `sources` are `{ index, mask }` in the order their titles are listed; `mask[c]` is 1 when
- * the category `index.catIds[c]` may be shown to this request (access and category filter).
+ * `sources` are `{ index, mask, heavy }` in the order their titles are listed; `mask[c]` is 1
+ * when the category `index.catIds[c]` may be shown to this request (access and category
+ * filter), `heavy[c]` (optional) when the category holds titles that are hard to play.
+ * A search (`index.prepareSearch` first) puts the best matches first, then the newest; `sortRecent` puts the newest first.
+ * Where a film is listed several times, the copy that plays most easily takes the first of
+ * their places; with `onePerFilm` it is the only one shown.
  * Returns `{ hits: [{ source, position }], hasMore }`.
  */
-export function queryIndexes(sources, { q = "", sortRecent = false, preferArtwork = false, page = 1, limit = 60 } = {}) {
-  const needle = q.toLowerCase();
+export function queryIndexes(sources, { q = "", sortRecent = false, preferArtwork = false, onePerFilm = false, page = 1, limit = 60 } = {}) {
   const active = sources.filter(({ index, mask }) => index.count && mask.includes(1));
   // Home rows prefer titles with a usable poster, when the selection has any.
   const artwork = preferArtwork && active.some(({ index, mask }) => {
-    for (let i = 0; i < index.count; i++) if (index.flags[i] && mask[index.cats[i]]) return true;
+    for (let i = 0; i < index.count; i++) if (index.flags[i] & HAS_POSTER && mask[index.cats[i]]) return true;
     return false;
   });
   const skip = (page - 1) * limit, hits = [];
   let passed = 0, hasMore = false;
   /** Counts a passing title; false once the page is full and another title is known to follow. */
-  const take = (source, position) => {
+  const take = (cursor, position) => {
     if (passed++ < skip) return true;
-    if (hits.length < limit) { hits.push({ source, position }); return true; }
+    if (hits.length < limit) { hits.push({ source: cursor.source, position: onePerFilm ? position : cursor.place(position) }); return true; }
     hasMore = true;
     return false;
   };
-  if (!sortRecent) {
-    scan: for (const source of active) {
-      const { index, mask } = source;
-      const open = !artwork && !mask.includes(0);
-      if (!needle) {
-        let i = 0;
-        // Nothing to test per title: step over the pages before this one.
-        if (open && passed < skip) { i = Math.min(index.count, skip - passed); passed += i; }
-        for (; i < index.count; i++)
-          if ((open || (mask[index.cats[i]] && (!artwork || index.flags[i]))) && !take(source, i)) break scan;
-      } else {
-        for (let i = nextMatch(index, needle, 0); i !== -1; i = nextMatch(index, needle, index.titleStarts[i + 1]))
-          if ((open || (mask[index.cats[i]] && (!artwork || index.flags[i]))) && !take(source, i)) break scan;
-      }
+  const cursors = [];
+  for (const source of active) {
+    const { index, mask, heavy } = source, { added, cats, flags, copies } = index;
+    // How well each title matches: 0 is best, 255 not at all.
+    const found = q ? search(index, q) : null, match = found?.how;
+    if (q && !match) continue;
+    const passes = (i) => mask[cats[i]] && (!artwork || flags[i] & HAS_POSTER) && (!match || match[i] !== 255);
+    // Channels keep the provider's order, films and series go by date.
+    const dated = sortRecent || (match && index.kind !== "live");
+    const before = (a, b) => (match && !sortRecent && match[a] - match[b]) || (dated && added[b] - added[a]) || a - b;
+    const hard = (i) => (flags[i] & HEAVY || heavy?.[cats[i]] ? 1 : 0);
+    /** The copies of the title at `i` that pass, in the order they are listed. */
+    const listed = (i) => {
+      const all = [i];
+      for (let next = copies[i]; next !== i; next = copies[next]) if (passes(next)) all.push(next);
+      return all.length > 1 ? all.sort(before) : all;
+    };
+    const easiest = (list) => list.slice().sort((a, b) => hard(a) - hard(b) || before(a, b));
+    cursors.push({
+      source, match, dated, passes, before, matches: found?.titles,
+      place(i) {
+        if (!copies || copies[i] === i) return i;
+        const places = listed(i);
+        return places.length > 1 ? easiest(places)[places.indexOf(i)] : i;
+      },
+      chosen: (i) => (copies && copies[i] !== i ? easiest(listed(i))[0] : i),
+    });
+  }
+  if (!sortRecent && !q) {
+    scan: for (const cursor of cursors) {
+      const { index, mask } = cursor.source, open = !artwork && !mask.includes(0);
+      let i = 0;
+      // Nothing to test per title: step over the pages before this one.
+      if (open && passed < skip) { i = Math.min(index.count, skip - passed); passed += i; }
+      for (; i < index.count; i++) if ((open || cursor.passes(i)) && !take(cursor, i)) break scan;
     }
     return { hits, hasMore };
   }
-  // Newest first across every source; equal dates keep the listed order.
-  const cursors = active.map((source) => {
-    const { index, mask } = source;
-    let matched = null;
-    if (needle) {
-      matched = new Uint8Array(index.count);
-      for (let i = nextMatch(index, needle, 0); i !== -1; i = nextMatch(index, needle, index.titleStarts[i + 1])) matched[i] = 1;
-    }
-    const cursor = { source, at: -1, position: -1, advance() {
-      for (this.at++; this.at < index.count; this.at++) {
-        const i = index.recent[this.at];
-        if (mask[index.cats[i]] && (!artwork || index.flags[i]) && (!matched || matched[i])) { this.position = i; return; }
+  for (const cursor of cursors) {
+    const { source: { index }, match, dated, passes } = cursor, seen = onePerFilm && index.tmdb ? new Set() : null;
+    let order = dated ? index.recent : null, end = index.count;
+    // The matches in order: by how well they match, then as listed above.
+    if (match && !sortRecent) { order = cursor.matches ? cursor.matches.sort(cursor.before) : ranked(match, order); end = order.length; }
+    cursor.at = -1;
+    cursor.advance = () => {
+      for (cursor.at++; cursor.at < end; cursor.at++) {
+        const i = order ? order[cursor.at] : cursor.at;
+        if (!passes(i)) continue;
+        if (!seen || !index.tmdb[i]) { cursor.position = cursor.shown = i; return; }
+        if (seen.has(index.tmdb[i])) continue;
+        seen.add(index.tmdb[i]);
+        cursor.position = i; cursor.shown = cursor.chosen(i);
+        return;
       }
-      this.position = -1;
-    } };
+      cursor.position = -1;
+    };
     cursor.advance();
-    return cursor;
-  });
+  }
+  // The next title of all sources: the better match, films and series before channels, the newer one.
+  const first = (a, b) => {
+    const { index: x } = a.source, { index: y } = b.source;
+    return (a.match && !sortRecent && a.match[a.position] - b.match[b.position]) ||
+      (!sortRecent && (x.kind === "live") - (y.kind === "live")) || y.added[b.position] - x.added[a.position];
+  };
   for (;;) {
     let best = null;
-    for (const cursor of cursors)
-      if (cursor.position !== -1 && (!best || cursor.source.index.added[cursor.position] > best.source.index.added[best.position])) best = cursor;
-    if (!best || !take(best.source, best.position)) break;
+    for (const cursor of cursors) if (cursor.position !== -1 && (!best || first(cursor, best) < 0)) best = cursor;
+    if (!best || !take(best, best.shown)) break;
     best.advance();
   }
   return { hits, hasMore };

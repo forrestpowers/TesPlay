@@ -4,12 +4,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { gzipSync, inflateRawSync } from 'node:zlib';
 import { createStore } from '../server/store.js';
 import { encryptBytes, decryptBytes } from '../server/security.js';
 import { validateRemoteUrl } from '../server/media.js';
 import { plainText, mediaDate } from '../server/text.js';
 import { buildParts, decodePart, composeIndex, queryIndexes, tmdbSized, PART_ITEMS } from '../server/catalog-index.js';
-import { createProviderCache, createPartBuilder, readSlabs } from '../server/provider-cache.js';
+import { createProviderCache, createPartBuilder } from '../server/provider-cache.js';
+import { unpacked } from '../server/unpack.js';
 
 // How the catalogue was answered before it was prepared ahead: every title mapped, filtered
 // and sorted for each request. The prepared index must give the same answers.
@@ -29,7 +31,7 @@ function oldList(kind, lists, selected) {
   if (!selected) return lists.flat();
   return [...new Map(lists.flat().filter((x) => selected.includes(`${kind}:${x?.category_id ?? ''}`)).map((x) => [String(x.series_id ?? x.stream_id), x])).values()];
 }
-function oldAnswer(sources, { q = '', sortRecent = false, preferArtwork = false, page = 1, limit = 60, category = '', allowed = () => true }) {
+function oldAnswer(sources, { sortRecent = false, preferArtwork = false, page = 1, limit = 60, category = '', allowed = () => true }) {
   const items = sources.flatMap(({ kind, raw }) => raw
     .filter((x) => x && (x.stream_id != null || x.series_id != null) && allowed(`${kind}:${x.category_id ?? ''}`))
     .map((x) => ({
@@ -39,7 +41,7 @@ function oldAnswer(sources, { q = '', sortRecent = false, preferArtwork = false,
       description: plainText(x.plot), year: String(x.year || x.releaseDate?.slice(0, 4) || ''), category: `${kind}:${String(x.category_id ?? '')}`,
     }))).filter((item) => !category || item.category === category);
   const withArtwork = preferArtwork ? items.filter((item) => { if (!item.poster) return false; try { validateRemoteUrl(item.poster); return true; } catch { return false; } }) : [];
-  const filtered = (withArtwork.length ? withArtwork : items).filter((item) => !q || item.title.toLowerCase().includes(q.toLowerCase()));
+  const filtered = [...(withArtwork.length ? withArtwork : items)];
   if (sortRecent) filtered.sort((a, b) => (Date.parse(b.addedAt || '') || 0) - (Date.parse(a.addedAt || '') || 0));
   return { items: JSON.parse(JSON.stringify(filtered.slice((page - 1) * limit, page * limit))), hasMore: filtered.length > page * limit };
 }
@@ -65,7 +67,9 @@ function rawList(kind, count, next, categories, firstId = 1) {
 async function indexOf(kind, lists, selected) {
   const parts = [];
   for (const list of lists) parts.push(...(await buildParts(kind, list)).map(decodePart));
-  return composeIndex(kind, parts, selected ? new Set(selected) : null);
+  const index = await composeIndex(kind, parts, selected ? new Set(selected) : null);
+  await index.prepareSearch();
+  return index;
 }
 const answer = (sources, options) => {
   const { hits, hasMore } = queryIndexes(sources, options);
@@ -80,7 +84,7 @@ test('picture addresses are resized exactly as the full address parser would', (
     assert.equal(tmdbSized(url, 'w342'), oldTmdbSized(url, 'w342'), String(url));
 });
 
-test('the prepared catalogue answers pages, searches and sorting exactly as mapping every title did', async () => {
+test('the prepared catalogue answers pages and sorting exactly as mapping every title did', async () => {
   const next = random(20240601);
   const categories = { movie: ['1', '2', '3', '40', ''], series: ['1', '7', '8'], live: ['1', '2', '5', '9'] };
   for (const selection of ['all', 'chosen']) {
@@ -99,9 +103,8 @@ test('the prepared catalogue answers pages, searches and sorting exactly as mapp
     const accesses = [() => true, (id) => id === 'movie:1' || id === 'live:5' || id === 'series:8', (id) => id.startsWith('movie:'), () => false];
     for (const allowed of accesses) for (const kinds of [['movie'], ['series'], ['live'], ['movie', 'series', 'live']]) {
       for (const options of [{}, { page: 2 }, { page: 3, limit: 100 }, { limit: 1 }, { page: 9999 }, { sortRecent: true }, { sortRecent: true, page: 4, limit: 37 },
-        { sortRecent: true, preferArtwork: true, limit: 12 }, { preferArtwork: true, page: 3, limit: 12 }, { q: 'night' }, { q: 'NIGHT', page: 2 }, { q: 'the', sortRecent: true, limit: 100 },
-        { q: 'the', sortRecent: true, preferArtwork: true, page: 2 }, { q: 'zzzz' }, { q: 'a', page: 7 }, { q: 't s' }, { q: 'é' }, { q: '&' }, { q: 'k\nn' }, { q: 'ht\nni' }, { q: 'i̇' },
-        { category: `${kinds[0]}:1` }, { category: `${kinds[0]}:1`, sortRecent: true, preferArtwork: true }, { category: 'series:8', q: 'e', page: 2 }, { category: 'movie:99' }, { category: `${kinds[0]}:` }]) {
+        { sortRecent: true, preferArtwork: true, limit: 12 }, { preferArtwork: true, page: 3, limit: 12 },
+        { category: `${kinds[0]}:1` }, { category: `${kinds[0]}:1`, sortRecent: true, preferArtwork: true }, { category: 'series:8', page: 2 }, { category: 'movie:99' }, { category: `${kinds[0]}:` }]) {
         const used = kinds.map((kind) => sources.find((s) => s.kind === kind));
         const pass = (id) => loaded(id) && allowed(id);
         const got = answer(used.map(({ index }) => ({ index, mask: Uint8Array.from(index.catIds, (id) => ((!options.category || id === options.category) && pass(id) ? 1 : 0)) })),
@@ -180,10 +183,15 @@ test('encrypted bytes open only with the same key and purpose, and never when al
 
 // A stand-in for the store: what the real one keeps, in memory, with counters.
 function fakeStore() {
-  const rows = new Map(), legacy = new Map(), s = { writes: 0, reads: 0, rows, legacy };
+  const rows = new Map(), legacy = new Map(), s = { writes: 0, reads: 0, rows, legacy, lists: new Map() };
   s.readCatalogPart = (id, resource, part) => { s.reads++; return rows.get(`${id}|${resource}|${part}`); };
   s.writeCatalogPart = (id, resource, part, details, bytes) => { s.writes++; rows.set(`${id}|${resource}|${part}`, { ...details, bytes }); };
   s.deleteCatalogParts = (id, resource, from = 0) => { for (const key of [...rows.keys()]) { const [i, r, p] = key.split('|'); if (i === id && r === resource && Number(p) >= from) rows.delete(key); } };
+  s.readCatalogList = (id, resource) => s.lists.get(`${id}|${resource}`);
+  s.writeCatalogList = (id, resource, list) => { s.lists.set(`${id}|${resource}`, list); };
+  s.catalogLists = (id) => [...[...s.lists].map(([key, list]) => [key.split('|'), list, list.storedAt]), ...[...rows].map(([key, row]) => [key.split('|'), row, 0]).filter(([[i, r, p]]) => p === '0' && !r.includes('@') && !s.lists.has(`${i}|${r}`))]
+    .filter(([[i]]) => i === id).map(([[, resource], { fingerprint }, storedAt]) => ({ resource, fingerprint, storedAt }));
+  s.catalogPartNames = (id) => [...new Set([...rows.keys()].filter((key) => key.startsWith(`${id}|`)).map((key) => key.split('|')[1]))].map((resource) => ({ resource, parts: 1 + Math.max(...[...rows.keys()].filter((key) => key.startsWith(`${id}|${resource}|`)).map((key) => Number(key.split('|')[2]))) }));
   s.readProviderCatalog = (id, resource, fingerprint) => { const row = legacy.get(`${id}|${resource}`); return row?.fingerprint === fingerprint ? row.value : undefined; };
   s.writeProviderCatalog = (id, resource, fingerprint, value) => { legacy.set(`${id}|${resource}`, { fingerprint, value }); };
   s.deleteProviderCatalog = (id, resource) => { legacy.delete(`${id}|${resource}`); };
@@ -191,6 +199,7 @@ function fakeStore() {
 }
 const titles = (index) => answer([{ index, mask: Uint8Array.from(index.catIds, () => 1) }], { limit: 100 }).items.map((item) => item.title);
 const film = (id, name, category) => ({ stream_id: id, name, category_id: category });
+const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 test('a list is fetched once, shared by simultaneous requests, kept across restarts and replaced only on refresh', async () => {
   const store = fakeStore(), c = { id: 'c1', config: { url: 'https://iptv.example', password: 'p', loadedCategories: null } };
@@ -255,20 +264,86 @@ test('a list saved by an earlier version is prepared once, removed, and not fetc
   assert.deepEqual(titles(await createProviderCache(store).catalogIndex(c, 'movie', resources, { selected: ['movie:1'] })), ['Saved before']);
 });
 
-test('parts left half replaced when the server stopped are not used', async () => {
+test('a list whose stored parts are not all there is fetched again, and one never finished is cleared away', async () => {
   const store = fakeStore(), c = { id: 'c1', config: { url: 'https://iptv.example' } };
   const many = Array.from({ length: PART_ITEMS + 5 }, (_, i) => film(i + 1, `Film ${i + 1}`, 1));
   let loads = 0;
   const resources = [{ name: 'get_vod_streams', load: async () => { loads++; return { value: many }; } }];
   assert.equal((await createProviderCache(store).catalogIndex(c, 'movie', resources)).count, PART_ITEMS + 5);
   assert.equal(store.rows.size, 2);
-  store.rows.get('c1|get_vod_streams|1').generation = 'another';
+  store.rows.delete([...store.rows.keys()].at(-1));
+  assert.equal((await createProviderCache(store).catalogIndex(c, 'movie', resources)).count, PART_ITEMS + 5);
+  assert.equal(loads, 2); assert.equal(store.rows.size, 2);
   assert.equal((await createProviderCache(store).catalogIndex(c, 'movie', resources)).count, PART_ITEMS + 5);
   assert.equal(loads, 2);
-  // A shorter list replaces a longer one without leaving its last parts behind.
-  const short = [{ name: 'get_vod_streams', load: async () => ({ value: [film(1, 'Only', 1)] }) }];
-  assert.equal((await createProviderCache(store).catalogIndex(c, 'movie', short, { force: true })).count, 1);
+  // A shorter list replaces a longer one without leaving its parts behind.
+  const short = [{ name: 'get_vod_streams', load: async () => ({ value: [film(1, 'Only', 1)] }) }], cache = createProviderCache(store);
+  assert.equal((await cache.catalogIndex(c, 'movie', short, { force: true })).count, 1);
+  await settled();
   assert.equal(store.rows.size, 1);
+  // The server stopped while a new list was being stored: the earlier one is shown, the pieces go.
+  store.rows.set('c1|get_vod_streams@unfinished|0', { ...[...store.rows.values()][0], generation: 'unfinished', parts: 9 });
+  assert.deepEqual(titles(await createProviderCache(store).catalogIndex(c, 'movie', resources)), ['Only']);
+  await cache.tidy(c);
+  assert.equal(store.rows.size, 1); assert.deepEqual(titles(await createProviderCache(store).catalogIndex(c, 'movie', resources)), ['Only']);
+});
+
+// Three films as the version before this one stored them.
+const EARLIER_PART = inflateRawSync(Buffer.from('xZDBattAEIbH57b0Fcx/SmBddkcbJZlb0kshpeRgcmjQQUjrsLUsBWvj1gRDj73nKfIOvfVdQp4ilFXkWKXXQvcyM//+M3wz0/P35oGIbrGCGIW5r0sIFs3KOygUzU0dIIlC5SBheeMUijx8yheuhVzCQIGRKbSuCL6pW8gtvrRNDbnUyuokU2hms9aFaLf6SJk060Z0NVtlOFPIy9KVUbBasc0UZlV+1TlSq+IMX3bVIffVR1d3wpF+HhB8qDoie5wqq7dKbztI0mjbbOKePu4XuTsHBPZMxme+qsZ7rNnuo8c5CRCw5mRizMTYKbOYRFi/01p/ju3raze4VOnaYumv4xEggMLa5cvnrMiDu2qW661bDDY9Bw84/hdDMmA4Wfy6r7yLGNr8haEn+nhikqlh4VTsv8BgbGj7fhDR6xHR3ehFol36/eLp57fTXaTH1Yevp9tfw8mLfzTos3MZz3eHHaT5H6u+JaJXRPSm7/sN', 'base64'));
+test('lists stored by the version before are shown and searched as they are, and replaced by the first refresh', async () => {
+  const store = fakeStore(), c = { id: 'c1', config: { url: 'https://iptv.example', loadedCategories: null } };
+  const cache = createProviderCache(store), full = cache.cacheKey({ id: 'c1', config: { url: 'https://iptv.example' } });
+  store.rows.set('c1|get_vod_streams|0', { fingerprint: full, parts: 1, generation: 'before', bytes: EARLIER_PART });
+  const load = async () => ({ value: [{ ...film(1, '4K: Kill (2024)', 1), tmdb_id: 7 }, { ...film(2, 'Kill (2024)', 1), tmdb_id: 7 }] });
+  const old = await cache.catalogIndex(c, 'movie', [{ name: 'get_vod_streams', load: () => assert.fail('a stored list must not be fetched in front of a viewer') }]);
+  assert.deepEqual(titles(old), ['4K: Kill (2024)', 'Kill (2024)', 'Amélie (2001)']); assert.equal(old.outdated, true);
+  const found = (index, q) => answer([{ index, mask: Uint8Array.from(index.catIds, () => 1) }], { q }).items.map((item) => item.title);
+  await old.prepareSearch();
+  assert.deepEqual(found(old, 'amelie'), ['Amélie (2001)']); assert.deepEqual(found(old, 'kill').length, 2);
+  assert.equal(cache.listTimes(c).get('get_vod_streams'), 0, 'it is due at once');
+  assert.equal(await cache.renewList(c, 'movie', 'get_vod_streams', load), 'replaced');
+  await cache.renewIndex(c, 'movie'); await settled();
+  const next = await cache.catalogIndex(c, 'movie', [{ name: 'get_vod_streams', load: () => assert.fail('already renewed') }]);
+  assert.equal(next.outdated, false); assert.deepEqual(titles(next), ['Kill (2024)', '4K: Kill (2024)']);
+  assert.ok(cache.listTimes(c).get('get_vod_streams') > 0); assert.equal(store.rows.has('c1|get_vod_streams|0'), false); assert.equal(store.rows.size, 1);
+});
+
+test('a refresh in the background replaces a list in one step, and keeps the stored one when the answer is empty, short or an error', async () => {
+  let now = 1000;
+  const store = fakeStore(), c = { id: 'c1', config: { url: 'https://iptv.example' } }, cache = createProviderCache(store, { now: () => now });
+  const many = (length, name = 'Film') => Array.from({ length }, (_, i) => film(i + 1, `${name} ${i + 1}`, 1));
+  const resources = [{ name: 'get_vod_streams', load: async () => ({ value: many(1000) }) }], index = () => cache.catalogIndex(c, 'movie', resources);
+  const renew = (value, options) => cache.renewList(c, 'movie', 'get_vod_streams', typeof value === 'function' ? value : async () => ({ value }), options);
+  const first = await index();
+  assert.equal(cache.listTimes(c).get('get_vod_streams'), 1000);
+  now = 2000;
+  for (const [answer, why] of [[[], 'empty'], [many(499), 'under half'], [{}, 'not a list']]) {
+    assert.equal(await renew(answer), 'kept', why);
+    assert.equal(cache.listTimes(c).get('get_vod_streams'), 1000); assert.equal(await index(), first);
+  }
+  await assert.rejects(renew(async () => { throw new Error('provider down'); }), /provider down/);
+  assert.equal(await index(), first);
+  // The same list: only its age changes, nothing is written or joined again.
+  const writes = store.writes;
+  assert.equal(await renew(many(1000)), 'same'); assert.equal(store.writes, writes);
+  assert.equal(cache.listTimes(c).get('get_vod_streams'), 2000); await cache.renewIndex(c, 'movie'); assert.equal(await index(), first);
+  assert.equal(createProviderCache(store).listTimes(c).get('get_vod_streams'), 2000, 'the age survives a restart');
+  assert.equal(cache.listTimes({ ...c, config: { url: 'https://other.example' } }).get('get_vod_streams'), undefined);
+  // A new one: readers have the old index until the new one is ready.
+  now = 3000;
+  assert.equal(await renew(many(1100, 'New')), 'replaced');
+  assert.equal(await index(), first);
+  const joining = cache.renewIndex(c, 'movie'); assert.equal(await index(), first); await joining;
+  assert.equal((await index()).count, 1100); assert.equal(titles(await index())[0], 'New 1');
+  // Believed after all, when told so.
+  assert.equal(await renew(many(3), { believe: (items, stored) => items === 3 && stored === 1100 }), 'replaced');
+  // Someone presses Refresh while a background answer is being turned down: they get what the provider has.
+  await renew(many(1000)); await cache.renewIndex(c, 'movie');
+  let release; const gate = new Promise((resolve) => { release = resolve; });
+  const background = renew(async () => { await gate; return { value: [] }; });
+  const asked = cache.catalogIndex(c, 'movie', [{ name: 'get_vod_streams', load: async () => ({ value: many(5, 'Asked') }) }], { force: true });
+  release();
+  assert.equal(await background, 'kept'); assert.equal((await asked).count, 5);
 });
 
 test('memory for prepared catalogues is bounded: the least recently used is dropped and read back when needed', async () => {
@@ -281,22 +356,29 @@ test('memory for prepared catalogues is bounded: the least recently used is drop
   assert.notEqual(again, first); assert.deepEqual(titles(again), ['A']);
 });
 
-test('a long list is read on a second thread from its bytes, with the same result and the same errors', async (t) => {
-  const builder = createPartBuilder({ workerBytes: 0, idleMs: 50 }); t.after(() => builder.close());
-  const list = Array.from({ length: PART_ITEMS + 9 }, (_, i) => ({ stream_id: i + 1, name: `Film ${i} é`, category_id: i % 7, added: String(1700000000 + i) }));
-  const text = Buffer.from(JSON.stringify(list));
-  const slabs = async (bytes, size) => (await readSlabs(Readable.from([bytes.subarray(0, 1000), bytes.subarray(1000, 1001), bytes.subarray(1001)]), 1 << 26, () => new Error('too large'), size)).slabs;
+test('a long list is read on a second thread as it arrives, compressed or not, with the same result and the same errors', async (t) => {
+  const builder = createPartBuilder({ workerBytes: 0, idleMs: 50 }), near = createPartBuilder({ workerBytes: 1 << 30 }); t.after(() => { builder.close(); near.close(); });
+  const list = Array.from({ length: PART_ITEMS * 3 + 9 }, (_, i) => ({ stream_id: i + 1, name: `Film ${i} é`, plot: i % 5 ? `He said "yes", {twice}, and left. ${'x'.repeat(i % 90)}` : '},{', cast: [{ name: 'A' }, { name: 'B' }], category_id: i % 7, added: String(1700000000 + i) }));
+  const text = Buffer.from(JSON.stringify(list)), spaced = Buffer.from(`\ufeff \n${JSON.stringify(list, null, 1)}\n`);
+  const chunks = (bytes, size) => Readable.from((function* () { for (let at = 0; at < bytes.length; at += size) yield bytes.subarray(at, at + size); })());
   const here = await builder.fromValue('movie', list);
-  for (const expected of [text.length, 0, 5]) {
-    const there = await builder.fromBytes('movie', await slabs(text, expected), text.length);
-    assert.equal(there.length, here.length);
-    there.forEach((part, n) => assert.deepEqual(Buffer.from(part), here[n]));
+  assert.equal(here.items, list.length);
+  for (const from of [builder, near]) for (const [bytes, size] of [[text, 16384], [text, text.length], [text, 100_001], [spaced, 65536], [gzipSync(text), 16384], [gzipSync(text), 1777]]) {
+    const there = await from.fromStream('movie', chunks(bytes, size), { maxBytes: 1 << 26 });
+    assert.deepEqual({ items: there.items, digest: there.digest, parts: there.parts.length }, { items: here.items, digest: here.digest, parts: here.parts.length });
+    there.parts.forEach((part, n) => assert.deepEqual(Buffer.from(part), here.parts[n]));
   }
-  const pooled = Buffer.from(JSON.stringify(list.slice(0, 3)));
-  assert.deepEqual((await builder.fromBytes('movie', [Buffer.concat([pooled])], pooled.length)).map((p) => Buffer.from(p)), await builder.fromValue('movie', list.slice(0, 3)));
-  await assert.rejects(builder.fromBytes('movie', [Buffer.concat([Buffer.from('<html>busy</html>')])], 17), (error) => error.status === 502 && /invalid response/.test(error.message));
-  const refused = Buffer.from(JSON.stringify({ user_info: { auth: 0 } }));
-  await assert.rejects(builder.fromBytes('movie', [Buffer.concat([refused])], refused.length), /rejected these credentials/);
-  await assert.rejects(readSlabs(Readable.from([Buffer.alloc(600), Buffer.alloc(600)]), 1000, () => new Error('too large')), /too large/);
-  assert.deepEqual(await readSlabs(Readable.from([]), 10, () => new Error('too large')), { slabs: [], size: 0 });
+  for (const from of [builder, near]) {
+    for (const bad of [Buffer.from('<html>busy</html>'), text.subarray(0, text.length - 40), gzipSync(text).subarray(0, 9000), Buffer.alloc(0), Buffer.concat([text, Buffer.from('more')]), Buffer.from([0x1f, 0x8b, 1, 2, 3])])
+      await assert.rejects(from.fromStream('movie', chunks(bad, 5000), { maxBytes: 1 << 26 }), (error) => error.status === 502 && /invalid response/.test(error.message));
+    await assert.rejects(from.fromStream('movie', chunks(Buffer.from(JSON.stringify({ user_info: { auth: 0 } })), 10)), /rejected these credentials/);
+    // The limit is on what it unpacks to, not on what arrives.
+    const small = gzipSync(Buffer.from(JSON.stringify(Array(20_000).fill(film(1, 'Same', 1)))));
+    await assert.rejects(from.fromStream('movie', chunks(small, 900), { maxBytes: 500_000 }), /too large/);
+    // A connection that breaks off half way is an error, not a short list.
+    await assert.rejects(from.fromStream('movie', (async function* () { yield text.subarray(0, 90_000); throw Object.assign(new Error('reset'), { code: 'ECONNRESET' }); })()), (error) => error.status === 502);
+    assert.equal((await from.fromStream('movie', chunks(Buffer.from('[]'), 1))).items, 0);
+  }
+  const plain = []; for await (const chunk of unpacked([Buffer.from('one'), Buffer.alloc(0), Buffer.from('two')])) plain.push(chunk.toString());
+  assert.equal(plain.join(''), 'onetwo');
 });

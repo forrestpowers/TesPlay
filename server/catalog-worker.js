@@ -1,26 +1,38 @@
-// Runs on a second thread: reads a provider's long film, series or channel list and
+// Runs on a second thread: unpacks and reads a provider's long film, series or channel list and
 // prepares its catalogue parts, so the main thread keeps answering and relaying video.
-// It receives the answer's bytes and sends back the parts' bytes; nothing else is shared.
+// It receives the answer's bytes as they arrive and sends back each part's bytes; nothing else is shared.
 import { parentPort } from "node:worker_threads";
-import { StringDecoder } from "node:string_decoder";
-import { buildParts } from "./catalog-index.js";
+import { readList } from "./catalog-reader.js";
 
-parentPort.on("message", async ({ id, kind, body }) => {
+const lists = new Map();
+/** The chunks of one list, in the order they come; the sender is told how much has been used. */
+function incoming(id) {
+  const waiting = [];
+  let ended = false, wake = null;
+  const next = () => { wake?.(); wake = null; };
+  return {
+    add(chunk) { waiting.push(chunk); next(); },
+    end() { ended = true; next(); },
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        while (waiting.length) { const chunk = waiting.shift(); yield Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength); parentPort.postMessage({ id, used: chunk.byteLength }); }
+        if (ended) return;
+        await new Promise((resolve) => { wake = resolve; });
+      }
+    },
+  };
+}
+parentPort.on("message", async ({ id, start, chunk, end }) => {
+  if (chunk) return lists.get(id)?.add(chunk);
+  if (end) return lists.get(id)?.end();
+  const list = incoming(id);
+  lists.set(id, list);
   try {
-    let value;
-    try {
-      // The answer arrives in slabs; decode them in turn rather than joining them first.
-      const decoder = new StringDecoder("utf8");
-      let text = "";
-      for (const slab of body) text += decoder.write(Buffer.from(slab.buffer, slab.byteOffset, slab.byteLength));
-      value = JSON.parse(text + decoder.end());
-    } catch {
-      return parentPort.postMessage({ id, error: "invalid" });
-    }
-    if (value?.user_info && String(value.user_info.auth) !== "1") return parentPort.postMessage({ id, error: "rejected" });
-    const parts = await buildParts(kind, value);
-    parentPort.postMessage({ id, parts }, parts.map((part) => part.buffer));
-  } catch {
-    parentPort.postMessage({ id, error: "failed" });
+    const done = await readList(start.kind, list, (part) => parentPort.postMessage({ id, part }, [part.buffer]), { maxBytes: start.maxBytes });
+    parentPort.postMessage({ id, done });
+  } catch (error) {
+    parentPort.postMessage({ id, error: error?.reason || "failed" });
+  } finally {
+    lists.delete(id);
   }
 });
