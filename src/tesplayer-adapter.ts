@@ -7,6 +7,7 @@ import { defaultPlayerPreferences, preferredLanguageTrack, preferredQuality } fr
 import { api, tesPlayFetch, AccessSessionExpiredError } from './api';
 import { LiveReader } from './live-reader';
 import { liveTickets } from './live-start';
+import { readAhead, steadyFetch } from './steady-fetch';
 
 const attributes = (line: string) => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g)].map((m) => [m[1], m[2] ?? m[3]]));
 export class TesPlaySourceError extends Error {}
@@ -56,10 +57,12 @@ export function replayingFetch(read: () => PlaylistRead | undefined, used: () =>
 
 /** What this browser makes of Dolby sound (see dolby-decoder.ts), and how to have the title opened again without that. */
 type DolbySound = { dolby?: boolean; withoutDolby?: () => void };
+/** Asked when the engine opens a conversion again: whether the player goes on with a new one instead. */
+type Conversion = { elsewhere?: () => boolean };
 /** A host-side contract adapter over TesPlay's existing authenticated media URLs. */
-export async function createTesPlayAdapter(playback: Playback, item: MediaItem, signal: AbortSignal, { dolby = false, withoutDolby }: DolbySound = {}) {
+export async function createTesPlayAdapter(playback: Playback, item: MediaItem, signal: AbortSignal, { dolby = false, withoutDolby, elsewhere }: DolbySound & Conversion = {}) {
   const ownedMedia = new Set<string>();
-  const files = keepFiles();
+  const files = keepFiles(steadyFetch(tesPlayFetch, signal));
   let live: LiveReader | null = null;
   const release = () => {
     files.release();
@@ -241,6 +244,14 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     },
   };
   const replaying = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; }, files.fetch);
-  const fetchForEngine: typeof fetch = (input, init) => live?.answers(input, init) ? live.fetch(input, init) : replaying(input, init);
+  let converting = false;
+  const fetchForEngine: typeof fetch = async (input, init) => {
+    if (live?.answers(input, init)) return live.fetch(input, init);
+    if (playback.compatibility !== 'vod') return replaying(input, init);
+    // After a failure the engine would read the whole conversion again, from its beginning.
+    if (converting && elsewhere?.()) return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    converting = true;
+    return readAhead(await replaying(input, init), signal, (from, signal) => tesPlayFetch(input, { credentials: 'same-origin', headers: { 'X-TesPlay-From': String(from) }, signal }));
+  };
   return { session: current, services, fetch: fetchForEngine, createInput: files.createInput, readsAtOnce: files.readsAtOnce, get compatibilityFailure() { return compatibilityFailure; } };
 }

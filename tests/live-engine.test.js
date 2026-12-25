@@ -51,22 +51,20 @@ test('live sound that begins or ran dry collects a little before it is heard', a
   }
 });
 
-test('three troubles in a row end a channel, three in an evening do not', async () => {
+test('three troubles in a row end a channel or a film, three in an evening do not', async () => {
   const fixture = (isLive) => {
     const f = player({ isLive, services: { reportDiagnostic: async () => {} } });
     f.engine.session = { route: 'secure-proxy', isLive }; f.engine.seek = async () => {}; f.engine.updatePosition = () => {};
-    f.trouble = async (position) => { Object.assign(f.engine.state, { phase: 'playing', positionSeconds: position }); await f.engine.recover(true, 'test', f.engine.operation).catch(() => {}); return f.engine.getSnapshot().phase; };
+    f.trouble = async (position) => { Object.assign(f.engine.state, { phase: 'playing', positionSeconds: position }); await f.engine.recover(true, 'test', f.engine.operation).catch(() => {}); return f.engine.state.phase; };
     return f;
   };
-  const evening = fixture(true);
-  for (let i = 0; i < 8; i++) assert.notEqual(await evening.trouble(100 + i * 600), 'error');
-  await evening.engine.destroy();
-  const stuck = fixture(true), phases = [];
-  for (let i = 0; i < 4; i++) phases.push(await stuck.trouble(100 + i));
-  assert.deepEqual(phases.map((phase) => phase === 'error'), [false, false, false, true]);
-  await stuck.engine.destroy();
-  const film = fixture(false), film4 = [];
-  for (let i = 0; i < 4; i++) film4.push(await film.trouble(100 + i * 600));
-  assert.equal(film4.at(-1), 'error');
-  await film.engine.destroy();
+  for (const isLive of [true, false]) {
+    const evening = fixture(isLive);
+    for (let i = 0; i < 8; i++) assert.notEqual(await evening.trouble(100 + i * 600), 'error');
+    await evening.engine.destroy();
+    const stuck = fixture(isLive), phases = [];
+    for (let i = 0; i < 4; i++) phases.push(await stuck.trouble(100 + i));
+    assert.deepEqual(phases.map((phase) => phase === 'error'), [false, false, false, true]);
+    await stuck.engine.destroy();
+  }
 });

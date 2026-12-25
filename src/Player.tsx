@@ -6,7 +6,7 @@ import {
   LoaderCircle,
   SkipForward,
 } from "lucide-react";
-import { errorMessage } from "./api";
+import { errorMessage, reachable } from "./api";
 import type { MediaItem, Playback, PlaybackSettings } from "./types";
 import EpisodeSelector from "./EpisodeSelector";
 import {resolvePlayback} from "./playback-selection";
@@ -14,8 +14,10 @@ import {decodesDolby} from "./dolby-decoder";
 import { carModeChannel as channelOf, clearCarMode, effectiveCarMode, writeCarModeOverride, type CarModeDefault } from "./device-preferences";
 import TesPlayer from "./TesPlayer";
 import { idleRemotePlayback, type RemotePlayback } from "./remote-state";
-/** Seconds until a channel that stopped is asked for again: on the road the connection is often gone for a few minutes. */
+/** Seconds until what stopped is asked for again: on the road the connection is often gone for a few minutes. */
 const RETRY_SECONDS = [3, 5, 10, 20, 30, 30, 60, 60];
+/** While the server cannot be reached, how often it is looked for, and for how long. */
+const LOOK_MS = 1500, LOOK_FOR_MS = 15 * 60_000;
 /** After playing this long the next trouble is a new one. */
 const WELL_AGAIN_MS = 60_000;
 export default function Player({
@@ -148,19 +150,31 @@ export default function Player({
     // Progress updates must not restart the stream.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id, item.connectionId, item.playbackUrl, resolveAttempt, settings.audioTrackId, settings.qualityId, settings.subtitleTrackId]);
-  // A live channel that was playing comes back by itself once the connection does. "Try again" stays there for the impatient.
+  // What was playing comes back by itself once the connection does: a channel as it is by then, a film where it stopped.
+  // "Try again" stays there for the impatient.
   const played = useRef<{ item: string; at: number; retries: number } | null>(null);
-  const stopped = !!error && !playback && item.type === 'live' && carModeItem && played.current?.item === itemId;
+  const stopped = !!error && !playback && played.current?.item === itemId;
+  const wellAgain = () => !!played.current?.at && Date.now() - played.current.at > WELL_AGAIN_MS;
+  const keepsTrying = stopped && (wellAgain() || played.current!.retries < RETRY_SECONDS.length);
   useEffect(() => {
     const state = played.current;
     if (!stopped || !state) return;
-    if (state.at && Date.now() - state.at > WELL_AGAIN_MS) state.retries = 0;
+    if (wellAgain()) state.retries = 0;
     state.at = 0;
     if (state.retries >= RETRY_SECONDS.length) return;
-    const again = () => { state.retries++; setResolveAttempt(n => n + 1); };
-    const timer = window.setTimeout(again, RETRY_SECONDS[state.retries] * 1000);
+    const since = Date.now();
+    let timer = 0, over = false;
+    const again = () => { over = true; state.retries++; setResolveAttempt(n => n + 1); };
+    // Without a connection there is nothing to ask for, and once it is back no reason to wait.
+    const look = async (gone = false) => {
+      const there = await reachable();
+      if (over) return;
+      if (there) timer = window.setTimeout(again, gone ? 0 : RETRY_SECONDS[state.retries] * 1000);
+      else if (Date.now() - since < LOOK_FOR_MS) timer = window.setTimeout(() => void look(true), LOOK_MS);
+    };
+    void look();
     window.addEventListener('online', again, { once: true });
-    return () => { window.clearTimeout(timer); window.removeEventListener('online', again); };
+    return () => { over = true; window.clearTimeout(timer); window.removeEventListener('online', again); };
   }, [stopped]);
   return (
     <dialog
@@ -196,7 +210,7 @@ export default function Player({
               key={itemId}
               playback={playback}
               item={item}
-              resume={resumeRef.current}
+              resume={vodStart ?? resumeRef.current}
               getAudioContext={getAudioContext}
               autoStart={true}
               onRetry={()=>setResolveAttempt(n=>n+1)}
@@ -208,6 +222,8 @@ export default function Player({
               }}
               onPlaying={() => {
                 setEnded(false);
+                // From here on the place to go on from is the one on screen, not where the last jump went.
+                setVodStart(null);
                 if (played.current?.item !== itemId) played.current = { item: itemId, at: 0, retries: 0 };
                 played.current.at ||= Date.now();
               }}
@@ -224,7 +240,7 @@ export default function Player({
         {!remoteOnly&&item.type==='episode'&&<div className="player-episode-picker">{episodesLoading?<p role="status">Loading seasons and episodes…</p>:episodesError?<p className="form-error" role="alert">{episodesError}</p>:episodes.length>0&&onNext?<EpisodeSelector compact items={episodes} current={item} onSelect={onNext}/>:null}</div>}
         {error && (
           <div className="player-error" role="alert">
-            <span>{error}{remoteOnly?" Choose another title on your phone.":""}</span>{!remoteOnly&&!playback&&<button className="button ghost small" onClick={()=>setResolveAttempt(n=>n+1)}>Try again</button>}{!remoteOnly&&!playback&&carModeItem&&effectiveCarMode(carModeChannel, defaultCarMode)&&<button className="button ghost small" onClick={()=>{writeCarModeOverride(carModeChannel,'off');setResolveAttempt(n=>n+1);}}>Play native</button>}
+            <span>{error}{keepsTrying?" TesPlay keeps trying.":remoteOnly?" Choose another title on your phone.":""}</span>{!remoteOnly&&!playback&&<button className="button ghost small" onClick={()=>setResolveAttempt(n=>n+1)}>Try again</button>}{!remoteOnly&&!playback&&carModeItem&&effectiveCarMode(carModeChannel, defaultCarMode)&&<button className="button ghost small" onClick={()=>{writeCarModeOverride(carModeChannel,'off');setResolveAttempt(n=>n+1);}}>Play native</button>}
           </div>
         )}
         {!remoteOnly && <footer className={`player-footer ${ended && next ? "has-next" : ""}`}>

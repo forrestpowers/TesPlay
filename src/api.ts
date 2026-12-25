@@ -36,6 +36,12 @@ async function request(input: RequestInfo | URL, init?: RequestInit, started?: P
   return res;
 }
 
+/** Whether the server can be reached right now. A few hundred bytes, and nothing for a provider to do. */
+export function reachable(patienceMs = 3000): Promise<boolean> {
+  return tesPlayFetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(patienceMs) })
+    .then(response => response.status < 500, error => error instanceof AccessSessionExpiredError);
+}
+
 let lastMediaError: { at: number; message: Promise<string | null> } | null = null;
 /** The explanation the server gave for the most recent failed media request, if it was recent. */
 export function recentMediaError(maxAgeMs = 20_000): Promise<string | null> | null {
@@ -77,7 +83,10 @@ export async function answerOf<T>(res: Response): Promise<T> {
   if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status}).`, res.status, data.code);
   return data as T;
 }
+/** What browsers say of a request that nobody answered. */
+const UNANSWERED = /^(?:Failed to fetch|Load failed|NetworkError\b)/;
 export function errorMessage(error: unknown) {
+  if (error instanceof TypeError && UNANSWERED.test(error.message)) return "There is no connection to your server.";
   return error instanceof Error
     ? error.message
     : "Something went wrong. Please try again.";

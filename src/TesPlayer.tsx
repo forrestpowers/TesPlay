@@ -9,6 +9,7 @@ import { carModeChannel, carModeChosenByViewer, HALF_FRAME_RATE_KEY, PLAYBACK_ST
 import { readYouTubeHeight, writeYouTubeAutoHeight, writeYouTubeHeight, youtubeAutoDefault } from './playback-selection';
 import { playerViewChanged } from './player-view';
 import { createPlaybackHealth, largerSize, smallerSize, type HealthVerdict } from './playback-health';
+import { conversionEnd, mayFollow } from './conversion-end';
 import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Captions, Languages, SkipBack, SkipForward } from 'lucide-react';
 import { createTesPlayerEngine, probeMediaCapabilities } from '@canvas-stream-player/player';
 import { DEFAULT_PLAYER_POLICY } from '@canvas-stream-player/contracts';
@@ -25,6 +26,8 @@ const time = (seconds: number) => {
   return whole >= 3600 ? `${Math.floor(whole / 3600)}:${String(Math.floor(whole / 60) % 60).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}` : `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 };
 const INITIAL_MESSAGE = 'Press play to begin';
+/** A picture that stands still for this long while playing is explained. */
+const STARVED_MS = 2000;
 /**
  * What this browser can decode. Finding out asks the browser about ten codecs one after another
  * and opens a graphics and a sound context, so it is done once per page, not for every title or
@@ -118,6 +121,8 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   const [message, setMessage] = useState(INITIAL_MESSAGE);
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
+  /** Playing, but the picture stands still because nothing more has arrived. */
+  const [starved, setStarved] = useState(false);
   const retries=useRef(0), lastPosition=useRef(resume),lastDuration=useRef(0);
   const freshRetry=useRef(onRetry);freshRetry.current=onRetry;
   const [subtitleMenu,setSubtitleMenu]=useState(false),[audioMenu,setAudioMenu]=useState(false);
@@ -218,9 +223,17 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     // Dolby sound that cannot be decoded here after all: the title opens again where it is, converted by the server as it always was.
     const withoutDolby = () => {
       if (controller.signal.aborted) return;
-      refuseDolby(options.current.item);
+      // A decoder that could not be loaded says nothing about this title: every title rests for a while then.
+      if (decodesDolby(options.current.item)) refuseDolby(options.current.item);
       if (options.current.item.type === 'live') freshRetry.current();
       else vodSeek.current?.(didPlay && active ? timeline(active.getSnapshot()).positionSeconds : resumeAt);
+    };
+    // Goes on with a new conversion from the place on screen, unless this one has hardly begun.
+    const elsewhere = () => {
+      const at = active ? timeline(active.getSnapshot()).positionSeconds : 0;
+      if (!vodSeek.current || !mayFollow({ at, from: vodOffset })) return false;
+      vodSeek.current(at);
+      return true;
     };
     const dolbyDone = playDolby(options.current.item, withoutDolby);
     const task = setupQueue.current.then(async () => {
@@ -228,7 +241,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
       try {
         const dolby = decodesDolby(options.current.item);
         // The stream is looked up (a round trip to the server or more) while this browser's decoders are probed, not after.
-        const adapterReady = createTesPlayAdapter(playback, options.current.item, controller.signal, { dolby, withoutDolby });
+        const adapterReady = createTesPlayAdapter(playback, options.current.item, controller.signal, { dolby, withoutDolby, elsewhere });
         adapterReady.catch(() => { /* Reported below, after the checks that come first. */ });
         const [capabilities,preferences] = await Promise.all([browserCapabilities(),playback.defaults || api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).catch(()=>subtitlePreferences.current)]);
         subtitlePreferences.current=preferences;
@@ -266,7 +279,12 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
             setMessage(state.phase === 'stalled' ? 'Reconnecting to your stream' : state.phase === 'seeking' ? 'Finding your place' : state.phase === 'loading' ? 'Getting your stream ready' : state.phase === 'ended' ? 'Finished' : state.phase === 'paused' ? 'Paused' : INITIAL_MESSAGE);
           }
           if (event.type === 'error') error(event.error);
-          if (event.type === 'ended') { save(true); ended.current(); }
+          if (event.type === 'ended') {
+            const at = timeline(active!.getSnapshot()).positionSeconds, end = vod ? conversionEnd({ at, from: vodOffset, duration: vodDuration }) : 'over';
+            if (end === 'over') { save(true); ended.current(); }
+            else if (end === 'go-on') vodSeek.current?.(at);
+            else error(new TesPlaySourceError('This title stopped before its end. Check the connection, then try again.'));
+          }
           if (event.type === 'audio-unlock-required') { setMessage('Press play to enable sound'); setBusy(false); }
         });
         // A live channel always joins at its live edge: a position saved earlier means nothing in a new live stream.
@@ -277,13 +295,17 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     setupQueue.current = task.catch(() => {});
     const interval = window.setInterval(()=>save(), 10000);
     const health = createPlaybackHealth();
+    let still = { at: 0, position: -1 };
     const watch = window.setInterval(() => {
       if (!active || controller.signal.aborted) return;
       const state = active.getSnapshot();
+      if (state.phase !== 'playing' || state.positionSeconds !== still.position) still = { at: performance.now(), position: state.positionSeconds };
+      setStarved(performance.now() - still.at >= STARVED_MS);
       const verdict = health.observe({ at: performance.now(), phase: state.phase, positionSeconds: state.positionSeconds, renderedFrames: state.diagnostics.renderedFrames, droppedFrames: state.diagnostics.droppedFrames });
       if (verdict) adapt.current(verdict);
     }, 500);
-    const beforeLeaving = () => save(false,true);
+    // A page that is closed for good lets go of its stream: a conversion would wait for it to come back.
+    const beforeLeaving = (event: PageTransitionEvent) => { save(false,true); if (!event.persisted) controller.abort(); };
     const hidden = () => { if (document.visibilityState === 'hidden') save(); };
     const remote = (event: Event) => {
       const { command, value } = (event as CustomEvent<{ command: string; value?: number }>).detail;
@@ -305,7 +327,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('aperture:remote', remote);
     return () => {
-      save(false,true); controller.abort(); unsubscribe(); dolbyDone();
+      save(false,true); controller.abort(); unsubscribe(); dolbyDone(); setStarved(false);
       window.clearInterval(interval);
       window.clearInterval(watch);
       window.removeEventListener('pagehide', beforeLeaving);
@@ -373,12 +395,12 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
       {item.type === 'audio' && <div className="tesplayer-audio"><Radio size={48} /><span>{item.title}</span></div>}
       {!remoteOnly&&<div className="tesplayer-touch-zones"><div aria-hidden="true" onPointerUp={e=>tap('left',e.pointerType)} onDoubleClick={()=>{if(performance.now()-lastTouchSeek.current>500)skip('left');}}/><div aria-hidden="true" onPointerUp={e=>tap('right',e.pointerType)} onDoubleClick={()=>{if(performance.now()-lastTouchSeek.current>500)skip('right');}}/></div>}
       {seekFeedback&&<div key={seekFeedback.key} className={`seek-feedback ${seekFeedback.side}`} role="status">{seekFeedback.side==='right'?<><ChevronRight/><ChevronRight/><ChevronRight/></>:<><ChevronLeft/><ChevronLeft/><ChevronLeft/></>}<span>{seekFeedback.seconds} seconds</span></div>}
-      {remoteOnly ? ((busy || audioUnlockRequired || failed || snapshot?.phase==='paused')&&<div className="tesplayer-overlay">
-        {busy?<LoaderCircle className="spin" size={32}/>:audioUnlockRequired?<button className="button primary" onClick={()=>void toggle()}>Enable sound</button>:null}
-        <span role="status">{busy?message:audioUnlockRequired?'Tap once to enable picture and sound. Then use your phone.':failed?'Choose another title on your phone.':'Paused · Use your phone to resume.'}</span>
-      </div>) : (busy || snapshot?.phase !== 'playing' || showControls) && <div className="tesplayer-overlay">
-        {busy ? <LoaderCircle className="spin" size={32} /> : failed ? <><button className="button primary" onClick={() => { reportError.current('');clearMediaError();retries.current=0;freshRetry.current(); }}>Try again</button>{playback.compatibility === 'video' && <button className="button ghost" onClick={() => { reportError.current('');clearMediaError();retries.current=0;writeCarModeOverride(carModeChannel(item),'off');freshRetry.current(); }}>Play native</button>}</> : audioUnlockRequired ? <button className="button primary" onClick={() => {reveal();void toggle();}}>Enable playback on this screen</button> : <button className="tesplayer-big-play" onClick={() => {reveal();void toggle();}} aria-label={snapshot?.phase === 'playing' ? 'Pause video' : snapshot?.phase === 'ended' ? 'Play again' : 'Play video'}><SutroIcon name={snapshot?.phase==='playing'?'pause':'play'}/></button>}
-        {(snapshot?.phase!=='playing' || audioUnlockRequired)&&<span role="status">{audioUnlockRequired ? 'Your phone is ready. Tap once here to start picture and sound.' : message}</span>}
+      {remoteOnly ? ((busy || starved || audioUnlockRequired || failed || snapshot?.phase==='paused')&&<div className="tesplayer-overlay">
+        {busy||starved?<LoaderCircle className="spin" size={32}/>:audioUnlockRequired?<button className="button primary" onClick={()=>void toggle()}>Enable sound</button>:null}
+        <span role="status">{busy?message:starved?'Waiting for the connection':audioUnlockRequired?'Tap once to enable picture and sound. Then use your phone.':failed?'Choose another title on your phone.':'Paused · Use your phone to resume.'}</span>
+      </div>) : (busy || starved || snapshot?.phase !== 'playing' || showControls) && <div className="tesplayer-overlay">
+        {busy || starved ? <LoaderCircle className="spin" size={32} /> : failed ? <><button className="button primary" onClick={() => { reportError.current('');clearMediaError();retries.current=0;freshRetry.current(); }}>Try again</button>{playback.compatibility === 'video' && <button className="button ghost" onClick={() => { reportError.current('');clearMediaError();retries.current=0;writeCarModeOverride(carModeChannel(item),'off');freshRetry.current(); }}>Play native</button>}</> : audioUnlockRequired ? <button className="button primary" onClick={() => {reveal();void toggle();}}>Enable playback on this screen</button> : <button className="tesplayer-big-play" onClick={() => {reveal();void toggle();}} aria-label={snapshot?.phase === 'playing' ? 'Pause video' : snapshot?.phase === 'ended' ? 'Play again' : 'Play video'}><SutroIcon name={snapshot?.phase==='playing'?'pause':'play'}/></button>}
+        {(snapshot?.phase!=='playing' || audioUnlockRequired || starved)&&<span role="status">{audioUnlockRequired ? 'Your phone is ready. Tap once here to start picture and sound.' : starved && !busy ? 'Waiting for the connection' : message}</span>}
       </div>}
       {showStats && <PlaybackStats getSnapshot={getEngineSnapshot} />}
       {notice && <div className="tesplayer-notice" role="status">{notice}</div>}

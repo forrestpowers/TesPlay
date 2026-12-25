@@ -1,0 +1,88 @@
+// A conversion on its way to a player.
+//
+// The rest of a file can be asked for at any time. A conversion only runs forward, and starting
+// another one takes seconds. So what was sent last is kept here, and when the player's connection
+// breaks the conversion waits: the player goes on at the very byte where it stopped (see readAhead
+// in src/steady-fetch.ts), and a gap on the road that is shorter than what it had read ahead goes
+// unnoticed.
+
+/** What was sent may still be lost: in this server's buffers, in a proxy's, on the road, in the browser's. */
+const KEEP_BYTES = 24 * 1024 * 1024;
+/** How far the conversion is read ahead of the connection. */
+const AHEAD_BYTES = 2 * 1024 * 1024;
+/** How long it waits for a player that is gone. Meanwhile it holds a connection to the provider. */
+const WAIT_MS = 60_000;
+
+/**
+ * Relays `source`. `attach(from, res)` gives `res` the conversion from byte `from` on, in place of the
+ * response before, and says false when that is not possible any more. `end()` ends it, and `closed` is
+ * called once it has ended, by itself or not. `read` is called when everything has been read from the source.
+ */
+export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES, wait = WAIT_MS, read = () => {}, closed = () => {} } = {}) {
+  /** What is here: from byte `first` of the conversion up to byte `last`. */
+  let chunks = [], first = 0, last = 0;
+  /** The player's response, and up to where it was given the conversion. */
+  let res = null, sent = 0;
+  let over = false, broken = false, gone = false, timer = null;
+
+  const at = (position) => {
+    let start = first;
+    for (const chunk of chunks) { if (position < start + chunk.length) return chunk.subarray(position - start); start += chunk.length; }
+  };
+  const end = () => {
+    if (gone) return;
+    gone = true; clearTimeout(timer); chunks = [];
+    const open = res; res = null;
+    source.destroy(); open?.destroy();
+    closed();
+  };
+  const send = () => {
+    while (res && sent < last && !res.writableNeedDrain) { const chunk = at(sent); sent += chunk.length; res.write(chunk); }
+    while (chunks.length && first + chunks[0].length <= sent - keep) first += chunks.shift().length;
+    if (!over && source.isPaused() && last - sent <= ahead / 2) source.resume();
+    // Broken off, it must not look like the end of the film.
+    if (res && over && sent === last) { if (broken) res.destroy(); else res.end(); }
+  };
+  const finish = (failed) => {
+    if (over || gone) return;
+    over = true; broken = failed;
+    read(); send();
+  };
+  source.on("data", (chunk) => {
+    if (gone) return;
+    chunks.push(chunk); last += chunk.length;
+    send();
+    if (last - sent > ahead) source.pause();
+  });
+  source.once("end", () => finish(false));
+  source.on("error", () => finish(true));
+  source.once("close", () => finish(true));
+
+  return {
+    attach(from, response) {
+      if (gone || from < first || from > last || broken && from === last) return false;
+      clearTimeout(timer);
+      // The response before may not have noticed that its connection is gone.
+      const before = res, left = () => {
+        if (res !== response) return;
+        res = null;
+        timer = setTimeout(end, wait);
+        timer.unref?.();
+      };
+      res = response; sent = from;
+      before?.destroy();
+      if (response.destroyed) { left(); return true; }
+      response.on("drain", () => { if (res === response) send(); });
+      response.once("close", left);
+      // The player learns at once that it can go on, even when nothing new is there yet.
+      response.flushHeaders();
+      send();
+      return true;
+    },
+    end,
+    /** Whether the conversion is held up on this side: nothing coming is not the transcoder's silence then. */
+    get full() { return source.isPaused(); },
+    /** Whether a player is reading. */
+    get attached() { return !!res; },
+  };
+}

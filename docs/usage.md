@@ -21,6 +21,8 @@ Both devices must reach the same installation. A QR containing `localhost` or `1
 
 **Watch history** includes started and completed titles for the selected profile. Progress is checkpointed during playback, pauses and leaving the player. **Settings → Play next episode automatically** defaults on and is saved to your account. Xtream episode metadata determines the next episode across seasons, including when resumed from history. There is a five-second countdown with a **Stay here** option.
 
+When the connection goes away on the road, what has been loaded plays on. Then the player says **Waiting for the connection** and goes on by itself once it is back; a channel returns to what is on the air by then, a film to where it stopped.
+
 Existing accounts keep using the original database filename, session cookie and Docker volume name. These internal names are retained deliberately so the TesPlay rename does not create a fresh installation or sign out saved accounts.
 
 

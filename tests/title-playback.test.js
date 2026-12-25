@@ -15,10 +15,12 @@ const listen = async (t, handler) => {
   t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
   return `http://127.0.0.1:${server.address().port}`;
 };
+/** Bytes each of which can be told from its neighbours, so that none can go missing or come twice unnoticed. */
+const numbered = (size, from = 0) => { const bytes = Buffer.alloc(size); for (let i = 0; i + 4 <= size; i += 4) bytes.writeUInt32BE(from + i, i); return bytes; };
 const until = async (condition, what) => { for (let i = 0; i < 400; i++) { if (condition()) return; await delay(5); } assert.fail(what); };
 
 /** The app with a provider and a transcoder that only notes what it is asked and sends `state.sends` bytes without end. */
-async function fixture(t, { openingWaitMs } = {}) {
+async function fixture(t, { openingWaitMs, conversionWaitMs } = {}) {
   const state = { log: [], open: 0, most: 0, converting: 0, health: { ok: true, excerpts: true }, status: 200, sends: 188 * 40 };
   const provider = await listen(t, async (req, res) => {
     const bytes = FILMS[/(\d+)\.mkv$/.exec(req.url)?.[1]], start = Number(/\d+/.exec(req.headers.range)?.[0]);
@@ -35,14 +37,14 @@ async function fixture(t, { openingWaitMs } = {}) {
     state.log.push({ path: req.url, open: state.open, converting: state.converting, ...JSON.parse(text) });
     state.converting++; res.once('close', () => { state.converting--; });
     if (state.status !== 200) return res.writeHead(state.status).end(JSON.stringify({ error: 'This title could not be converted.' }));
-    res.writeHead(200, { 'Content-Type': 'video/mp2t' }).write(Buffer.alloc(state.sends, 0x47));
+    res.writeHead(200, { 'Content-Type': 'video/mp2t' }).write(numbered(state.sends)); state.more = (bytes) => res.write(bytes); state.finish = (bytes) => res.end(bytes);
   });
   const original = http.request;
   t.mock.method(http, 'request', (url, options, callback) => original(new URL((String(url).startsWith('http://203.0.113.40') ? transcoder : provider) + url.pathname), { ...options, agent: false, lookup: undefined }, callback));
   const app = express(), rows = new Map();
   app.use((req, _res, next) => { req.user = { id: 'owner' }; req.session = { id: req.headers['x-session'] || 'one' }; next(); });
   registerProviderRoutes(app, {
-    transcoderUrl: 'http://203.0.113.40:4190', transcoderToken: 'title-playback-test-token-0123456789', openingWaitMs, stars: () => [], getProfileId: () => 'p1',
+    transcoderUrl: 'http://203.0.113.40:4190', transcoderToken: 'title-playback-test-token-0123456789', openingWaitMs, conversionWaitMs, stars: () => [], getProfileId: () => 'p1',
     getConnection: () => ({ id: '1', type: 'xtream', name: 'tv', config: { url: 'http://203.0.113.10/', username: 'user', password: 'secret' } }),
     readProviderCatalog: (id, name) => rows.get(name) ?? null, writeProviderCatalog: (id, name, _fingerprint, value) => rows.set(name, structuredClone(value)), deleteProviderCatalog: (id, name) => rows.delete(name),
   }, { remoteData: async () => ({ movie_data: { container_extension: 'mkv' }, info: { duration_secs: 600 } }), innertube: null, iptvOnDemand: true });
@@ -51,7 +53,11 @@ async function fixture(t, { openingWaitMs } = {}) {
   const play = async (id, query = '', headers = {}) => { const response = await fetch(`${base}/api/playback?connectionId=1&kind=movie&itemId=${id}${query}`, { headers }); assert.equal(response.status, 200); return response.json(); };
   return { state, base, play, conversions: () => state.log.filter((entry) => entry.path === '/transcode'), rows };
 }
-const take = async (response, size) => { const reader = response.body.getReader(); let got = 0; while (got < size) got += (await reader.read()).value.length; return { got, cancel: () => reader.cancel() }; };
+const take = async (response, size) => {
+  const reader = response.body.getReader(), parts = []; let got = 0;
+  while (got < size) { const { value, done } = await reader.read(); if (done) break; parts.push(value); got += value.length; }
+  return { got, bytes: Buffer.concat(parts), cancel: () => reader.cancel() };
+};
 
 test('a film that plays as it is starts with a transcoder that never answers', async (t) => {
   const { state, base, play } = await fixture(t);
@@ -86,14 +92,41 @@ test('a conversion begins while the answer travels, from the header read here, w
   await cancel().catch(() => {});
 });
 
-test('a conversion nobody comes for ends, and one whose player leaves too', async (t) => {
-  const { state, base, play } = await fixture(t, { openingWaitMs: 300 });
+test('a conversion nobody comes for ends, and one whose player has gone after a while', async (t) => {
+  const { state, base, play } = await fixture(t, { openingWaitMs: 300, conversionWaitMs: 300 });
   await play(2, '&start=60'); await until(() => state.converting === 1, 'it begins'); await until(() => state.converting === 0, 'nobody came');
   const { url } = await play(2, '&start=60'), player = await take(await fetch(base + url), 188);
   await delay(400); assert.equal(state.converting, 1, 'it goes on for its player');
-  await player.cancel(); await until(() => state.converting === 0, 'the player left');
-  const other = await play(2, '&start=60'); await until(() => state.converting === 1, 'it begins');
-  await fetch(base + other.url, { method: 'DELETE' }); await until(() => state.converting === 0, 'the title was closed');
+  await player.cancel(); await delay(150); assert.equal(state.converting, 1, 'the player may come back'); await until(() => state.converting === 0, 'the player has gone');
+  assert.equal((await fetch(base + url, { headers: { 'X-TesPlay-From': '188' } })).status, 410);
+  const other = await play(2, '&start=60'), watching = await take(await fetch(base + other.url), 188); assert.equal(state.converting, 1);
+  await watching.cancel(); await fetch(base + other.url, { method: 'DELETE' }); await until(() => state.converting === 0, 'the title was closed');
+});
+
+test('a player whose connection broke goes on with the same conversion, at the byte where it stopped', async (t) => {
+  const { state, base, play, conversions } = await fixture(t);
+  state.sends = 400_000;
+  const { url } = await play(2, '&start=60'), before = await take(await fetch(base + url), 100_000), from = (at, headers) => fetch(base + url, { headers: { 'X-TesPlay-From': String(at), ...headers } });
+  await before.cancel(); state.more(numbered(4000, 400_000));
+  const response = await from(before.got);
+  assert.deepEqual([response.status, response.headers.get('x-tesplay-from'), response.headers.get('content-type')], [200, String(before.got), 'video/mp2t']);
+  const after = await take(response, 404_000 - before.got);
+  assert.ok(Buffer.concat([before.bytes, after.bytes]).equals(numbered(404_000))); assert.equal(conversions().length, 1);
+  // The connection before has not noticed that it is gone: the new one takes its place.
+  const third = await from(404_000); state.finish(numbered(8, 404_000));
+  assert.ok((await take(third, Infinity)).bytes.equals(numbered(8, 404_000)));
+  // The end can be heard once more, a place that is not there yet cannot.
+  assert.equal((await take(await from(404_008), Infinity)).got, 0);
+  const refused = await from(500_000); assert.equal(refused.status, 410); assert.match(refused.headers.get('cache-control'), /no-store/); assert.equal((await refused.arrayBuffer()).byteLength, 0);
+  // Opened from the beginning it is converted again.
+  await take(await fetch(base + url), 188); assert.equal(conversions().length, 2); assert.equal(state.converting, 1);
+});
+
+test('a conversion that waits for its player gives way to whatever the same browser opens next', async (t) => {
+  const { state, base, play } = await fixture(t);
+  const { url } = await play(2, '&start=60'); await (await take(await fetch(base + url), 188)).cancel(); await delay(50);
+  await play(1, '&start=0', { 'x-session': 'two' }); await delay(50); assert.equal(state.converting, 1, 'another browser is another viewer');
+  await play(1, '&start=0'); await until(() => state.converting === 0, 'the connection is needed');
 });
 
 test('a passed-through picture is asked for by its keyframe, and an older transcoder gets no header', async (t) => {

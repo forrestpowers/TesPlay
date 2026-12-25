@@ -63,6 +63,20 @@ const KEYFRAME_SNAP_MAX_SECONDS = 5;
 const MAX_FRAME_WAIT_MS = 50;
 /** TesPlay patch: how far a full audio queue drains before it is filled up again. */
 const AUDIO_REFILL_SECONDS = 0.25;
+/** TesPlay patch: how long a pause keeps the title open (see holdStill). */
+const HOLD_STILL_MS = 60_000;
+interface Still {
+  readonly operation: Operation;
+  /** Resolves when the pause ends, however it does. */
+  readonly over: Promise<void>;
+  readonly end: () => void;
+  /** Stops the sound device again when something other than the player has started it. */
+  readonly keep: () => void;
+  /** The command that is starting the sound device to play on. */
+  leaving: InvocationAuthority | null;
+  /** Reading or decoding failed meanwhile: what is open is of no use any more. */
+  broken: boolean;
+}
 /** TesPlay patch: a live channel that played on for this long has recovered. */
 const RECOVERED_AFTER_SECONDS = 30;
 /** TesPlay patch: how much live sound is collected before it is heard. */
@@ -337,6 +351,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
   private lastProgressMonotonic = 0;
   /** TesPlay patch: where the last hard recovery took place. */
   private hardRecoveryPosition = 0;
+  /** TesPlay patch: a pause that keeps the title open (see holdStill). */
+  private still: Still | null = null;
   /** Epoch milliseconds, written as text only when a snapshot is taken. */
   private lastProgressAt: number | null = null;
   private nextInvocationId = 0;
@@ -514,6 +530,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
   async unlockAudio(): Promise<void> {
     this.assertAlive();
     this.assertOperationAcceptsCommands();
+    // TesPlay patch: stopped for a pause, the sound device is not locked. Playing on starts it.
+    if (this.still) return;
     const invocation = this.createInvocation(this.operation, 'audio');
     const deadlineAt =
       this.services.now() +
@@ -864,12 +882,13 @@ export class CanvasPlayerEngine implements PlayerEngine {
   }
 
   private async play(invocation: InvocationAuthority): Promise<void> {
-    const operation = invocation.operation;
     this.ensureInvocationCurrent(invocation);
     this.assertOperationAcceptsCommands();
     if (!this.session || !this.request)
       throw new EngineFault('BAD_REQUEST', 'No media is loaded');
+    if (this.still && (await this.moveOn(invocation))) return;
     if (this.state.phase === 'playing') return;
+    const operation = invocation.operation;
     if (this.state.phase === 'ended') {
       await this.seek(this.state.seekableStartSeconds ?? 0, true, invocation);
       return;
@@ -944,7 +963,9 @@ export class CanvasPlayerEngine implements PlayerEngine {
           operation.audioEnded = true;
         }),
       );
-    const playback = Promise.all(tasks).then(() => {
+    const playback = Promise.all(tasks).then(async () => {
+      // TesPlay patch: paused in its last moment, a title ends when it is played on.
+      if (this.still?.operation === operation) await this.still.over;
       if (!this.isCurrent(operation) || this.state.phase !== 'playing') return;
       this.updatePosition();
       if (!this.state.isLive) this.finishNaturalEnd(operation);
@@ -960,7 +981,129 @@ export class CanvasPlayerEngine implements PlayerEngine {
 
   private async pause(invocation: InvocationAuthority): Promise<void> {
     this.ensureInvocationCurrent(invocation);
-    if (this.state.phase !== 'playing' && this.state.phase !== 'stalled') return;
+    if (
+      !this.still &&
+      this.state.phase !== 'playing' &&
+      this.state.phase !== 'stalled'
+    )
+      return;
+    if (await this.holdStill(invocation)) return;
+    await this.closeAtPosition(invocation);
+  }
+
+  /**
+   * TesPlay patch: at first a pause only stops the sound device, whose clock the picture follows.
+   * All that was read and decoded stays, and playing on takes no time. Opening the title again took
+   * a second or more, and a conversion, which only runs forward, had to be read from its beginning.
+   * After HOLD_STILL_MS the title is closed after all, which frees the provider's connection.
+   */
+  private async holdStill(invocation: InvocationAuthority): Promise<boolean> {
+    const context = this.audioContext;
+    if (!context || typeof context.suspend !== 'function') return false;
+    if (!this.still) {
+      if (
+        this.state.phase !== 'playing' ||
+        this.state.isLive ||
+        !invocation.operation.pipeline?.audioTrack ||
+        !this.clock.isAudioAnchored ||
+        !isAudioContextRunning(context)
+      )
+        return false;
+      this.still = this.beginStill(invocation.operation, context);
+    }
+    // Also when a command to play on was still starting the sound device.
+    this.still.leaving = null;
+    await this.withCleanupDeadline(context.suspend().catch(() => undefined));
+    this.ensureInvocationCurrent(invocation);
+    if (isAudioContextRunning(context)) {
+      this.endStill();
+      return false;
+    }
+    this.updatePosition();
+    this.state.phase = 'paused';
+    this.emitState();
+    this.ensureInvocationCurrent(invocation);
+    return true;
+  }
+
+  private beginStill(operation: Operation, context: AudioContext): Still {
+    let release = (): void => undefined;
+    const over = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const close = (): void => {
+      // A command that is under way may decide itself what becomes of the title.
+      if (operation.invocations.size > 0) timer = setTimeout(close, 5000);
+      else void this.closeStill(operation);
+    };
+    let timer = setTimeout(close, HOLD_STILL_MS);
+    const still: Still = {
+      operation,
+      over,
+      end: () => {
+        clearTimeout(timer);
+        context.removeEventListener?.('statechange', still.keep);
+        release();
+      },
+      keep: () => {
+        if (this.still === still && !still.leaving && isAudioContextRunning(context))
+          void context.suspend().catch(() => undefined);
+      },
+      leaving: null,
+      broken: false,
+    };
+    context.addEventListener?.('statechange', still.keep);
+    return still;
+  }
+
+  /** TesPlay patch: plays on after holdStill; false when the title has to be opened again. */
+  private async moveOn(invocation: InvocationAuthority): Promise<boolean> {
+    const still = this.still;
+    const context = this.audioContext;
+    if (!still || !context) return false;
+    still.leaving = invocation;
+    await this.withCleanupDeadline(context.resume().catch(() => undefined));
+    if (still.leaving === invocation) {
+      still.leaving = null;
+      // Another command has come in between: the title stands still until that one is done.
+      if (!this.isInvocationAuthoritative(invocation)) still.keep();
+    }
+    this.ensureInvocationCurrent(invocation);
+    if (this.still !== still) return false;
+    if (still.broken || !isAudioContextRunning(context)) {
+      await this.closeAtPosition(invocation);
+      return false;
+    }
+    this.endStill();
+    this.state.phase = 'playing';
+    this.state.audioUnlocked = true;
+    this.state.diagnostics.audioContextState = audioContextState(context);
+    this.lastProgressMonotonic = this.services.now();
+    this.startStateTimer(invocation.operation);
+    this.emitState();
+    this.ensureInvocationCurrent(invocation);
+    return true;
+  }
+
+  private endStill(): void {
+    this.still?.end();
+    this.still = null;
+  }
+
+  private async closeStill(operation: Operation): Promise<void> {
+    if (this.still?.operation !== operation || !this.isCurrent(operation)) return;
+    if (operation.invocations.size > 0) return;
+    const invocation = this.createInvocation(operation);
+    try {
+      await this.closeAtPosition(invocation);
+    } catch {
+      // Another command has taken over.
+    } finally {
+      this.releaseInvocation(invocation);
+    }
+  }
+
+  private async closeAtPosition(invocation: InvocationAuthority): Promise<void> {
     this.state.positionSeconds = this.clock.pause(
       this.services.now(),
       this.playheadAudioTime(),
@@ -1089,6 +1232,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
 
   private async restartAtCurrentPosition(invocation: InvocationAuthority): Promise<void> {
     this.ensureInvocationCurrent(invocation);
+    // TesPlay patch: what a pause keeps open was prepared with the setting from before.
+    if (this.still) await this.closeAtPosition(invocation);
     if (this.state.phase !== 'playing' && this.state.phase !== 'stalled') {
       this.emitState();
       this.ensureInvocationCurrent(invocation);
@@ -1355,14 +1500,11 @@ export class CanvasPlayerEngine implements PlayerEngine {
   }
 
   /**
-   * TesPlay patch: the recovery limit is for one trouble that does not go away. A channel that has
-   * played on since the last recovery is well again; three bad moments in an evening do not end it.
+   * TesPlay patch: the recovery limit is for one trouble that does not go away. What has played on
+   * since the last recovery is well again; three bad moments in an evening do not end it.
    */
   private forgetPastRecoveries(): void {
-    if (
-      this.state.isLive &&
-      this.state.positionSeconds >= this.hardRecoveryPosition + RECOVERED_AFTER_SECONDS
-    )
+    if (this.state.positionSeconds >= this.hardRecoveryPosition + RECOVERED_AFTER_SECONDS)
       this.state.diagnostics.hardRecoveryCount = 0;
   }
 
@@ -1386,7 +1528,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       this.ensureCurrent(operation);
       let input: Input;
       if (isContinuous(session)) {
-        const response = await this.fetchEndpoint(endpoint, operation);
+        const response = await this.fetchEndpoint(endpoint, session, operation);
         this.ensureCurrent(operation);
         if (!response.ok || !response.body)
           throw new EngineFault('DEMUX_FAILED', 'Continuous stream request failed', {
@@ -2113,6 +2255,10 @@ export class CanvasPlayerEngine implements PlayerEngine {
   ): Promise<number> {
     for (;;) {
       this.ensureCurrent(operation);
+      if (this.still) {
+        await this.still.over;
+        continue;
+      }
       if (
         operation.pipeline?.audioTrack &&
         !operation.audioEnded &&
@@ -2192,7 +2338,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
     start: number,
     operation: Operation,
   ): Promise<void> {
-    if (!isAudioContextRunning(this.audioContext)) {
+    if (!this.soundRuns(this.audioContext)) {
       this.state.audioUnlocked = false;
       this.state.diagnostics.audioContextState = audioContextState(this.audioContext);
       this.emit({ type: 'audio-unlock-required' });
@@ -2279,7 +2425,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
         this.ensureCurrent(operation);
         if (!pcm.samplesDecoded) continue;
         const context = this.audioContext;
-        if (!isAudioContextRunning(context))
+        if (!this.soundRuns(context))
           throw new EngineFault('AUDIO_LOCKED', 'Audio output became unavailable', {
             retryable: true,
           });
@@ -2317,7 +2463,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
     operation: Operation,
   ): void {
     const context = this.audioContext;
-    if (!isAudioContextRunning(context) || !this.isCurrent(operation)) return;
+    if (!this.soundRuns(context) || !this.isCurrent(operation)) return;
     const source = context.createBufferSource();
     this.ensureCurrent(operation);
     operation.audioNodes.add(source);
@@ -2600,6 +2746,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
 
   private fetchEndpoint(
     endpoint: PlaybackEndpoint,
+    session: PlaybackSession,
     operation: Operation,
   ): Promise<Response> {
     return this.fetchWithTimeout(
@@ -2611,7 +2758,11 @@ export class CanvasPlayerEngine implements PlayerEngine {
         headers: { Accept: endpoint.mimeType ?? '*/*' },
       },
       operation,
-      this.policy.directProbeTimeoutMs,
+      // TesPlay patch: a film that is converted can take its time to begin, as every other read
+      // through the server. A channel that does not answer is better asked for again.
+      session.isLive || endpoint.route !== 'secure-proxy'
+        ? this.policy.directProbeTimeoutMs
+        : this.policy.startupTimeoutMs.provider,
     );
   }
 
@@ -2971,6 +3122,12 @@ export class CanvasPlayerEngine implements PlayerEngine {
       this.destroyed
     )
       return;
+    // TesPlay patch: during a pause trouble only ends the hold; playing on opens the title again.
+    if (this.still?.operation === operation && !invocation) {
+      this.still.broken = true;
+      await this.closeStill(operation);
+      return;
+    }
     const failureInvocation = invocation ?? this.createInvocation(operation);
     if (
       error instanceof EngineFault &&
@@ -3242,6 +3399,11 @@ export class CanvasPlayerEngine implements PlayerEngine {
     }
     operation.nextAudioTime = 0;
     operation.lastVideoTimestamp = null;
+    // TesPlay patch: the sound device was only stopped for a pause (see holdStill).
+    if (this.still?.operation === operation) {
+      this.endStill();
+      void this.audioContext?.resume().catch(() => undefined);
+    }
     if (operation === this.operation) {
       this.state.diagnostics.videoQueueDepth = 0;
       this.state.diagnostics.audioQueueSeconds = 0;
@@ -3693,8 +3855,13 @@ export class CanvasPlayerEngine implements PlayerEngine {
     }
   }
 
+  /** TesPlay patch: held still, the sound device's clock stands, and stays the one to go by. */
+  private soundRuns(context: AudioContext | null): context is AudioContext {
+    return isAudioContextRunning(context) || (context !== null && this.still !== null);
+  }
+
   private presentationNow(): number {
-    return this.operation.pipeline?.audioTrack && isAudioContextRunning(this.audioContext)
+    return this.operation.pipeline?.audioTrack && this.soundRuns(this.audioContext)
       ? this.audioContext.currentTime
       : this.services.now() / 1000;
   }

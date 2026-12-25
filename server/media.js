@@ -12,6 +12,7 @@ import { FFMPEG_EARLY } from "./film-excerpt.js";
 import { frame, readFilmOpening } from "./film-opening.js";
 import { unpacked } from "./unpack.js";
 import { sendLiveStart } from "./live-start.js";
+import { relayConversion } from "./conversion-relay.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -486,6 +487,8 @@ export function createMediaService(ctx) {
   const resources = new Map();
   // Films, channels and videos on their way to a viewer, and when one last was.
   let relaying = 0, relayedAt = 0;
+  // The conversions on their way to players, with the browser and the account each is for.
+  const relays = new Map();
   // Accounts (by connection) that refused a second read of a film while the first was open.
   const oneAtATime = new Set();
   const socketOwners = new WeakMap();
@@ -539,6 +542,9 @@ export function createMediaService(ctx) {
     // descriptor survives a server restart without writing credentials in those items.
     if (resource.kind === "artwork" && ctx.sealMedia)
       return artworkAddress(`a_${ctx.sealMedia({ ...record, expires: null })}`, resource.url);
+    // Something else is opened in the same browser: a conversion that waits for its player gives its connection back.
+    for (const [relay, { session, connectionId }] of relays)
+      if (!relay.attached && session === req.session?.id && connectionId === connection?.id) relay.end();
     // Keep playback tickets separate from the reserved a_ artwork descriptors.
     const id = `m_${randomBytes(24).toString("base64url")}`;
     resources.set(id, record);
@@ -624,6 +630,13 @@ export function createMediaService(ctx) {
       // A player whose connection broke goes on with a new request. The old transfer may not have
       // noticed yet, and many accounts allow one at a time.
       if (item.hlsChild && req.headers["x-tesplay-resume"]) for (const stale of item.controllers) stale.abort();
+      // A film can be read in two places at once: there the request names the one it goes on with (see src/steady-fetch.ts).
+      const read = /^[\w-]{8,64}$/.exec(req.headers["x-tesplay-read"] || "")?.[0];
+      if (read) {
+        (item.transfers ??= new Map()).get(read)?.destroy();
+        item.transfers.set(read, res);
+        res.once("close", () => { if (item.transfers.get(read) === res) item.transfers.delete(read); });
+      }
       item.controllers.add(controller);
       res.once("close", () => item.controllers.delete(controller));
       if (item.kind !== "artwork") { relaying++; res.once("close", () => { relaying--; relayedAt = Date.now(); }); }
@@ -661,7 +674,25 @@ export function createMediaService(ctx) {
         if (!transcoder) throw providerError(vod ? "This title needs the transcoder, which is not configured on the server." : "Car mode needs a transcoder configured on the server.", 503);
         res.status(200).setHeader("Content-Type", "video/mp2t");
         if (req.method === "HEAD") return res.end();
+        // The player's connection broke, and the conversion has waited for it.
+        const from = vod ? /^\d{1,15}$/.exec(req.headers["x-tesplay-from"] || "")?.[0] : undefined;
+        if (from !== undefined) {
+          res.setHeader("X-TesPlay-From", from);
+          if (item.relay?.attach(Number(from), res)) return;
+          for (const name of ["X-TesPlay-From", "Content-Type"]) res.removeHeader(name);
+          return res.status(410).end();
+        }
+        // A film's conversion outlives this connection for a while (see conversion-relay.js).
+        const conversion = vod ? new AbortController() : controller, leave = () => conversion.abort();
+        if (vod) {
+          item.relay?.end();
+          item.controllers.add(conversion);
+          conversion.signal.addEventListener("abort", () => item.controllers.delete(conversion), { once: true });
+          controller.signal.addEventListener("abort", leave, { once: true });
+        }
+        const paused = vod ? () => !!item.relay?.full : undefined;
         const unavailable = (status, reason) => {
+          if (vod) conversion.abort();
           // Logged without the channel address, which carries provider credentials.
           console.warn(`${vod ? "Conversion" : "Car mode"} failed (${transcoder.host}): ${reason}`);
           // The stream's video/mp2t type is already set; label the explanation as JSON.
@@ -670,7 +701,7 @@ export function createMediaService(ctx) {
         let converted, body;
         try {
           // Asked for when the title was opened (see convertAhead), or else now.
-          ({ converted, body } = await (item.conversion?.take(controller.signal, res) ?? convert(item, controller.signal, vod ? () => res.writableNeedDrain : undefined).then((converted) => ({ converted, body: converted }))));
+          ({ converted, body } = await (item.conversion?.take(conversion.signal, paused) ?? convert(item, conversion.signal, paused).then((converted) => ({ converted, body: converted }))));
         } catch (error) {
           if (controller.signal.aborted) throw error;
           // Pangolin answers a resource that still requires its login with a redirect to the sign-in page.
@@ -695,6 +726,19 @@ export function createMediaService(ctx) {
         if (!/^video\/mp2t\b/i.test(String(converted.headers["content-type"] || ""))) {
           converted.destroy();
           return unavailable(502, `${transcoder.host} answered with a web page instead of video. Turn off the Pangolin login for that resource and check that it points at the transcoder.`);
+        }
+        if (vod) {
+          controller.signal.removeEventListener("abort", leave);
+          const relay = item.relay = relayConversion(body, {
+            wait: ctx.conversionWaitMs,
+            // The provider's connection is free again.
+            read: () => item.controllers.delete(conversion),
+            closed: () => { converted.destroy(); conversion.abort(); relays.delete(relay); if (item.relay === relay) item.relay = null; },
+          });
+          relays.set(relay, { session: req.session?.id, connectionId: item.connectionId });
+          conversion.signal.addEventListener("abort", relay.end, { once: true });
+          relay.attach(0, res);
+          return;
         }
         res.once("close", () => { converted.destroy(); body.destroy(); });
         body.once("error", () => res.destroy());
@@ -1275,6 +1319,7 @@ export function createMediaService(ctx) {
       if (!resource || resource.userId !== req.user.id || resource.profileId !== item.profileId) continue;
       for (const child of resource.children?.values() || []) pending.push(child.slice('/api/media/'.length));
       for (const active of resource.controllers || []) active.abort();
+      resource.relay?.end();
       closeIdle(resource, idle);
       resources.delete(id);
     }
@@ -1320,8 +1365,8 @@ export function createMediaService(ctx) {
     (item.controllers ??= new Set()).add(controller);
     answer?.once("close", () => { if (!answer.writableFinished) end(); });
     controller.signal.addEventListener("abort", () => { clearTimeout(timer); item.controllers.delete(controller); item.conversion = null; }, { once: true });
-    let player = null;
-    const response = convert(item, controller.signal, () => !player || player.writableNeedDrain).then((converted) => {
+    let paused = () => true;
+    const response = convert(item, controller.signal, () => paused()).then((converted) => {
       if (converted.statusCode < 400) {
         converted.once("error", (error) => body.destroy(error));
         converted.pipe(body);
@@ -1331,8 +1376,8 @@ export function createMediaService(ctx) {
     response.catch(() => {});
     body.on("error", () => {});
     item.conversion = {
-      take(signal, res) {
-        clearTimeout(timer); player = res;
+      take(signal, held) {
+        clearTimeout(timer); paused = held;
         item.conversion = null;
         signal.addEventListener("abort", end, { once: true });
         return response;
@@ -1344,6 +1389,7 @@ export function createMediaService(ctx) {
     const item = viewing.get(viewer), running = [...item?.controllers ?? []];
     viewing.delete(viewer);
     for (const controller of running) controller.abort();
+    item?.relay?.end();
     return running.length > 0;
   }
   /**

@@ -26,6 +26,7 @@ const { discoverAudioTracks } = await import(selectionUrl);
 const { createTesPlayAdapter } = await import(moduleUrl('../src/tesplayer-adapter.ts', {
   './live-start': startUrl, './live-reader': moduleUrl('../src/live-reader.ts', { './api': apiUrl }),
   './kept-files': moduleUrl('../src/kept-files.ts', { './interleaved': moduleUrl('../src/interleaved.ts'), './matroska-clusters': moduleUrl('../src/matroska-clusters.ts'), mediabunny: import.meta.resolve('mediabunny'), './api': apiUrl, './fragment-index': moduleUrl('../src/fragment-index.ts') }),
+  './steady-fetch': moduleUrl('../src/steady-fetch.ts', { './api': apiUrl }),
   './api': apiUrl, './player-preferences': preferencesUrl, './playback-selection': selectionUrl,
   '@canvas-stream-player/contracts': import.meta.resolve('@canvas-stream-player/contracts'),
   '@canvas-stream-player/player': import.meta.resolve('@canvas-stream-player/player'),
