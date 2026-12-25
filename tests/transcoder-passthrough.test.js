@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { Readable } from "node:stream";
-import { describeProbe, keyframeProbeArguments, lightEnough, liveProbeArguments, tonemapChoices, transcodeArguments, DEFAULT_PROFILE } from "../server/transcoder.js";
+import { browserBegins, describeProbe, keyframeProbeArguments, lightEnough, liveProbeArguments, tonemapChoices, transcodeArguments, DEFAULT_PROFILE } from "../server/transcoder.js";
 import { createInputRelay, createLiveProbe, createTranscoderHandler, transcoderConfig } from "../server/transcoder-service.js";
 import { planTitleConversion } from "../server/providers.js";
 
@@ -63,6 +63,11 @@ test("titles are played directly, passed through or converted, whichever does th
   assert.deepEqual(planTitleConversion(hdr, null), { height: 1080, hdr: "pq" });
   assert.deepEqual(planTitleConversion(hdr, 720), { height: 720, hdr: "pq", carModeHeight: 720 });
   assert.deepEqual(planTitleConversion({ ...ac3, video: { ...ac3.video, eightBit: false } }, null), { height: 1080 }, "10-bit H.264 is re-encoded");
+  // A picture that the browser cannot begin with at this place is made anew, whatever else would do.
+  const anew = { anew: true };
+  assert.deepEqual(planTitleConversion(light, null, anew), { height: 1080 }); assert.deepEqual(planTitleConversion(ac3, null, { ...anew, dolby: true }), { height: 1080 });
+  assert.deepEqual(planTitleConversion(light, 720, anew), { height: 720, carModeHeight: 720 }); assert.deepEqual(planTitleConversion(ac3, 720, anew), { height: 720, carModeHeight: 720 });
+  assert.deepEqual(planTitleConversion(hdr, null, anew), planTitleConversion(hdr, null)); assert.equal(planTitleConversion(null, null, anew), null);
 });
 
 test("a passed-through picture is copied, with the sound still converted", () => {
@@ -165,6 +170,29 @@ test("a live channel is inspected first: light pictures pass through, others are
   assert.deepEqual([started.splice(0), probed], [[false], 0], "TRANSCODE_PASSTHROUGH=off converts everything without inspecting");
   assert.equal(transcoderConfig({}).passthrough, true);
   assert.equal(transcoderConfig({ TRANSCODE_PASSTHROUGH: "off" }).passthrough, false);
+});
+
+test("a light picture that no browser can begin with is not passed through", async (t) => {
+  // Parts of a picture by their number: 7 the header of a full picture, 5 one that nothing looks past, 1 any other.
+  const parts = (...numbers) => Buffer.concat([packet, ...numbers.map((number) => Buffer.from([0, 0, 1, 0x60 | number, 1, 2, 3]))]);
+  assert.equal(browserBegins(parts(9, 7, 8, 5, 1)), true); assert.equal(browserBegins(parts(9, 7, 8, 1, 9, 7, 8, 5)), true);
+  assert.equal(browserBegins(parts(9, 7, 8, 6, 1)), false); assert.equal(browserBegins(parts(9, 1)), true, "no full picture has come yet"); assert.equal(browserBegins(Buffer.alloc(0)), true);
+  const started = [], transcoder = { encoder: "software", active: 0, limit: 3, start({ copyVideo }) { started.push(copyVideo); return job(true); } };
+  let head;
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, liveProbe: async () => light, request: async () => Object.assign(Readable.from([head]), { statusCode: 200, headers: { "content-type": "video/mp2t" } }) }));
+  for (head of [parts(7, 8, 5), parts(7, 8, 1)]) await (await fetch(`${base}/transcode`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ url: "http://203.0.113.5/live/u/p/1.ts" }) })).arrayBuffer();
+  assert.deepEqual(started, [true, false]);
+});
+
+test("a channel's start is inspected as soon as enough of it is there", async (t) => {
+  const tick = (ms) => { const one = Buffer.alloc(188, 0xff); one[0] = 0x47; one[3] = 0x20; one[4] = 183; one[5] = 0x10; one.writeUInt32BE(ms * 45, 6); one[10] = 0x7e; return one; };
+  const began = [], transcoder = { encoder: "software", active: 0, limit: 3, start() { return job(true); } };
+  let sent = 0;
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, liveProbe: async (head) => { began.push([head.length, performance.now() - sent]); return light; },
+    // Three seconds of a small picture at once, and nothing more for a while.
+    request: async () => { const channel = new Readable({ read() {} }); setTimeout(() => { sent = performance.now(); channel.push(tick(0)); channel.push(tick(1500)); channel.push(tick(3000)); }, 5); return Object.assign(channel, { statusCode: 200, headers: { "content-type": "video/mp2t" } }); } }));
+  await (await fetch(`${base}/transcode`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ url: "http://203.0.113.5/live/u/p/1.ts" }) })).arrayBuffer();
+  const [[size, waited]] = began; assert.equal(size, 3 * 188); assert.ok(waited < 1000, `${Math.round(waited)} ms`);
 });
 
 test("the live probe estimates the bitrate from the bytes held and the time they span", async () => {

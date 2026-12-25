@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import express from "express";
 import { createTranscoder, DEFAULT_PROFILE, detectEncoder, probeArguments, profileForHeight, transcodeArguments } from "../server/transcoder.js";
-import { createTranscoderHandler, transcoderConfig } from "../server/transcoder-service.js";
+import { createTranscoderHandler, streamClock, transcoderConfig } from "../server/transcoder-service.js";
 import { carModeTranscoder, createMediaService, requestRemote } from "../server/media.js";
 
 const run = promisify(execFile);
@@ -304,4 +304,48 @@ test("the transcoder holds the first output back so the player starts with a buf
   let total = first.value.byteLength;
   for (;;) { const { done, value } = await reader.read(); if (done) break; total += value.byteLength; }
   assert.equal(total, 188 * 10, "nothing is lost");
+});
+
+/** A packet of a stream that only says what time it is there, in milliseconds. */
+const tick = (ms) => { const packet = Buffer.alloc(188, 0xff), clock = Math.round(ms * 90); packet[0] = 0x47; packet[3] = 0x20; packet[4] = 183; packet[5] = 0x10; packet.writeUInt32BE(Math.floor(clock / 2), 6); packet[10] = (clock % 2) << 7 | 0x7e; return packet; };
+
+test("how much of a stream has come, and how unevenly, is read from its own clock", () => {
+  let time = 0; const follow = () => streamClock(() => time);
+  // Four seconds at once, then a second of it each second, and once nothing for three.
+  let clock = follow();
+  assert.deepEqual(clock(Buffer.concat([tick(70_000), tick(72_000), tick(74_000)])), { span: 4000, behind: 0 });
+  for (let i = 1; i <= 5; i++) { time += 1000; assert.deepEqual(clock(tick(74_000 + i * 1000)), { span: 4000 + i * 1000, behind: 1000 }); }
+  time += 3000; assert.deepEqual(clock(tick(82_000)), { span: 12_000, behind: 3000 });
+  time += 1000; assert.equal(clock(tick(83_000)).behind, 3000, "the worst of it counts");
+  // Pieces of any size, among packets that say nothing about the time.
+  const quiet = Buffer.alloc(188, 0xff); quiet[0] = 0x47; quiet[3] = 0x10;
+  const whole = Buffer.concat([quiet, tick(1000), quiet, tick(1500.5), quiet]);
+  for (const size of [1, 7, 188, 300]) { clock = follow(); let come; for (let at = 0; at < whole.length; at += size) come = clock(whole.subarray(at, at + size)); assert.equal(come.span, 500.5, `pieces of ${size}`); }
+  assert.deepEqual(follow()(quiet), { span: 0, behind: 0 });
+});
+
+test("a channel that comes with its last seconds starts at once when its provider is known to send evenly", async (t) => {
+  let output;
+  const transcoder = { encoder: "software", active: 0, limit: 9, start: () => { const own = output = new Readable({ read() {} }); return { output: own, stop() { own.push(null); }, exit: new Promise((resolve) => own.once("end", () => resolve({ code: 0 }))) }; } };
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, prebufferMs: 400, request: async () => Object.assign(Readable.from([Buffer.alloc(188, 0x47)]), { statusCode: 200, headers: { "content-type": "video/mp2t" } }) }));
+  /** Opens a channel whose first `ms` milliseconds come at once: how long the player waits, and what it gets then. */
+  const open = async (host, ms) => {
+    const stop = new AbortController(), response = fetch(`${base}/transcode`, { method: "POST", signal: stop.signal, headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ url: `http://${host}/live/u/p/1.ts` }) });
+    output = null; while (!output) await new Promise((resolve) => setTimeout(resolve, 2));
+    const own = output, began = performance.now(); own.push(Buffer.concat([tick(0), tick(ms)]));
+    const reader = (await response).body.getReader(), { value } = await reader.read();
+    return { waited: performance.now() - began, bytes: value.byteLength, send: (at) => own.push(tick(at)), close: () => stop.abort() };
+  };
+  const EVEN = "203.0.113.5", LUMPS = "203.0.113.6", pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  for (const host of [EVEN, LUMPS]) {
+    const first = await open(host, 5000);
+    assert.ok(first.waited >= 390, `nothing is known of this provider yet: ${Math.round(first.waited)} ms`); assert.equal(first.bytes, 2 * 188);
+    // One goes on without a pause, the other lets everybody wait for its next piece.
+    if (host === LUMPS) { first.send(30_000); await pause(1200); }
+    first.send(31_200); await pause(20); first.close();
+  }
+  const even = await open(EVEN, 1000); assert.ok(even.waited < 300, `${Math.round(even.waited)} ms`); assert.equal(even.bytes, 2 * 188); even.close();
+  const short = await open(EVEN, 300); assert.ok(short.waited >= 390, "too little to begin with"); short.close();
+  const lumps = await open(LUMPS, 1000); assert.ok(lumps.waited >= 390, "its next piece may be that far away"); lumps.close();
+  const plenty = await open(LUMPS, 2500); assert.ok(plenty.waited < 300, "more than any pause so far"); plenty.close();
 });

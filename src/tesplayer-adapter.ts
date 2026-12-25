@@ -2,13 +2,14 @@ import { PlaybackSessionSchema, type PlaybackSession, type PlayerEngineServices,
 import { MAX_HLS_PLAYLIST_BYTES, readBoundedText } from '@canvas-stream-player/player';
 import type { MediaItem, Playback } from './types';
 import { discoverAudioTracks, playbackPath } from './playback-selection';
+import { filmPictures } from './film-beginnings';
 import { keepFiles } from './kept-files';
 import { defaultPlayerPreferences, preferredLanguageTrack, preferredQuality } from './player-preferences';
 import { api, tesPlayFetch, AccessSessionExpiredError } from './api';
 import { LiveReader } from './live-reader';
 import { liveTickets } from './live-start';
 import { readAhead, steadyFetch } from './steady-fetch';
-import { ENGINE_READS, pictureKind } from './ts-picture';
+import { ENGINE_READS, NO_BEGINNING, pictureLook } from './ts-picture';
 
 const attributes = (line: string) => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g)].map((m) => [m[1], m[2] ?? m[3]]));
 /** `broke`: nobody answered, which may be different a moment later. */
@@ -72,8 +73,11 @@ type DolbySound = { dolby?: boolean; withoutDolby?: () => void };
 type Conversion = {
   /** Asked when the engine opens a conversion again: whether the player goes on with a new one instead. */
   elsewhere?: () => boolean;
-  /** Told what kind of picture this browser cannot show: whether the player has the title opened again, converted. */
-  cannotShow?: (kind: string) => boolean;
+  /**
+   * Told what kind of picture this browser cannot show, or that it has none to begin with (NO_BEGINNING), in a film
+   * at that second: whether the player has the title opened again, converted.
+   */
+  cannotShow?: (kind: string, seconds?: number) => boolean;
 };
 /** A host-side contract adapter over TesPlay's existing authenticated media URLs. */
 export async function createTesPlayAdapter(playback: Playback, item: MediaItem, signal: AbortSignal, { dolby = false, withoutDolby, elsewhere, cannotShow }: DolbySound & Conversion = {}) {
@@ -100,16 +104,22 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   let compatibilityFailure: string | undefined;
   // The media playlist `prepare` read last, for the engine's first read of it (see replayingFetch).
   let startPlaylist: PlaylistRead | undefined;
-  // What kind of picture a channel sends, read from its first bytes.
-  let kindOfPicture: string | null | undefined, lookAtPicture = item.type === 'live' && !playback.compatibility ? pictureKind() : null;
-  const looking = (response: Response) => !lookAtPicture || /mpegurl/i.test(response.headers.get('content-type') || '') || /^bytes [1-9]/.test(response.headers.get('content-range') || '') ? response : passing(response, { piece: bytes => {
-    if (!lookAtPicture) return;
-    kindOfPicture = lookAtPicture(bytes);
-    if (kindOfPicture === undefined) return;
-    lookAtPicture = null;
-    // The engine would play its sound and leave the screen dark.
-    if (kindOfPicture && !ENGINE_READS.includes(kindOfPicture)) cannotShow?.(kindOfPicture);
-  } });
+  // What kind of picture a channel sends, and whether there is one to begin with, read from its first bytes. A film
+  // whose picture is passed through by a conversion begins at the place that was asked for, or not at all.
+  let kindOfPicture: string | null | undefined, pictures = item.type === 'live' && !playback.compatibility ? pictureLook() : playback.compatibility === 'vod' ? pictureLook(0) : null;
+  const looking = (response: Response) => {
+    if (!pictures || /mpegurl/i.test(response.headers.get('content-type') || '') || /^bytes [1-9]/.test(response.headers.get('content-range') || '')) return response;
+    const read = pictures.reader();
+    return passing(response, { piece: bytes => {
+      if (!pictures) return;
+      const { kind, begins, settled } = read(bytes);
+      kindOfPicture = kind;
+      if (settled) pictures = null;
+      // The engine would play its sound and leave the screen dark.
+      if (kind && !ENGINE_READS.includes(kind)) cannotShow?.(kind);
+      else if (begins === false) cannotShow?.(NO_BEGINNING);
+    } });
+  };
   /** The engine waits, so that no error is shown until the player has closed this title and opened it anew. */
   const closing = (operationSignal: AbortSignal) => new Promise<never>((_, reject) => operationSignal.addEventListener('abort', () => reject(operationSignal.reason), { once: true }));
   // Sound that nothing here decodes is neither chosen nor offered, unless the file has no other.
@@ -284,7 +294,9 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     // After a failure the engine would read the whole conversion again, from its beginning.
     if (converting && elsewhere?.()) return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     converting = true; conversionWhole = false;
-    return readAhead(await replaying(input, init), signal, (from, signal) => tesPlayFetch(input, { credentials: 'same-origin', headers: { 'X-TesPlay-From': String(from) }, signal }), () => { conversionWhole = true; });
+    return readAhead(looking(await replaying(input, init)), signal, (from, signal) => tesPlayFetch(input, { credentials: 'same-origin', headers: { 'X-TesPlay-From': String(from) }, signal }), () => { conversionWhole = true; });
   };
-  return { session: current, services, fetch: fetchForEngine, createInput: files.createInput, readsAtOnce: files.readsAtOnce, get compatibilityFailure() { return compatibilityFailure; }, get conversionWhole() { return conversionWhole; }, get channelBrokeOff() { return channelBrokeOff; } };
+  // A film that is played as it is may have no picture to begin with but its first. The engine waits while it is opened anew.
+  const createPacketSink = ['movie', 'episode'].includes(item.type) && !playback.compatibility ? filmPictures(async seconds => { if (cannotShow?.(NO_BEGINNING, seconds)) await closing(signal); }) : undefined;
+  return { session: current, services, fetch: fetchForEngine, createInput: files.createInput, createPacketSink, readsAtOnce: files.readsAtOnce, get compatibilityFailure() { return compatibilityFailure; }, get conversionWhole() { return conversionWhole; }, get channelBrokeOff() { return channelBrokeOff; } };
 }

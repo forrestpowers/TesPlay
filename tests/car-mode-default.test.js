@@ -47,10 +47,15 @@ test('settings report car mode as available once a transcoder is configured', as
   assert.equal((await request('/api/settings')).data.carModeAvailable, true);
 });
 
-test('a channel uses its own car mode choice first, then the account default', async () => {
+/** The browser's side, as on a page that was just opened. */
+async function page() {
   const source = await readFile(new URL('../src/device-preferences.ts', import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-  const m = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'));
+  return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}#${Math.random()}`);
+}
+
+test('a channel uses its own car mode choice first, then the account default', async () => {
+  const m = await page();
   assert.equal(m.effectiveCarMode('a', undefined), null);
   assert.equal(m.effectiveCarMode('a', 'off'), null);
   assert.equal(m.effectiveCarMode('a', '720'), 720);
@@ -67,4 +72,19 @@ test('a channel uses its own car mode choice first, then the account default', a
   assert.equal(m.effectiveCarMode('a', 'off'), 720); assert.equal(m.effectiveCarMode('a', '480'), 480); assert.equal(m.effectiveCarMode('b', 'off'), null);
   m.writeCarModeOverride('a', 'off'); assert.equal(m.effectiveCarMode('a', 'off'), null);
   m.clearCarMode(); assert.equal(m.effectiveCarMode('a', 'off'), 720, 'opened again later');
+});
+
+test('which channels have to be converted is remembered in the browser, for two weeks', async (t) => {
+  const stored = new Map(), storage = globalThis.localStorage; let time = Date.now();
+  t.mock.method(Date, 'now', () => time);
+  Object.defineProperty(globalThis, 'localStorage', { value: { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) }, configurable: true });
+  t.after(() => Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true }));
+  const first = await page(); first.needsCarMode('a'); time += 86400_000; first.needsCarMode('b');
+  const next = await page(); assert.deepEqual(['a', 'b', 'c'].map((channel) => next.effectiveCarMode(channel, 'off')), [720, 720, null]);
+  time += 13.5 * 86400_000; assert.deepEqual(['a', 'b'].map((channel) => next.effectiveCarMode(channel, 'off')), [null, 720], 'also in a page that stays open');
+  assert.equal((await page()).effectiveCarMode('a', 'off'), null);
+  // Not without end, and not at all where a browser keeps nothing.
+  for (let i = 0; i < 300; i++) next.needsCarMode(`channel ${i}`);
+  assert.equal(JSON.parse(stored.get(next.NEEDS_CAR_MODE_KEY)).length, 200); assert.equal((await page()).effectiveCarMode('channel 299', 'off'), 720);
+  for (const odd of ['{', '7', '[7]', '[["a"]]', '[[1,2]]']) { stored.set(next.NEEDS_CAR_MODE_KEY, odd); const other = await page(); assert.equal(other.effectiveCarMode('a', 'off'), null, odd); other.needsCarMode('a'); assert.equal(other.effectiveCarMode('a', 'off'), 720); }
 });

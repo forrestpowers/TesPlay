@@ -17,3 +17,7 @@ Generated with FFmpeg: `-f lavfi -i "aevalsrc=exprs='0.12*sin(2*PI*500*t)|0.12*s
 `dolby-tracks.mka` is a generated 0.2-second Matroska file of a 300 Hz tone with three sound tracks: E-AC-3 "English", DTS "English DTS" (the default) and AAC "Commentary" in French. It contains no third-party media. It verifies which track is chosen and offered with and without the Dolby decoder.
 
 Generated with FFmpeg: `-f lavfi -i "sine=f=300:r=48000:d=0.2" -map 0:a -map 0:a -map 0:a -c:a:0 eac3 -ac:a:0 1 -b:a:0 64k -c:a:1 dca -strict -2 -ac:a:1 2 -b:a:1 384k -c:a:2 aac -ac:a:2 1 -b:a:2 32k -bitexact`, with `-metadata:s:a:N language=… title=…` and `-disposition:a:N` for the names and the default.
+
+`begins-anywhere.mkv` and `begins-once.mkv` are generated 12-second Matroska films without sound (64x36 H.264 at 12 pictures a second, FFmpeg's `testsrc2` pattern) with a full picture in the index every second. In the first, a browser can begin at each of them. In the second, only at the first: some pictures behind the others still look back past them. They contain no third-party media. They verify that a film with nothing near to begin with is noticed after a few places, not after all of them.
+
+Generated with FFmpeg: `-f lavfi -i "testsrc2=s=64x36:r=12" -t 12 -an -c:v libx264 -preset veryslow -crf 45 -pix_fmt yuv420p -x264-params "open-gop=0:keyint=12:min-keyint=12:bframes=2:scenecut=0:info=0" -bitexact -map_metadata -1` (and `open-gop=1`).

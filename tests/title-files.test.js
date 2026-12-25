@@ -118,3 +118,33 @@ test('a passed-through picture starts on a keyframe, from the index here or else
   assert.ok(bare.take().includes('keyframe?'));
   assert.deepEqual((await bare.titles.place(bare.title(), copy, 0, {})).start, 0);
 });
+
+test('a film that a browser could not begin with part way is converted there, on every screen and after a restart', async () => {
+  let at = 1_000_000;
+  const now = () => at, bytes = film(AVC, RECORDS.h264, 'A_AC3'), copy = { height: 1080, copyVideo: true }, whole = { height: 1080 };
+  /** What is done when the film is opened at this second. */
+  const from = (second) => (probe, { convertFrom = Infinity } = {}) => planTitleConversion(probe, null, { anew: second >= convertFrom });
+  const first = fixture({ bytes, now }), subject = first.title(), opened = async ({ titles }, second) => (await titles.decide(subject, from(second), {})).plan;
+  // The player says so while the film's index is still being read here: that reading does not bring back what was known before.
+  Object.defineProperty(first.media, 'slow', { get: () => delay(20) });
+  assert.deepEqual(await opened(first, 600), copy);
+  first.titles.convertFrom(subject, 1); assert.equal(first.titles.recall(subject).searched, false);
+  assert.deepEqual(await opened(first, 600), whole); await first.titles.place(subject, whole, 600, {});
+  assert.deepEqual([first.titles.recall(subject).searched, first.titles.recall(subject).convertFrom], [true, 1]); assert.deepEqual(await opened(first, 0), copy, 'its start is as good as in any film');
+  const later = (more) => { const next = fixture({ bytes, rows: first.rows, now, ...more }); subject.failed = () => next.titles.forget(subject); return next; }, next = later();
+  assert.deepEqual([await opened(next, 600), await opened(next, 0)], [whole, copy]); assert.ok(!next.take().includes('read'));
+  // Not even its start will do, says another screen. The first one still knows no better.
+  next.titles.convertFrom(subject, 0); next.titles.convertFrom(subject, 1); assert.deepEqual(await opened(later(), 0), whole);
+  // Said before anything was known of the film.
+  const fresh = fixture({ bytes, now }); fresh.titles.convertFrom(subject, 1); assert.deepEqual([await opened(fresh, 600), await opened(fresh, 0)], [whole, copy]);
+  at += 15 * 86400_000; assert.deepEqual(await opened(next, 600), copy, 'it is tried again after two weeks');
+});
+
+test('another file in a film\'s place is not taken for the one that had to be converted', async () => {
+  const from = (probe, { convertFrom = Infinity } = {}) => planTitleConversion(probe, null, { anew: 0 >= convertFrom });
+  const { media, titles, title } = fixture({ bytes: film(AVC, RECORDS.h264) }), subject = title();
+  await (await titles.decide(subject, from, {})).opening.index; titles.convertFrom(subject, 1); assert.equal(titles.recall(subject).convertFrom, 1);
+  await (await titles.decide(subject, from, {})).opening.index; assert.equal(titles.recall(subject).convertFrom, 1);
+  media.bytes = Buffer.concat([media.bytes, Buffer.alloc(5000)]);
+  await (await titles.decide(subject, from, {})).opening.index; assert.equal(titles.recall(subject).convertFrom, undefined);
+});

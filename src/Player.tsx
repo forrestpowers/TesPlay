@@ -11,6 +11,7 @@ import type { MediaItem, Playback, PlaybackSettings } from "./types";
 import EpisodeSelector from "./EpisodeSelector";
 import {resolvePlayback} from "./playback-selection";
 import {decodesDolby} from "./dolby-decoder";
+import {convertFrom} from "./film-beginnings";
 import { carModeChannel as channelOf, carModePlays, clearCarMode, effectiveCarMode, leaveFailedCarMode, writeCarModeOverride, type CarModeDefault } from "./device-preferences";
 import TesPlayer, { type Kept } from "./TesPlayer";
 import { idleRemotePlayback, type RemotePlayback } from "./remote-state";
@@ -170,7 +171,7 @@ export default function Player({
       try {
         // Car mode is a per-device choice for live IPTV; the server ignores it without a transcoder.
         const carMode = carModeItem ? effectiveCarMode(carModeChannel, defaultCarMode) : null;
-        const p = await resolvePlayback(item,{...settings,...(carMode?{carMode}:{}),...(convertible?{vodStart:jumped ?? resumeRef.current ?? 0,dolby:decodesDolby(item)}:{}),again},controller.signal);
+        const p = await resolvePlayback(item,{...settings,...(carMode?{carMode}:{}),...(convertible?{vodStart:jumped ?? resumeRef.current ?? 0,dolby:decodesDolby(item),convertFrom:convertFrom(item)}:{}),again},controller.signal);
         if (!dead&&!resumeLoaded.current) {
           if (settings.startOver) resumeRef.current=0;
           resumeLoaded.current=true;

@@ -25,8 +25,9 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
   const within = (promise) => Promise.race([promise, delay(waitMs, null, { ref: false })]);
 
   /**
-   * What is known of a title's file, or null: `{ extension, duration, probe, complete, size, map, searched, asked }`.
+   * What is known of a title's file, or null: `{ extension, duration, probe, complete, size, map, searched, asked, convertFrom }`.
    * `searched` says that `map` has the film's index, if there is one; `asked` that the transcoder made `probe`.
+   * `convertFrom` is there when a browser could not begin with the film's own picture: from that second on.
    */
   function recall(title) {
     let facts = known.get(title.key);
@@ -37,7 +38,10 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
     return facts && now() - facts.at < KEEP_MS ? facts : null;
   }
   function remember(title, facts, { save = true } = {}) {
-    const record = { ...facts, doubted: undefined, extension: title.extension, duration: title.duration, at: now(), saved: save };
+    // What a player has found out about this file stays, also when a reading that began before that ends after it.
+    const before = recall(title), another = before?.size && facts.size && before.size !== facts.size;
+    const told = [facts.convertFrom, another ? undefined : before?.convertFrom].filter((second) => second !== undefined);
+    const record = { ...facts, convertFrom: told.length ? Math.min(...told) : undefined, doubted: undefined, extension: title.extension, duration: title.duration, at: now(), saved: save };
     known.delete(title.key); known.set(title.key, record);
     if (known.size > KEEP_TITLES) known.delete(known.keys().next().value);
     if (save) try { store.writeProviderCatalog?.(title.connectionId, title.name, title.fingerprint, { ...record, map: packMap(record.map) }); } catch { /* It is read again next time. */ }
@@ -48,6 +52,11 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
     const facts = recall(title);
     if (!facts || facts.doubted) return false;
     return facts.doubted = true;
+  }
+  /** A browser could not begin with this film's own picture: 0 at all, 1 anywhere but at its start. */
+  function convertFrom(title, second) {
+    const facts = recall(title);
+    if (!(facts?.convertFrom <= second)) remember(title, { ...facts, convertFrom: second });
   }
   function forget(title) {
     known.set(title.key, null);
@@ -79,7 +88,7 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
   }
 
   /**
-   * Decides how a title plays. `plan(probe)` says what is to be done with a file like that: null or
+   * Decides how a title plays. `plan(probe, facts)` says what is to be done with a file like that: null or
    * `{ direct }` to play it as it is. Resolves `{ probe, plan, opening }`; `opening` is the reading of the
    * index that a film played as it is goes on with (see openFilm).
    */
@@ -97,7 +106,7 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
       // Without the transcoder there is nothing to choose, so no need to wait for the header either.
       if (facts === OFF) { facts = null; return direct(null); }
     }
-    let chosen = facts && plan(facts.probe);
+    let chosen = facts && plan(facts.probe, facts);
     if (facts && (!chosen || chosen.direct)) return direct(chosen);
     const { up } = await media.transcoderState();
     // Without the transcoder a title plays as it is, on the screens that can.
@@ -106,7 +115,7 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
     await reading?.opening.close();
     const probe = await media.probeTitle(title.url).catch(() => null);
     if (probe) facts = remember(title, { size: null, map: null, searched: false, ...facts, probe, complete: true, asked: true });
-    chosen = plan(probe);
+    chosen = plan(probe, facts ?? undefined);
     own = null;
     return !chosen || chosen.direct ? direct(chosen) : { probe, plan: chosen };
   }
@@ -131,5 +140,5 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
     const excerpt = excerpts ? filmExcerpt(map, start > 0 ? start + origin : 0, { keyframe: !!plan.copyVideo }) : null;
     return { start, input: excerpt ? { head: excerpt.head.toString("base64"), from: excerpt.from, size: facts.size, origin } : null };
   }
-  return { recall, doubt, forget, decide, place };
+  return { recall, doubt, forget, convertFrom, decide, place };
 }

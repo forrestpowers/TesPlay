@@ -46,6 +46,7 @@ async function mount(item = { id: 'fixture', type: 'video', title: 'Playback reg
     },
     './playback-selection': { async resolvePlayback(title, settings) { resolved.push(title.id); asked.push(settings); if (network.silent-- > 0) throw new TypeError('Failed to fetch'); if (network.taken) throw new ApiError('Another screen started watching.', 409, 'stream-taken'); return { url: '/api/media/fixture', type: 'video' }; } },
     './dolby-decoder': { decodesDolby: () => false },
+    './film-beginnings': { convertFrom: () => undefined },
     './TesPlayer': { default: TesPlayerStub },
     './EpisodeSelector': { default: () => null },
     './remote-state': { idleRemotePlayback: {} },

@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { createInputRelay } from "./input-relay.js";
 import { requestRemote, validateRemoteUrl } from "./media.js";
-import { createTranscoder, describeProbe, detectEncoder, DEFAULT_PROFILE, fileProbeArguments, keyframeProbeArguments, lightEnough, liveProbeArguments, profileForHeight, tonemapChoices } from "./transcoder.js";
+import { browserBegins, createTranscoder, describeProbe, detectEncoder, DEFAULT_PROFILE, fileProbeArguments, keyframeProbeArguments, lightEnough, liveProbeArguments, profileForHeight, tonemapChoices } from "./transcoder.js";
 
 // TesPlay transcoder: a small service for a machine with a GPU (for example an
 // Intel mini PC). For car mode, TesPlay posts a live channel's address; this
@@ -21,6 +21,8 @@ const FIRST_BYTES_MS = 30_000;
 // its picture can be passed through: this much of it, or this long after it begins.
 const LIVE_PROBE_BYTES = 1024 * 1024;
 const LIVE_PROBE_MS = 2500;
+/** So much of a channel shows how evenly its provider sends. */
+const LEARN_MS = 20_000;
 // A channel whose picture could not be passed through is converted for a while.
 const NO_COPY_MS = 10 * 60_000;
 const number = (value, fallback, min, max) => {
@@ -121,10 +123,37 @@ export function createLiveProbe({ ffprobe = "ffprobe", run = execFile } = {}) {
   });
 }
 
-/** Collects the start of a stream: up to `bytes`, or what arrives within `ms` of its first byte. */
+/**
+ * Follows a live transport stream by the clock that it carries. After each piece it tells how many milliseconds of the
+ * stream have come (`span`), and how far they have fallen behind the time that went by, at the worst, since they were
+ * furthest ahead of it (`behind`). A player that starts with more than that in hand never runs out.
+ */
+export function streamClock(now = () => performance.now()) {
+  let rest = Buffer.alloc(0), first = null, last = null, span = 0, ahead = -Infinity, behind = 0;
+  return (chunk) => {
+    const data = rest.length ? Buffer.concat([rest, chunk]) : chunk, time = now();
+    behind = Math.max(behind, ahead - (span - time));
+    let at = 0;
+    for (; at + 188 <= data.length; at += 188) {
+      // The clock is in the extra part of some packets: 33 bits, 90 to a millisecond.
+      if (data[at] !== 0x47 || !(data[at + 3] & 0x20) || data[at + 4] < 7 || !(data[at + 5] & 0x10)) continue;
+      last = data.readUInt32BE(at + 6) * 2 + (data[at + 10] >> 7);
+      first ??= last;
+    }
+    rest = data.subarray(at);
+    if (first !== null) span = (last - first) / 90;
+    ahead = Math.max(ahead, span - time);
+    return { span, behind };
+  };
+}
+
+/**
+ * Collects the start of a stream: up to `bytes`, or `ms` of it. Those take as long to arrive, unless the provider sends
+ * a channel's last seconds at once.
+ */
 function readHead(stream, bytes, ms, signal) {
   return new Promise((resolve) => {
-    const chunks = [];
+    const chunks = [], clock = streamClock();
     let size = 0, timer;
     const done = () => {
       clearTimeout(timer);
@@ -135,7 +164,7 @@ function readHead(stream, bytes, ms, signal) {
     const onData = (chunk) => {
       chunks.push(chunk); size += chunk.length;
       timer ??= setTimeout(done, ms);
-      if (size >= bytes) done();
+      if (clock(chunk).span >= ms || size >= bytes) done();
     };
     stream.on("data", onData); stream.once("end", done); stream.once("error", done);
     signal?.addEventListener("abort", done, { once: true });
@@ -147,6 +176,8 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
     if (res.headersSent) return res.destroy();
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
   };
+  // How far each provider's channels have fallen behind of late, by its address (see streamClock).
+  const uneven = new Map();
   // Channels whose picture failed to pass through recently, by address digest.
   const noCopy = new Map();
   const copyAllowed = (url) => {
@@ -275,7 +306,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
         if (passthrough && liveProbe && copyAllowed(source.toString())) {
           const head = await readHead(upstream, LIVE_PROBE_BYTES, LIVE_PROBE_MS, controller.signal);
           if (controller.signal.aborted) { upstream.destroy(); return; }
-          copyVideo = lightEnough(head.length ? await liveProbe(head) : null, sized.height, profile);
+          copyVideo = browserBegins(head) && lightEnough(head.length ? await liveProbe(head) : null, sized.height, profile);
           input = new PassThrough();
           input.once("close", () => upstream.destroy());
           upstream.once("error", (error) => input.destroy(error));
@@ -288,8 +319,12 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       }
       // A live conversion arrives in real time, so the player can only stay as
       // far ahead as it starts. Hold the first seconds and send them at once.
-      // A file converts faster than real time and needs no head start.
+      // Many providers send a channel's last seconds as soon as it is opened, so
+      // those are there much sooner. That is enough where the rest is known to
+      // follow evenly. Where it comes in lumps, only waiting gives a head start.
+      // A file converts faster than real time and needs none.
       let held = prebufferMs > 0 && !vod ? [] : null;
+      const clock = held && streamClock(), enough = Math.max(prebufferMs, uneven.get(source.host) + prebufferMs / 2);
       let holdTimer;
       const release = () => {
         clearTimeout(holdTimer);
@@ -300,9 +335,12 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       job.output.on("data", (chunk) => {
         sent += chunk.length;
         if (!res.headersSent) res.writeHead(200, { "content-type": "video/mp2t", "cache-control": "no-store", ...(changed ? { "x-tesplay-replaced": "1" } : {}) });
+        const come = clock?.(chunk);
+        if (come?.span >= LEARN_MS) uneven.set(source.host, come.behind);
         if (held) {
           held.push(chunk);
           holdTimer ??= setTimeout(release, prebufferMs);
+          if (come.span >= enough) release();
           return;
         }
         if (!res.write(chunk)) {

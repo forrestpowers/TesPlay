@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
+import {ALL_FORMATS,BufferSource,Input} from 'mediabunny';
+import {FULL,shown,TABLES,TRUE} from './fixtures/ts-pictures.js';
 function moduleUrl(path,replacements={}){
   let code=ts.transpileModule(readFileSync(new URL(path,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText;
   for(const [name,url] of Object.entries(replacements))code=code.replaceAll(`'${name}'`,`'${url}'`).replaceAll(`"${name}"`,`"${url}"`);
@@ -13,7 +15,7 @@ const {defaultPlaybackSettings,preferredSubtitleTrack}=await import(preferencesU
 const startUrl=moduleUrl('../src/live-start.ts',{'./api':apiUrl});
 const selectionUrl=moduleUrl('../src/playback-selection.ts',{'./live-start':startUrl,'./api':apiUrl,'./player-preferences':preferencesUrl,mediabunny:import.meta.resolve('mediabunny')});
 const {playbackPath,resolvePlayback}=await import(selectionUrl);
-const adapterUrl=moduleUrl('../src/tesplayer-adapter.ts',{'./live-start':startUrl,'./ts-picture':moduleUrl('../src/ts-picture.ts'),'./steady-fetch':moduleUrl('../src/steady-fetch.ts',{'./api':apiUrl}),'./live-reader':moduleUrl('../src/live-reader.ts',{'./api':apiUrl}),'./kept-files':moduleUrl('../src/kept-files.ts',{'./interleaved':moduleUrl('../src/interleaved.ts'),'./matroska-clusters':moduleUrl('../src/matroska-clusters.ts'),mediabunny:import.meta.resolve('mediabunny'),'./api':apiUrl,'./fragment-index':moduleUrl('../src/fragment-index.ts')}),'./api':apiUrl,'./player-preferences':preferencesUrl,'./playback-selection':selectionUrl,'@canvas-stream-player/contracts':import.meta.resolve('@canvas-stream-player/contracts'),'@canvas-stream-player/player':import.meta.resolve('@canvas-stream-player/player')});
+const adapterUrl=moduleUrl('../src/tesplayer-adapter.ts',{'./live-start':startUrl,'./ts-picture':moduleUrl('../src/ts-picture.ts'),'./film-beginnings':moduleUrl('../src/film-beginnings.ts',{mediabunny:import.meta.resolve('mediabunny'),'./types':moduleUrl('../src/types.ts')}),'./steady-fetch':moduleUrl('../src/steady-fetch.ts',{'./api':apiUrl}),'./live-reader':moduleUrl('../src/live-reader.ts',{'./api':apiUrl}),'./kept-files':moduleUrl('../src/kept-files.ts',{'./interleaved':moduleUrl('../src/interleaved.ts'),'./matroska-clusters':moduleUrl('../src/matroska-clusters.ts'),mediabunny:import.meta.resolve('mediabunny'),'./api':apiUrl,'./fragment-index':moduleUrl('../src/fragment-index.ts')}),'./api':apiUrl,'./player-preferences':preferencesUrl,'./playback-selection':selectionUrl,'@canvas-stream-player/contracts':import.meta.resolve('@canvas-stream-player/contracts'),'@canvas-stream-player/player':import.meta.resolve('@canvas-stream-player/player')});
 const {createTesPlayAdapter,replayingFetch,PLAYLIST_REPLAY_MS}=await import(adapterUrl);
 
 test('the server is asked only for what it uses; track and quality choices stay in the player',()=>{
@@ -180,6 +182,36 @@ test('a channel with a picture the browser cannot show is opened again, converte
   const plain=await open(false);await read(plain);await assert.rejects(request(plain,lifetime.signal),/cannot show the picture of this channel \(HEVC\)\./);assert.match(plain.compatibilityFailure,/\(HEVC\)/);told.length=0;
   // One that is converted already, and a film, are not looked at.
   kind=2;await read(await open(true,{},{compatibility:'video'}));await read(await open(true,{type:'movie'}));assert.deepEqual(told,[]);
+});
+
+test('a channel or film without a picture to begin with is opened anew, converted',async t=>{
+  const oldFetch=globalThis.fetch,oldLocation=globalThis.location,oldNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+  globalThis.location={origin:'https://tesplay.test',href:'https://tesplay.test/'};
+  // Which full pictures one can begin with depends on the browser. This is Chrome or a relative of it.
+  Object.defineProperty(globalThis,'navigator',{value:{userAgent:'Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0.0.0 Safari/537.36'},configurable:true});
+  t.after(()=>{globalThis.fetch=oldFetch;Object.defineProperty(globalThis,'navigator',oldNavigator);if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;});
+  const lifetime=new AbortController();t.after(()=>lifetime.abort());
+  let pictures=[];
+  globalThis.fetch=async(input,init)=>init?.method==='DELETE'?Response.json({ok:true}):new Response(Buffer.concat([TABLES,...pictures]),{headers:{'Content-Type':'video/mp2t'}});
+  const told=[],address='https://tesplay.test/api/media/m_one',open=(item,playback={},takes=true)=>createTesPlayAdapter({type:'video',streamKind:'continuous-ts',url:'/api/media/m_one',carMode:true,...playback},{id:'7',source:'fixture',...item},lifetime.signal,{cannotShow:(...said)=>{told.push(said);return takes;}});
+  const read=async adapter=>Buffer.from(await (await adapter.fetch(address)).arrayBuffer()).length;
+  // A channel is watched for a while: it may be joined long before its next picture to begin with.
+  const channel=sort=>Array.from({length:12},(_,second)=>shown(second,sort(second)));
+  pictures=channel(second=>second===3?TRUE:FULL);assert.ok(await read(await open({type:'live'}))>12*188);assert.deepEqual(told,[]);
+  pictures=channel(()=>FULL);await read(await open({type:'live'}));assert.deepEqual(told.splice(0),[['no beginning']],'said once');
+  await read(await open({type:'live'},{compatibility:'video'}));assert.deepEqual(told,[],'one that is converted already is as the converter makes it');
+  // A film whose picture is passed through starts with one, or never.
+  const converted={compatibility:'vod',durationSeconds:600,startSeconds:300};
+  pictures=[shown(0,TRUE),shown(1,FULL)];await read(await open({type:'movie'},converted));assert.deepEqual(told,[]);
+  pictures=channel(second=>second?TRUE:FULL);await read(await open({type:'episode'},converted));assert.deepEqual(told.splice(0),[['no beginning']]);
+  // The engine reads a film that is played as it is by itself, and is kept waiting while that is opened anew.
+  const input=new Input({formats:ALL_FORMATS,source:new BufferSource(readFileSync(new URL('./fixtures/begins-once.mkv',import.meta.url)))}),track=await input.getPrimaryVideoTrack();t.after(()=>input.dispose());
+  const film={type:'video',streamKind:'direct-file'},at=async(adapter,second)=>(await adapter.createPacketSink(track).getKeyPacket(second,{verifyKeyPackets:true})).timestamp;
+  assert.equal(await at(await open({type:'movie'},film),1.5),0);assert.deepEqual(told,[]);
+  const waiting=at(await open({type:'movie'},film),9.5);waiting.catch(()=>{});assert.equal(await Promise.race([waiting,new Promise(resolve=>setTimeout(resolve,50,'waiting'))]),'waiting');assert.deepEqual(told.splice(0),[['no beginning',9.5]]);
+  assert.equal(await at(await open({type:'movie'},film,false),9.5),0,'nobody converts it');assert.deepEqual(told.splice(0),[['no beginning',9.5]]);
+  assert.equal((await open({type:'live'})).createPacketSink,undefined);assert.equal((await open({type:'movie'},converted)).createPacketSink,undefined);
+  lifetime.abort();await assert.rejects(waiting);
 });
 
 test('a playlist read is replayed only while the server would have sent the same copy',async()=>{

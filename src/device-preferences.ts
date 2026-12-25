@@ -30,12 +30,27 @@ export function carModePlays(channel: string): void { if (carModeOverride?.chann
 export function leaveFailedCarMode(channel: string): void {
   if (carModeOverride?.channel === channel && carModeOverride.automatic && !carModeOverride.played) writeCarModeOverride(channel, 'off');
 }
-/** Channels with a picture this browser has no decoder for. Converted they play; it is found out once while the page is open. */
-const undecodable = new Set<string>();
-export function needsCarMode(channel: string): void { undecodable.add(channel); }
+/**
+ * Channels whose picture this browser cannot show, or cannot begin with. Converted they play. Finding that out takes
+ * some seconds, so it is remembered in the browser, and tried again after two weeks: a channel may change.
+ */
+export const NEEDS_CAR_MODE_KEY = 'tesplay.needsCarMode';
+const NEEDS_CAR_MODE_MS = 14 * 86400_000, MOST_CHANNELS = 200;
+let undecodable: Map<string, number> | null = null;
+function converted(): Map<string, number> {
+  if (undecodable) return undecodable;
+  undecodable = new Map();
+  try { for (const [channel, until] of JSON.parse(localStorage.getItem(NEEDS_CAR_MODE_KEY) || '[]')) if (typeof channel === 'string' && until > Date.now()) undecodable.set(channel, until); } catch { /* Nothing stored, or nothing that can be read. */ }
+  return undecodable;
+}
+export function needsCarMode(channel: string): void {
+  const channels = converted();
+  channels.delete(channel); channels.set(channel, Date.now() + NEEDS_CAR_MODE_MS);
+  try { localStorage.setItem(NEEDS_CAR_MODE_KEY, JSON.stringify([...channels].slice(-MOST_CHANNELS))); } catch { /* Private browsing: known until the page is closed. */ }
+}
 /** The size to request for this channel: its own choice first, then the account default. */
 export function effectiveCarMode(channel: string, accountDefault?: CarModeDefault): CarModeHeight | null {
-  const choice = readCarModeOverride(channel) ?? (accountDefault === '720' ? 720 : accountDefault === '480' ? 480 : undecodable.has(channel) ? 720 : 'off');
+  const choice = readCarModeOverride(channel) ?? (accountDefault === '720' ? 720 : accountDefault === '480' ? 480 : (converted().get(channel) ?? 0) > Date.now() ? 720 : 'off');
   return choice === 'off' ? null : choice;
 }
 /** The identity car mode is tied to: one channel of one connection. */

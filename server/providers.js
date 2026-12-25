@@ -64,17 +64,20 @@ export function titleNeedsConversion(probe, { dolby = false } = {}) {
  * alone is in the way, or one already light enough for the car mode size, has
  * its picture passed through (`copyVideo`), or plays directly (`direct`) when
  * its sound is fine too. HDR titles have their colours converted (`hdr`).
+ *
+ * `anew`: the browser cannot begin with the title's own picture at this place, so nothing but
+ * converting it will do.
  */
-export function planTitleConversion(probe, carHeight = null, { dolby = false } = {}) {
+export function planTitleConversion(probe, carHeight = null, { dolby = false, anew = false } = {}) {
   const video = probe?.video;
   if (!video) return null;
   const needed = titleNeedsConversion(probe, { dolby });
   const converting = { ...(video.fps > 31 ? { fps: 30 } : {}), ...(video.hdr ? { hdr: video.hdr } : {}) };
   if (!carHeight) {
-    if (!needed) return null;
-    return video.codec === "h264" && video.eightBit ? { height: 1080, copyVideo: true } : { height: 1080, ...converting };
+    if (!needed && !anew) return null;
+    return video.codec === "h264" && video.eightBit && !anew ? { height: 1080, copyVideo: true } : { height: 1080, ...converting };
   }
-  if (lightEnough(probe, carHeight))
+  if (!anew && lightEnough(probe, carHeight))
     return needed ? { height: carHeight, copyVideo: true, carModeHeight: carHeight } : { direct: true, carModeHeight: carHeight };
   return { height: carHeight, ...converting, carModeHeight: carHeight };
 }
@@ -801,14 +804,15 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
           // The same title in the same browser: this playback follows another, and takes its provider connection.
           const viewer = createHash("sha256").update([req.session?.id, ctx.getProfileId(req), title.key].join("\0")).digest("base64url");
           if (req.query.start !== undefined) media.endConversion(viewer);
-          const { probe, plan, opening } = await titles.decide(title, (probe) => planTitleConversion(probe, titleCarHeight, { dolby: req.query.sound === "dolby" }), { fromStart: film?.fromStart, answer: res });
+          if (["0", "1"].includes(req.query.convertFrom)) titles.convertFrom(title, Number(req.query.convertFrom));
+          const begins = Math.max(0, Math.floor(Number(req.query.start) || 0));
+          const { probe, plan, opening } = await titles.decide(title, (probe, { convertFrom = Infinity } = {}) => planTitleConversion(probe, titleCarHeight, { dolby: req.query.sound === "dolby", anew: begins >= convertFrom }), { fromStart: film?.fromStart, answer: res });
           if (film) Object.assign(film, { opening, failed: title.failed });
           // Already light enough for car mode, sound included: it plays as it is.
           if (plan?.direct) titleDirect = { carModeHeight: plan.carModeHeight, carModeDirect: true };
           else if (plan) {
             const durationSeconds = probe.durationSeconds || (titleSource.duration > 0 ? Math.round(titleSource.duration) : null);
-            const requested = Math.max(0, Math.floor(Number(req.query.start) || 0));
-            const wanted = durationSeconds ? Math.min(requested, Math.max(0, durationSeconds - 5)) : requested;
+            const wanted = durationSeconds ? Math.min(begins, Math.max(0, durationSeconds - 5)) : begins;
             // For a title that is played, the conversion begins while this answer travels.
             const playing = req.query.start !== undefined;
             const { start, input } = playing ? await titles.place(title, plan, wanted, { answer: res }) : { start: wanted };

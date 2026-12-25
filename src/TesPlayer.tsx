@@ -20,7 +20,8 @@ import { createTesPlayAdapter, TesPlaySourceError } from './tesplayer-adapter';
 import { captionChannel, captionRows, captionsToSwitchOn, readCaptionChannel, subtitleLabel, writeCaptionChannel } from './closed-captions';
 import { registerAacMainRelabelDecoder } from './aac-main-decoder';
 import { pictureDecoders } from './picture-decoder';
-import { ENGINE_READS } from './ts-picture';
+import { cannotBegin } from './film-beginnings';
+import { ENGINE_READS, NO_BEGINNING } from './ts-picture';
 import { decodesDolby, loadDolbyDecoder, playDolby, refuseDolby, registerDolbyDecoder } from './dolby-decoder';
 
 const time = (seconds: number) => {
@@ -104,7 +105,8 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
   // YouTube size on Auto, or car mode for a live channel. Choices made in the player are kept.
   const [notice, setNotice] = useState<Notice | null>(() => adaptNotice?.item === itemKey(item) && adaptNotice.until > Date.now() ? adaptNotice : null);
   useEffect(() => { if (!notice || notice.until === Infinity) return; const timer = setTimeout(() => setNotice(null), Math.max(1000, notice.until - Date.now())); return () => clearTimeout(timer); }, [notice]);
-  const reopen = (text: string) => { adaptNotice = { item: itemKey(item), text, until: Date.now() + 6000 }; freshRetry.current(true); };
+  /** Opens this title again, a film at `seconds`, and says there why. */
+  const reopen = (text: string, seconds?: number) => { adaptNotice = { item: itemKey(item), text, until: Date.now() + 6000 }; if (seconds === undefined) freshRetry.current(true); else vodSeek.current?.(seconds, true); };
   const adapt = useRef<(verdict: HealthVerdict) => void>(() => undefined);
   adapt.current = (verdict) => {
     if (!verdict) return;
@@ -249,17 +251,28 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
       vodSeek.current(at, !rested);
       return true;
     };
-    // A channel with a picture this browser has no decoder for is opened again, converted, unless somebody has chosen the native stream.
-    const cannotShow = (kind: string) => {
-      const { item } = options.current, channel = carModeChannel(item);
+    // A film that this browser cannot begin at this place goes on from there converted, if there is a transcoder.
+    const cannotBeginHere = (seconds: number) => {
+      if (playback.carMode && vodSeek.current && cannotBegin(options.current.item, seconds)) {
+        reopen('This film cannot be joined here as it is, so it goes on converted', seconds);
+        return true;
+      }
+      setNotice({ text: 'This film can only be joined at its beginning. Finding the picture for this place may take very long.', until: Date.now() + 60_000 });
+      return false;
+    };
+    // A channel with a picture this browser has no decoder for, or cannot begin with, is opened again, converted, unless somebody has chosen the native stream.
+    const cannotShow = (kind: string, seconds = asked) => {
+      const { item } = options.current, channel = carModeChannel(item), none = kind === NO_BEGINNING;
       if (controller.signal.aborted) return true;
-      if (item.type === 'live' && playback.carMode && playback.compatibility !== 'video' && !carModeChosenByViewer(channel)) {
+      if (item.type !== 'live') return none && cannotBeginHere(seconds);
+      if (playback.carMode && playback.compatibility !== 'video' && !carModeChosenByViewer(channel)) {
         needsCarMode(channel);
-        reopen(`This browser cannot show ${kind ? `${kind} pictures` : 'this picture'}, so the channel is converted to 720p`);
+        reopen(`This browser cannot ${none ? 'begin with the pictures of this channel, so it' : `show ${kind ? `${kind} pictures` : 'this picture'}, so the channel`} is converted to 720p`);
         return true;
       }
       // What the engine cannot show it reports itself. What it does not know it leaves out, and plays the sound.
-      if (kind && !ENGINE_READS.includes(kind)) setNotice({ text: `Only the sound of this channel plays. This browser cannot show its picture (${kind}).`, until: Infinity });
+      if (none) setNotice({ text: 'This browser cannot begin with the pictures that this channel sends.', until: Infinity });
+      else if (kind && !ENGINE_READS.includes(kind)) setNotice({ text: `Only the sound of this channel plays. This browser cannot show its picture (${kind}).`, until: Infinity });
       return false;
     };
     const dolbyDone = playDolby(options.current.item, withoutDolby);
@@ -288,7 +301,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
           gone = true; error(new Error('Somebody else has the stream.'));
         };
         const read: typeof fetch = async (input, init) => { const response = await adapter.fetch(input, init); if (response.status === 409) taken(); return response; };
-        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: read, createVideoDecoder: decoders.create, createInput: adapter.createInput, readsAtOnce: adapter.readsAtOnce, decodesAudio: async config => ['ac-3', 'ec-3'].includes(config.codec) && decodesDolby(options.current.item) && loadDolbyDecoder() },
+        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: read, createVideoDecoder: decoders.create, createInput: adapter.createInput, createPacketSink: adapter.createPacketSink, readsAtOnce: adapter.readsAtOnce, decodesAudio: async config => ['ac-3', 'ec-3'].includes(config.codec) && decodesDolby(options.current.item) && loadDolbyDecoder() },
           policy: { ...DEFAULT_PLAYER_POLICY, ...playbackBufferLimits(navigator.userAgent, adapter.session.streamKind === 'continuous-ts'), halfFrameRate, directProbeTimeoutMs: 10000, progressTimeoutMs: 30000, softStallMs: 30000, hardStallMs: 90000, startupTimeoutMs: { direct: 30000, provider: 60000, compatibility: 120000 } },
         });
         engine.current = active;

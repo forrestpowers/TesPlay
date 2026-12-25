@@ -203,3 +203,16 @@ test('a stream that stands still because its viewer has paused is not given up',
   assert.equal(await read(() => true), 'firstlast');
   await assert.rejects(read(() => false));
 });
+
+test('a film that a browser can only begin at its start is converted from any other place, and as it is from there', async (t) => {
+  const { state, play, conversions } = await fixture(t), kind = async (...asked) => (await play(...asked)).streamKind;
+  assert.equal(await kind(1, '&start=0'), 'direct-file'); assert.equal(await kind(1, '&start=300'), 'direct-file');
+  const joined = await play(1, '&start=300&convertFrom=1'); assert.deepEqual([joined.streamKind, joined.startSeconds, joined.compatibility], ['continuous-ts', 300, 'vod']);
+  await until(() => conversions().length === 1, 'the conversion'); assert.deepEqual([conversions()[0].start, conversions()[0].height, conversions()[0].copyVideo], [300, 1080, undefined]);
+  // From now on for everybody, unless there is nothing to convert it.
+  assert.equal(await kind(1, '&start=200', { 'x-session': 'two' }), 'continuous-ts'); assert.equal(await kind(1, '&start=0'), 'direct-file'); assert.equal(await kind(1), 'direct-file', 'what its details say');
+  // One whose sound has to be converted anyway keeps its picture from the start only.
+  const before = conversions().length; await play(3, '&start=300'); await until(() => conversions().length > before, 'passed through'); assert.equal(conversions().at(-1).copyVideo, true);
+  const again = conversions().length; await play(3, '&start=300&convertFrom=1'); await until(() => conversions().length > again, 'converted'); assert.equal(conversions().at(-1).copyVideo, undefined); assert.equal(conversions().at(-1).start, 300);
+  for (const nonsense of ['2', '-1', '', 'x']) assert.equal(await kind(1, `&start=0&convertFrom=${nonsense}`), 'direct-file');
+});

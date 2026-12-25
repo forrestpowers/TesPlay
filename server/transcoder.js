@@ -263,6 +263,16 @@ export function describeProbe(report, { live = false } = {}) {
 }
 
 /**
+ * Whether a browser can begin with the picture of an H.264 channel that starts with these bytes. Many broadcasters
+ * send only full pictures that some behind them still look past: FFmpeg begins with those, a browser never does. The
+ * picture's header goes before every full picture, so without one there was none yet, and nothing speaks against it.
+ */
+export function browserBegins(head) {
+  const holds = (part) => [0x20, 0x40, 0x60].some((importance) => head.includes(Buffer.from([0, 0, 1, importance | part])));
+  return holds(5) || !holds(7);
+}
+
+/**
  * Whether a picture can be passed through untouched for car mode at `height`:
  * H.264, 8-bit, progressive, no taller than asked, 30 fps or less, and within
  * about a third of the bitrate a conversion would produce.
