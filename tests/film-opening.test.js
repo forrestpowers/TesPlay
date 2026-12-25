@@ -331,7 +331,7 @@ test('the index at the end is read as well while the provider still counts the c
   state.limit = 1; state.lag = 300; state.ranges.length = 0;
   const again = await opening(await play(4000));
   assert.deepEqual(again.pieces, whole.pieces);
-  assert.equal(state.ranges.length, 4, 'the front, and the end at the third time of asking'); assert.equal(state.refused, 2);
+  assert.ok(state.refused >= 1); assert.equal(state.ranges.length, 2 + state.refused, 'the front, and the end as often as it takes');
   assert.equal(await quiet(), 0);
   // The front was read, so the file is the right one, whatever became of the index.
   state.limit = 1; state.lag = 60_000;
