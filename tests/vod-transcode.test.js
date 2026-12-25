@@ -256,6 +256,15 @@ test("a conversion no player has come for gives its place to what is opened next
   await new Promise((resolve) => setTimeout(resolve, 50)); assert.equal(state.open, 1);
 });
 
+test("a passed-through picture begins where the transcoder says, however far before the place that is", async (t) => {
+  let keyframeSeconds = 296;
+  const { service } = await converting(t, (res) => res.end(JSON.stringify({ keyframeSeconds }))), before = () => service.keyframeBefore("http://203.0.113.21/movie/user/secret/7.mkv", 300);
+  assert.equal(await before(), 296);
+  // A provider that sends no ranges: the film can only come from its beginning, and the clock has to say so.
+  keyframeSeconds = 0; assert.equal(await before(), 0);
+  keyframeSeconds = 310; assert.equal(await before(), null);
+});
+
 test("what was learned of a file is forgotten when the transcoder finds another one", async (t) => {
   const film = await converting(t, (res) => { video(res, { "x-tesplay-replaced": "1" }); res.end(); });
   assert.equal((await fetch(film.register())).status, 200); assert.equal(film.forgotten, 1);

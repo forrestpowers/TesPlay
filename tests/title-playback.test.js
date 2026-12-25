@@ -148,12 +148,19 @@ test('a passed-through picture is asked for by its keyframe, and an older transc
   assert.equal(asked.start, 120.133);
 });
 
-test('a conversion that fails says why, and has the file looked at again', async (t) => {
-  const { state, base, play, rows } = await fixture(t);
-  state.status = 502;
-  const { url } = await play(2, '&start=60'); assert.equal(rows.size, 1);
-  const answer = await fetch(base + url);
-  assert.equal(answer.status, 502); assert.match((await answer.json()).error, /could not be converted/); assert.equal(rows.size, 0);
+test('a conversion that fails says why, and the second time has the file looked at again', async (t) => {
+  for (const health of [{ ok: true, excerpts: true }, { ok: true }]) {
+    const { state, base, play, rows } = await fixture(t), reads = () => state.log.filter((entry) => entry === 'provider').length;
+    Object.assign(state, { health, status: 502 });
+    const attempt = async () => {
+      const before = reads(), { url } = await play(2, '&start=0'), answer = await fetch(base + url);
+      assert.equal(answer.status, 502); assert.match((await answer.json()).error, /could not be converted/);
+      return reads() > before;
+    };
+    // The provider may still have counted the reading of the header, so the second attempt does without one. Then the file is in doubt.
+    assert.deepEqual([await attempt(), await attempt(), await attempt()], [true, false, true]); assert.equal(rows.size, 0);
+    t.mock.restoreAll();
+  }
 });
 
 test('a stream that stands still because its viewer has paused is not given up', async (t) => {

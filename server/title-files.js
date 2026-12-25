@@ -37,11 +37,17 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
     return facts && now() - facts.at < KEEP_MS ? facts : null;
   }
   function remember(title, facts, { save = true } = {}) {
-    const record = { ...facts, extension: title.extension, duration: title.duration, at: now(), saved: save };
+    const record = { ...facts, doubted: undefined, extension: title.extension, duration: title.duration, at: now(), saved: save };
     known.delete(title.key); known.set(title.key, record);
     if (known.size > KEEP_TITLES) known.delete(known.keys().next().value);
     if (save) try { store.writeProviderCatalog?.(title.connectionId, title.name, title.fingerprint, { ...record, map: packMap(record.map) }); } catch { /* It is read again next time. */ }
     return record;
+  }
+  /** A conversion was refused: what was read is kept for one more attempt. False when that has been given already. */
+  function doubt(title) {
+    const facts = recall(title);
+    if (!facts || facts.doubted) return false;
+    return facts.doubted = true;
   }
   function forget(title) {
     known.set(title.key, null);
@@ -125,5 +131,5 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
     const excerpt = excerpts ? filmExcerpt(map, start > 0 ? start + origin : 0, { keyframe: !!plan.copyVideo }) : null;
     return { start, input: excerpt ? { head: excerpt.head.toString("base64"), from: excerpt.from, size: facts.size, origin } : null };
   }
-  return { recall, forget, decide, place };
+  return { recall, doubt, forget, decide, place };
 }

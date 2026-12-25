@@ -776,7 +776,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         // are converted to H.264 by the transcoder, from the requested position.
         if (kind !== "live" && media.carModeAvailable) {
           const title = { ...titleOf(c, kind, streamId), extension, duration: titleSource.duration, url: u.toString(), allowedPrivateHosts: privateHosts(c.config.url), readable: file,
-            failed() { titleSource.forget(); titles.forget(title); } };
+            failed({ again = false } = {}) { if (again && titles.doubt(title)) return; titleSource.forget(); titles.forget(title); } };
           // The same title in the same browser: this playback follows another, and takes its provider connection.
           const viewer = createHash("sha256").update([req.session?.id, ctx.getProfileId(req), title.key].join("\0")).digest("base64url");
           if (req.query.start !== undefined) media.endConversion(viewer);

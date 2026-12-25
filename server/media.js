@@ -755,8 +755,9 @@ export function createMediaService(ctx) {
           let reason = "";
           try { reason = String(JSON.parse(await readBody(converted, 4096)).error || ""); } catch { converted.destroy(); }
           if (converted.statusCode === 401 && !reason.includes("token")) reason = "";
-          // Perhaps the provider's file is not the one that was read earlier.
-          if (converted.statusCode === 502) item.failed?.();
+          // Perhaps the provider's file is not the one that was read earlier. Or the provider counted that reading as a
+          // connection for longer than the transcoder keeps trying; the next attempt then does without one.
+          if (converted.statusCode === 502) item.failed?.({ again: true });
           return unavailable(converted.statusCode === 503 ? 503 : 502, reason ||
             (converted.statusCode === 401 || converted.statusCode === 403
               ? `the transcoder at ${transcoder.host} refused TesPlay (HTTP ${converted.statusCode}). Turn off the Pangolin login for that resource.`
@@ -1515,10 +1516,11 @@ export function createMediaService(ctx) {
     if (response.statusCode !== 200) throw providerError("The transcoder could not read this title.", 502);
     return JSON.parse(text);
   }
-  const FURTHEST_KEYFRAME_SECONDS = 60;
   /**
    * Where a passed-through picture begins for a position: the keyframe at or before
-   * it. Null when the transcoder cannot say; playback then starts as asked.
+   * it. Null when the transcoder cannot say; playback then starts as asked. From a
+   * provider that sends no ranges that is the film's beginning, however far away:
+   * the conversion cannot start anywhere else either.
    */
   async function keyframeBefore(url, seconds) {
     if (!transcoder) return null;
@@ -1532,8 +1534,7 @@ export function createMediaService(ctx) {
       });
       const text = await readBody(response, 64 * 1024);
       const landed = response.statusCode === 200 ? JSON.parse(text).keyframeSeconds : null;
-      // From a provider that sends no ranges only the film's beginning can be read, which is no keyframe nearby.
-      return typeof landed === "number" && landed >= Math.max(0, seconds - FURTHEST_KEYFRAME_SECONDS) && landed <= seconds + 0.5 ? landed : null;
+      return typeof landed === "number" && landed >= 0 && landed <= seconds + 0.5 ? landed : null;
     } catch { return null; }
   }
   /** Whether someone is watching: something is being relayed, or was a moment ago (a channel comes in pieces). */
