@@ -155,7 +155,7 @@ for (const row of rows) {
     }
     const hls = median(seen.map((r) => r.hls)), ts = median(seen.map((r) => r.ts)), burst = median(seen.map((r) => r.burst)), readable = seen.filter((r) => r.format?.video);
     console.log(`  Median start at the provider: HLS ${ms(hls)}, TS ${ms(ts)}. ${seen.some((r) => r.session) ? "Every playlist read opens a new session." : "Playlist reads keep their session."}`);
-    if (hls && ts) advice.push(ts + 300 < hls && burst >= 2 ? `Live channels start sooner as MPEG-TS here (${ms(ts)} against ${ms(hls)}, with ${burst.toFixed(1)} s of picture at once). Try "MPEG-TS" as the live format in the connection's settings.` : "HLS is the right live format for this provider.");
+    if (hls && ts) advice.push(ts + 300 < hls && burst >= 2 ? `Live channels start sooner as MPEG-TS here (${ms(ts)} against ${ms(hls)}, with ${burst.toFixed(1)} s of picture at once). TesPlay asks for HLS; send this report along and it can be switched.` : "HLS is the right live format for this provider.");
     const dolby = readable.filter((r) => r.format.sound.length && r.format.sound.every((s) => DOLBY.includes(s.codec_name))).length, hevc = readable.filter((r) => r.format.video.codec_name !== "h264").length;
     if (dolby) advice.push(`${dolby} of ${readable.length} channels have Dolby sound only.`);
     if (hevc) advice.push(`${hevc} of ${readable.length} channels are not H.264 and need car mode.`);

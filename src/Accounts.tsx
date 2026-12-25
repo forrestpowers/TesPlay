@@ -4,6 +4,7 @@ import { api, errorMessage } from './api';
 import { Busy, Empty, Modal, ConnectorLogo } from './components';
 import type { Connection, Grant } from './types';
 import PlaybackDefaultsFields from './PlaybackDefaultsFields';
+import GreetingEditor from './GreetingEditor';
 import { defaultPlayerPreferences } from './player-preferences';
 type Account={id:string;name:string;email:string|null;username:string;role:'owner'|'member';disabled:boolean;grants:Grant[]};
 const kindsFor=(c:Connection)=>c.type==='xtream'&&!c.onDemand?['live']:kinds[c.type];
@@ -15,7 +16,9 @@ export default function Accounts({connections,onToast}:{connections:Connection[]
   const [editing,setEditing]=useState<Account|'new'|null>(null),[name,setName]=useState(''),[username,setUsername]=useState(''),[password,setPassword]=useState(''),[grants,setGrants]=useState<Grant[]>([]),[saving,setSaving]=useState(false);
   const [expanded,setExpanded]=useState<string|null>(null),[confirmation,setConfirmation]=useState<{account:Account;action:'toggle'|'delete'}|null>(null);
   const [options,setOptions]=useState<Record<string,{id:string;name:string}[]>>({});
-  const reload=async()=>{const r=await api<{accounts:Account[]}>('/accounts');setAccounts(r.accounts);};
+  const [greetings,setGreetings]=useState<Record<string,string>>({}),[greeting,setGreeting]=useState<Account|null>(null);
+  const reloadGreetings=()=>api<{greetings:Record<string,string>}>('/greetings').then(r=>setGreetings(r.greetings)).catch(()=>{});
+  const reload=async()=>{const r=await api<{accounts:Account[]}>('/accounts');setAccounts(r.accounts);void reloadGreetings();};
   useEffect(()=>{void reload().catch(e=>setError(errorMessage(e))).finally(()=>setBusy(false));},[]);
   useEffect(()=>{
     if(!editing)return;
@@ -54,11 +57,13 @@ export default function Accounts({connections,onToast}:{connections:Connection[]
         </div>
         {account.role==='member'&&<div className="account-actions">
           <button className="button ghost small" onClick={()=>edit(account)} disabled={saving}>Manage access</button>
+          <button className="button ghost small" onClick={()=>setGreeting(account)} disabled={saving}>{greetings[account.id]?'Greeting waiting':'Greeting'}</button>
           <button className={`button small ${account.disabled?'ghost':'danger'}`} disabled={saving} onClick={()=>confirm(account,'toggle')}>{account.disabled?'Re-enable account':'Disable account'}</button>
           <button className="button danger small" disabled={saving} onClick={()=>confirm(account,'delete')}><Trash2 size={15}/>Delete account</button>
         </div>}
       </li>;
     })}</ul>:<Empty icon={<Users/>} title="No accounts yet"/>}
+    {greeting&&<GreetingEditor account={greeting} waiting={greetings[greeting.id]} onClose={()=>setGreeting(null)} onChanged={message=>{void reloadGreetings();onToast(message);}}/>}
     {error&&!editing&&!confirmation&&<div className="form-error" role="alert">{error}</div>}
     {confirmation&&<Modal title={confirmation.action==='delete'?'Delete this account?':confirmation.account.disabled?'Re-enable account?':'Disable this account?'} onClose={()=>{if(!saving)setConfirmation(null);}}>
       <p>{confirmation.action==='delete'?`Are you sure you want to delete ${confirmation.account.name} (${confirmation.account.username})? They will be signed out on every device. Their profiles, watch history, saved lists and access will be permanently removed. Your connections and other accounts will stay in place. This cannot be undone.`:confirmation.account.disabled?`${confirmation.account.name} will be able to sign in again with their existing password and access.`:`${confirmation.account.name} will be signed out on every device and unable to sign in. You can re-enable this account later.`}</p>

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Home shows which of your YouTube subscriptions are live now: a tile among your libraries that names them and opens the Live tab, and a row with the broadcasts. It asks on every visit and every five minutes while Home is open.
+- The server owner can leave a greeting for an account (Settings, Household accounts, Greeting): a photo and a line that a robot voice says. It appears once, the next time that account opens TesPlay, and is then deleted. The photo stays on your server.
+- `scripts/iptv-service-report.mjs` measures how your IPTV provider behaves (sign-in, lists, channel start, films) from your own server, without printing its address or login.
 - Playing video leaves the processor more room: about 40% less page work during a film and about 15% less on a live channel, on a processor slowed four times in a test. The controls are redrawn only when they show something new, and the player no longer wakes up every millisecond to see whether there is something to do.
 - The page behind the player no longer redraws itself each time your place is saved.
 - Typing in the filter of Movies, Series and Live TV reacts faster (32 instead of 56 ms per key in the same kind of test), and so does the search on Home.

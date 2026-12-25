@@ -16,7 +16,7 @@ export function validateUsername(value) {
     );
   return username;
 }
-export function createAuthContext(store, { publicUrl }) {
+export function createAuthContext(store, { publicUrl, greetings }) {
   function authStatus(req) {
     return {
       setupRequired: store.setupRequired(),
@@ -34,6 +34,8 @@ export function createAuthContext(store, { publicUrl }) {
       scope: req.session?.scope || "full",
       deviceMode: req.session?.deviceMode || "browser",
       remoteRoomId: req.session?.remoteRoomId || null,
+      // The server owner left something for this account to see once (see greetings.js).
+      ...(req.user && req.session?.scope !== "remote" && greetings?.find(req.user.id) ? { greeting: true } : {}),
     };
   }
   function startSession(req, res, user) {

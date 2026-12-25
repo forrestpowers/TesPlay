@@ -40,6 +40,8 @@ export type Auth = {
   user: { id: string; name: string; email: string | null; username: string; role: "owner" | "member"; canManageConnections?:boolean } | null;
   profiles: Profile[];
   activeProfileId: string | null;
+  /** The server owner left a greeting that this account has not seen yet. */
+  greeting?: boolean;
 };
 export type Connection = {
   id: string;

@@ -70,6 +70,7 @@ const loadPlayer = () => import("./Player");
 const Player = lazy(loadPlayer);
 const YouTubeHub = lazy(() => import("./YouTube"));
 const Home = lazy(() => import("./Home"));
+const Greeting = lazy(() => import("./Greeting"));
 const LibraryBrowser = lazy(() => import("./LibraryBrowser"));
 const GlobalSearch=lazy(()=>import("./GlobalSearch"));
 
@@ -998,6 +999,8 @@ export default function App() {
           </button>
         </Modal>
       )}
+      {/* Never over something that is playing: it waits until that is closed. */}
+      {auth.greeting && !player && <Suspense fallback={null}><Greeting onDone={() => setAuth(value => value && { ...value, greeting: false })} /></Suspense>}
     </div></MediaDetailsContext.Provider>
   );
 }

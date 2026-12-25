@@ -12,6 +12,7 @@ import { createStore } from "./store.js";
 import { compressJson } from "./api-compression.js";
 import { assertAllowed } from "./access.js";
 import { createAuthContext } from "./auth-context.js";
+import { createGreetings, registerGreetingRoutes } from "./greetings.js";
 import { registerAuthRoutes, registerSessionRoutes } from "./auth-routes.js";
 import { createConnectionContext, registerConnectionRoutes } from "./connection-routes.js";
 import { categoryLoaded } from './iptv-selection.js';
@@ -65,7 +66,8 @@ export async function createApp(options = {}) {
   const remoteEnabled =
     options.remoteEnabled ?? process.env.REMOTE_ENABLED !== "false";
   const app = express();
-  const auth = createAuthContext(store, { publicUrl });
+  const greetings = createGreetings(store.db);
+  const auth = createAuthContext(store, { publicUrl, greetings });
   const { authStatus, startSession, requireAuth, requireOwner, getProfileId } = auth;
   app.disable("x-powered-by");
   const trustProxy = options.trustProxy ?? process.env.TRUST_PROXY;
@@ -141,6 +143,8 @@ export async function createApp(options = {}) {
     connectionWriteLimit,
     express.json({ limit: "21mb", strict: true }),
   );
+  // A greeting carries a photo.
+  app.put("/api/accounts/:id/greeting", requireOwner, express.json({ limit: "5mb", strict: true }));
   app.use(express.json({ limit: "64kb", strict: true }));
   const connections = createConnectionContext(store);
   let remote;
@@ -210,6 +214,7 @@ export async function createApp(options = {}) {
   registerConnectionRoutes(app, { store, ctx, requireOwner:requireConnectionManager });
   registerLibraryRoutes(app, { store, ctx, getProfileId, stars: library.stars, visibleLibrary, ownedItem });
   registerAccountRoutes(app, { store, requireOwner, qrAuth });
+  registerGreetingRoutes(app, { greetings, requireOwner });
   // Provider authorization/settings belong to each connection's owner. Token refreshes inside
   // authenticated browsing still update the original encrypted connector.
   const requireManagedConnection = (req,_res,next) => {
