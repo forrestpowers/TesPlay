@@ -134,3 +134,27 @@ test('a playlist read is replayed only while the server would have sent the same
   const none=fixture(1001,null);
   assert.equal(await (await none.fetch('/api/media/channel')).text(),'network');
 });
+
+test('a channel that came with its start is opened without another question, and closed with it',async t=>{
+  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+  globalThis.location={origin:'https://tesplay.test',href:'https://tesplay.test/'};
+  t.after(()=>{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;});
+  const list='#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:41\n#EXTINF:10,\n/api/media/m_a\n#EXTINF:10,\n/api/media/m_b\n',requests=[];
+  globalThis.fetch=async(input,init)=>{requests.push(`${init?.method||'GET'} ${new URL(String(input),'https://tesplay.test').pathname}`);return new Response('network');};
+  const start=()=>{const state={cancelled:0};return {state,playlist:Promise.resolve({text:list,at:performance.now()}),segment:Promise.resolve({url:'/api/media/m_a',settled:()=>true,response:new Response('picture',{status:206,headers:{'Content-Type':'video/mp2t','Content-Range':'bytes 0-6/7'}})}),cancel(){state.cancelled++;}};};
+  const item={id:'7',type:'live',source:'IPTV',providerType:'xtream'},gone=new AbortController(),playback={type:'hls',url:'/api/media/m_list',liveStart:start()};
+  const adapter=await createTesPlayAdapter(playback,item,gone.signal);
+  assert.equal(adapter.session.streamKind,'hls-live-ts');assert.equal(adapter.session.isLive,true);
+  assert.equal(playback.liveStart,undefined,'good for one opening only');
+  assert.match(await (await adapter.fetch('https://tesplay.test/api/media/m_list')).text(),/SEQUENCE:41\n#EXTINF:10,\nhttps:\/\/tesplay\.test\/api\/media\/m_a\n/);
+  assert.equal(await (await adapter.fetch('https://tesplay.test/api/media/m_a',{headers:{Range:'bytes=0-'}})).text(),'picture');
+  assert.ok(!requests.includes('GET /api/media/m_a')&&!requests.includes('GET /api/media/m_list'),requests.join());
+  gone.abort();await new Promise(resolve=>setTimeout(resolve,20));
+  assert.ok(requests.includes('DELETE /api/media/m_list'));await assert.rejects(adapter.fetch('https://tesplay.test/api/media/m_list'));
+  // A list this cannot read ahead is played as before, and what was still arriving is stopped.
+  const other=start();other.playlist=Promise.resolve({text:list.replace('#EXTINF','#EXT-X-KEY:METHOD=AES-128,URI="/api/media/m_k"\n#EXTINF'),at:performance.now()});
+  const lifetime=new AbortController();t.after(()=>lifetime.abort());
+  const coded=await createTesPlayAdapter({type:'hls',url:'/api/media/m_list',liveStart:other},item,lifetime.signal);
+  assert.equal(other.state.cancelled,1);assert.equal(coded.session.protection,'hls-aes-128');
+  assert.equal(await (await coded.fetch('https://tesplay.test/api/media/m_a')).text(),'network');
+});
