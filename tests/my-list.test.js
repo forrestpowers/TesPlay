@@ -13,13 +13,13 @@ const layout = await load('../src/home-layout.ts');
 
 test('My List keeps live channels, movies, shows and YouTube apart, in the order they were saved', () => {
   const items = [
-    { id: 'm2', type: 'movie', title: 'Second film', source: 'meteor', providerType: 'xtream' },
-    { id: 'cnn', type: 'live', title: 'CNN', source: 'meteor', providerType: 'xtream' },
+    { id: 'm2', type: 'movie', title: 'Second film', source: 'My IPTV', providerType: 'xtream' },
+    { id: 'cnn', type: 'live', title: 'CNN', source: 'My IPTV', providerType: 'xtream' },
     { id: 'yt', type: 'video', title: 'Upload', source: 'YouTube', providerType: 'youtube' },
-    { id: 's1', type: 'series', title: 'Show', source: 'meteor', providerType: 'xtream' },
-    { id: 'm1', type: 'movie', title: 'First film', source: 'meteor', providerType: 'xtream' },
-    { id: 'e1', type: 'episode', title: 'Episode', source: 'meteor', providerType: 'xtream' },
-    { id: 'bbc', type: 'live', title: 'BBC', source: 'meteor', providerType: 'xtream' },
+    { id: 's1', type: 'series', title: 'Show', source: 'My IPTV', providerType: 'xtream' },
+    { id: 'm1', type: 'movie', title: 'First film', source: 'My IPTV', providerType: 'xtream' },
+    { id: 'e1', type: 'episode', title: 'Episode', source: 'My IPTV', providerType: 'xtream' },
+    { id: 'bbc', type: 'live', title: 'BBC', source: 'My IPTV', providerType: 'xtream' },
   ];
   const groups = myList.groupMyList(items);
   assert.deepEqual(groups.map(g => [g.title, g.items.map(i => i.id)]), [
