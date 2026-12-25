@@ -14,6 +14,10 @@ test('Tesla decoder budgets limit retained frame memory while keeping ordinary b
   assert.equal(desktop.maxVideoFrames,24);
   assert.ok(car.maxAudioSeconds>0);assert.ok(car.decodeLookaheadMs>=1000);
   assert.deepEqual(playbackBufferLimits('QtCarBrowser/5.0'),car);
+  // Read as one stream, a film of 40 Mbit/s fits with the pictures that belong to the sound read ahead; the engine holds 64 MB otherwise.
+  const needs=limits=>(limits.maxAudioSeconds+limits.decodeLookaheadMs/1000)*40e6/8,held=limits=>limits.maxBufferedBytes??67_108_864,agent='Mozilla/5.0 Macintosh Chrome/130 Safari/537.36';
+  assert.ok(needs(desktop)>held(desktop));assert.ok(needs(playbackBufferLimits(agent,true))<held(playbackBufferLimits(agent,true)));
+  assert.ok(needs(car)<held(car));assert.deepEqual(playbackBufferLimits('QtCarBrowser/5.0',true),car);
 });
 
 const dialogCode=ts.transpileModule(readFileSync(new URL('../src/retain-player-dialog.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText;

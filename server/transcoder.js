@@ -81,6 +81,14 @@ export function tonemapChoices(encoder, hdr) {
 }
 
 /**
+ * In a film's file the picture's header stands apart. Passed through, FFmpeg puts it right before the first
+ * picture, behind what else belongs to that: timing information, in many films, which refers to the header.
+ * Browsers then refuse the picture. So the header comes first, also before the mark that a picture begins,
+ * of which there must be one only; the output gets a new one in front.
+ */
+const HEADER_FIRST = "h264_mp4toannexb,filter_units=remove_types=9,dump_extra=freq=keyframe";
+
+/**
  * FFmpeg arguments for one conversion.
  * encoder: "vaapi" (Intel/AMD GPU), "vaapi-lp" (low-power GPU encoder, which
  * some Intel chips such as the N97 offer exclusively) or "software" (libx264).
@@ -92,7 +100,7 @@ export function transcodeArguments({ encoder = "software", device = "/dev/dri/re
   // through untouched: no GPU work and no loss. Only the sound is converted.
   if (copyVideo)
     return [...(source ? [...quiet, ...fileInput(source, { keyframeStart: true })] : [...input, "-i", "pipe:0"]), ...map,
-      "-c:v", "copy", ...audioAndContainer(profile)];
+      "-c:v", "copy", ...(source ? ["-bsf:v", HEADER_FIRST] : []), ...audioAndContainer(profile)];
   // Never upscale: a source already at or below the target height keeps its size.
   const height = `min(ih\\,${profile.height})`;
   // Live channels are capped at 30 fps; files keep their own rate unless it is higher.

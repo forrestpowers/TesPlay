@@ -27,7 +27,7 @@ async function hardwareDecode(codec: string, width: number, height: number): Pro
 const fixed = (value: number | null | undefined, digits = 0) => value == null || !Number.isFinite(value) ? '–' : value.toFixed(digits);
 
 /** Live playback numbers for judging smoothness on a specific screen, such as a car browser. */
-export default function PlaybackStats({ getSnapshot }: { getSnapshot: () => PlayerSnapshot | null }) {
+export default function PlaybackStats({ getSnapshot, deviceRefuses }: { getSnapshot: () => PlayerSnapshot | null; /** The device's decoder was tried and refused this title (see picture-decoder.ts). */ deviceRefuses: () => boolean }) {
   const [snapshot, setSnapshot] = useState<PlayerSnapshot | null>(null);
   const [rates, setRates] = useState<FrameRates | null>(null);
   const [hardware, setHardware] = useState<HardwareDecode>('unknown');
@@ -62,7 +62,7 @@ export default function PlaybackStats({ getSnapshot }: { getSnapshot: () => Play
     ['Shown', `${fixed(rates?.shown)} fps · ${d?.frameRateMode === 'half' ? 'half rate' : 'full rate'}`],
     ['Dropped late', `${fixed(rates?.dropped)}/s · ${d?.droppedFrames ?? 0} total`],
     ['Skipped (30 fps)', `${fixed(rates?.skipped)}/s · ${d?.skippedFrames ?? 0} total`],
-    ['Hardware decode', hardware],
+    ['Hardware decode', deviceRefuses() ? 'no, refused' : hardware],
     ['Video queue', `${d?.videoQueueDepth ?? 0} frames`],
     ['Audio buffer', `${fixed(d?.audioQueueSeconds, 1)} s · ${d?.audioCodec ?? '–'}`],
     ['A/V drift', `${fixed(d?.measuredAvDriftMs)} ms`],

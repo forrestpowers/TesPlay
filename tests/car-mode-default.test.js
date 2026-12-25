@@ -62,4 +62,9 @@ test('a channel uses its own car mode choice first, then the account default', a
   assert.equal(m.effectiveCarMode('a', 'off'), 480, 'choosing a size for this channel beats an off default');
   m.clearCarMode();
   assert.equal(m.effectiveCarMode('a', '720'), 720, 'closing the player returns to the default');
+  // A channel this browser has no decoder for is converted from then on, unless somebody wants it as it is.
+  m.needsCarMode('a');
+  assert.equal(m.effectiveCarMode('a', 'off'), 720); assert.equal(m.effectiveCarMode('a', '480'), 480); assert.equal(m.effectiveCarMode('b', 'off'), null);
+  m.writeCarModeOverride('a', 'off'); assert.equal(m.effectiveCarMode('a', 'off'), null);
+  m.clearCarMode(); assert.equal(m.effectiveCarMode('a', 'off'), 720, 'opened again later');
 });

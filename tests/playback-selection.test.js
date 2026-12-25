@@ -13,7 +13,7 @@ const {defaultPlaybackSettings,preferredSubtitleTrack}=await import(preferencesU
 const startUrl=moduleUrl('../src/live-start.ts',{'./api':apiUrl});
 const selectionUrl=moduleUrl('../src/playback-selection.ts',{'./live-start':startUrl,'./api':apiUrl,'./player-preferences':preferencesUrl,mediabunny:import.meta.resolve('mediabunny')});
 const {playbackPath,resolvePlayback}=await import(selectionUrl);
-const adapterUrl=moduleUrl('../src/tesplayer-adapter.ts',{'./live-start':startUrl,'./steady-fetch':moduleUrl('../src/steady-fetch.ts',{'./api':apiUrl}),'./live-reader':moduleUrl('../src/live-reader.ts',{'./api':apiUrl}),'./kept-files':moduleUrl('../src/kept-files.ts',{'./interleaved':moduleUrl('../src/interleaved.ts'),'./matroska-clusters':moduleUrl('../src/matroska-clusters.ts'),mediabunny:import.meta.resolve('mediabunny'),'./api':apiUrl,'./fragment-index':moduleUrl('../src/fragment-index.ts')}),'./api':apiUrl,'./player-preferences':preferencesUrl,'./playback-selection':selectionUrl,'@canvas-stream-player/contracts':import.meta.resolve('@canvas-stream-player/contracts'),'@canvas-stream-player/player':import.meta.resolve('@canvas-stream-player/player')});
+const adapterUrl=moduleUrl('../src/tesplayer-adapter.ts',{'./live-start':startUrl,'./ts-picture':moduleUrl('../src/ts-picture.ts'),'./steady-fetch':moduleUrl('../src/steady-fetch.ts',{'./api':apiUrl}),'./live-reader':moduleUrl('../src/live-reader.ts',{'./api':apiUrl}),'./kept-files':moduleUrl('../src/kept-files.ts',{'./interleaved':moduleUrl('../src/interleaved.ts'),'./matroska-clusters':moduleUrl('../src/matroska-clusters.ts'),mediabunny:import.meta.resolve('mediabunny'),'./api':apiUrl,'./fragment-index':moduleUrl('../src/fragment-index.ts')}),'./api':apiUrl,'./player-preferences':preferencesUrl,'./playback-selection':selectionUrl,'@canvas-stream-player/contracts':import.meta.resolve('@canvas-stream-player/contracts'),'@canvas-stream-player/player':import.meta.resolve('@canvas-stream-player/player')});
 const {createTesPlayAdapter,replayingFetch,PLAYLIST_REPLAY_MS}=await import(adapterUrl);
 
 test('the server is asked only for what it uses; track and quality choices stay in the player',()=>{
@@ -154,6 +154,32 @@ test('a channel that comes as one long answer says when that has ended, and a re
   // Closed by the player, it has not ended.
   const other=await open();await (await other.fetch('https://tesplay.test/api/media/car')).body.cancel();assert.equal(left,true);assert.equal(other.channelBrokeOff,false);
   refuse=true;const refused=await other.fetch('https://tesplay.test/api/media/car');assert.equal(refused.status,502);assert.match((await refused.json()).error,/unavailable/);assert.equal(other.channelBrokeOff,false);
+});
+
+test('a channel with a picture the browser cannot show is opened again, converted, or else explained',async t=>{
+  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+  globalThis.location={origin:'https://tesplay.test',href:'https://tesplay.test/'};
+  t.after(()=>{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;});
+  // The tables at the start of a segment: one program, with a picture of this kind and MP2 sound.
+  const segment=kind=>{const out=Buffer.alloc(188*3,0xff),table=(at,id,bytes)=>Buffer.from([0x47,0x40|id>>8,id&255,0x10,0,...bytes]).copy(out,at);
+    table(0,0,[0,0xb0,13,0,1,0xc1,0,0,0,1,0xf0,0,0,0,0,0]);table(188,0x1000,[2,0xb0,23,0,1,0xc1,0,0,0xe1,0,0xf0,0,kind,0xe1,0,0xf0,0,3,0xe1,1,0xf0,0,0,0,0,0]);out[376]=0x47;return out;};
+  let kind=2;
+  globalThis.fetch=async(input,init)=>init?.method==='DELETE'?Response.json({ok:true}):/m_list$/.test(String(input))?new Response('#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:2,\n/api/media/m_seg7\n',{headers:{'Content-Type':'application/vnd.apple.mpegurl'}})
+    :new Response(segment(kind),{status:206,headers:{'Content-Type':'video/mp2t','Content-Range':'bytes 0-563/564'}});
+  const lifetime=new AbortController();t.after(()=>lifetime.abort());
+  const told=[],open=(takes,item={providerType:'xtream'},playback={})=>createTesPlayAdapter({type:'hls',url:'/api/media/m_list',carMode:true,...playback},{id:'7',type:'live',source:'fixture',...item},lifetime.signal,{cannotShow:name=>{told.push(name);return takes;}});
+  const read=async adapter=>{await (await adapter.fetch('https://tesplay.test/api/media/m_list')).text();return Buffer.from(await (await adapter.fetch('https://tesplay.test/api/media/m_seg7',{headers:{Range:'bytes=0-'}})).arrayBuffer());};
+  const request=(adapter,signal)=>adapter.services.requestCompatibility(adapter.session.id,'full','no decoder',signal,undefined,adapter.session.generationId);
+  // Read ahead by the page, or from the network.
+  for(const item of [{providerType:'xtream'},{providerType:'other'}]){assert.deepEqual(await read(await open(true,item)),segment(2),'the engine gets every byte');assert.deepEqual(told.splice(0),['MPEG-2']);}
+  // A kind the engine knows is for the engine to try. It says so when the browser has no decoder, and is kept waiting while the title is opened anew.
+  kind=0x24;const adapter=await open(true),closing=new AbortController();await read(adapter);assert.deepEqual(told,[]);
+  const waiting=request(adapter,closing.signal);assert.equal(await Promise.race([waiting.catch(()=>'ended'),new Promise(resolve=>setTimeout(resolve,50,'waiting'))]),'waiting');
+  assert.deepEqual(told.splice(0),['HEVC']);closing.abort();await assert.rejects(waiting);
+  // Nobody converts it.
+  const plain=await open(false);await read(plain);await assert.rejects(request(plain,lifetime.signal),/cannot show the picture of this channel \(HEVC\)\./);assert.match(plain.compatibilityFailure,/\(HEVC\)/);told.length=0;
+  // One that is converted already, and a film, are not looked at.
+  kind=2;await read(await open(true,{},{compatibility:'video'}));await read(await open(true,{type:'movie'}));assert.deepEqual(told,[]);
 });
 
 test('a playlist read is replayed only while the server would have sent the same copy',async()=>{

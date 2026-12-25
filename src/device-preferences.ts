@@ -30,9 +30,12 @@ export function carModePlays(channel: string): void { if (carModeOverride?.chann
 export function leaveFailedCarMode(channel: string): void {
   if (carModeOverride?.channel === channel && carModeOverride.automatic && !carModeOverride.played) writeCarModeOverride(channel, 'off');
 }
+/** Channels with a picture this browser has no decoder for. Converted they play; it is found out once while the page is open. */
+const undecodable = new Set<string>();
+export function needsCarMode(channel: string): void { undecodable.add(channel); }
 /** The size to request for this channel: its own choice first, then the account default. */
 export function effectiveCarMode(channel: string, accountDefault?: CarModeDefault): CarModeHeight | null {
-  const choice = readCarModeOverride(channel) ?? (accountDefault === '720' ? 720 : accountDefault === '480' ? 480 : 'off');
+  const choice = readCarModeOverride(channel) ?? (accountDefault === '720' ? 720 : accountDefault === '480' ? 480 : undecodable.has(channel) ? 720 : 'off');
   return choice === 'off' ? null : choice;
 }
 /** The identity car mode is tied to: one channel of one connection. */

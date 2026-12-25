@@ -135,6 +135,26 @@ test("the transcoder service converts a provider stream into 720p-capped H.264 a
   assert.equal(transcoder.active, 0);
 });
 
+test("a picture that is passed through begins with its header, which browsers insist on", { skip: !hasFfmpeg }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tesplay-header-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  /** The kinds of unit in each picture: 9 begins one, 7 and 8 are the header, 6 says something about the picture, 5 and 1 are the picture. */
+  const units = (stream) => { const pictures = []; for (let i = 0; i + 3 < stream.length; i++) if (!stream[i] && !stream[i + 1] && stream[i + 2] === 1) { const type = stream[i += 3] & 31; if (type === 9) pictures.push([]); pictures.at(-1)?.push(type); } return pictures; };
+  const make = (name, ...how) => run("ffmpeg", ["-v", "error", ...how, "-y", join(directory, name)], { timeout: 20_000 });
+  // With timing information in every key picture, as many films have it; and one whose pictures carry the marks of a broadcast.
+  await make("timed.mkv", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-t", "2", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "400k", "-maxrate", "400k", "-bufsize", "400k", "-x264-params", "nal-hrd=vbr:keyint=24");
+  await make("marked.mkv", "-i", join(directory, "timed.mkv"), "-c", "copy", "-bsf:v", "h264_metadata=aud=insert,dump_extra=freq=keyframe");
+  for (const name of ["timed.mkv", "marked.mkv"]) {
+    const args = transcodeArguments({ source: { url: join(directory, name), start: 0 }, copyVideo: true, profile: { ...DEFAULT_PROFILE, height: 1080, fps: null } }).map((each) => each === "http,tcp" ? "file" : each);
+    await run("ffmpeg", [...args.slice(0, -1), "-y", join(directory, "out.ts")], { timeout: 20_000 });
+    await make("out.h264", "-i", join(directory, "out.ts"), "-c", "copy");
+    const pictures = units(await readFile(join(directory, "out.h264")));
+    assert.equal(pictures.length, 48, name);
+    assert.deepEqual(pictures.filter((picture) => picture.includes(5)).map((picture) => picture.slice(0, 3)), [[9, 7, 8], [9, 7, 8]], name);
+    assert.ok(pictures.every((picture) => picture.filter((type) => type === 9).length === 1)); assert.ok(pictures[0].includes(6));
+  }
+});
+
 test("car mode needs both a transcoder address and a long token", () => {
   assert.equal(carModeTranscoder("", TOKEN), null);
   assert.equal(carModeTranscoder("https://transcode.example.com", "short"), null);

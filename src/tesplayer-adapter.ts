@@ -8,6 +8,7 @@ import { api, tesPlayFetch, AccessSessionExpiredError } from './api';
 import { LiveReader } from './live-reader';
 import { liveTickets } from './live-start';
 import { readAhead, steadyFetch } from './steady-fetch';
+import { ENGINE_READS, pictureKind } from './ts-picture';
 
 const attributes = (line: string) => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g)].map((m) => [m[1], m[2] ?? m[3]]));
 /** `broke`: nobody answered, which may be different a moment later. */
@@ -56,22 +57,26 @@ export function replayingFetch(read: () => PlaylistRead | undefined, used: () =>
   };
 }
 
-/** The same answer, and word when all of it has been read. */
-export function untilItEnds(response: Response, over: () => void): Response {
+/** The same answer, with word of each piece that is read of it, and of its end. */
+function passing(response: Response, { piece, over }: { piece?: (bytes: Uint8Array) => void; over?: () => void }): Response {
   if (!response.ok || !response.body) return response;
   const reader = response.body.getReader();
   return new Response(new ReadableStream<Uint8Array>({
-    async pull(controller) { const { value, done } = await reader.read(); if (!done) return controller.enqueue(value); over(); controller.close(); },
+    async pull(controller) { const { value, done } = await reader.read(); if (!done) { piece?.(value); return controller.enqueue(value); } over?.(); controller.close(); },
     cancel: (reason) => reader.cancel(reason),
   }, { highWaterMark: 0 }), { status: response.status, headers: response.headers });
 }
 
 /** What this browser makes of Dolby sound (see dolby-decoder.ts), and how to have the title opened again without that. */
 type DolbySound = { dolby?: boolean; withoutDolby?: () => void };
-/** Asked when the engine opens a conversion again: whether the player goes on with a new one instead. */
-type Conversion = { elsewhere?: () => boolean };
+type Conversion = {
+  /** Asked when the engine opens a conversion again: whether the player goes on with a new one instead. */
+  elsewhere?: () => boolean;
+  /** Told what kind of picture this browser cannot show: whether the player has the title opened again, converted. */
+  cannotShow?: (kind: string) => boolean;
+};
 /** A host-side contract adapter over TesPlay's existing authenticated media URLs. */
-export async function createTesPlayAdapter(playback: Playback, item: MediaItem, signal: AbortSignal, { dolby = false, withoutDolby, elsewhere }: DolbySound & Conversion = {}) {
+export async function createTesPlayAdapter(playback: Playback, item: MediaItem, signal: AbortSignal, { dolby = false, withoutDolby, elsewhere, cannotShow }: DolbySound & Conversion = {}) {
   const ownedMedia = new Set<string>();
   const files = keepFiles(steadyFetch(tesPlayFetch, signal));
   let live: LiveReader | null = null;
@@ -95,6 +100,18 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   let compatibilityFailure: string | undefined;
   // The media playlist `prepare` read last, for the engine's first read of it (see replayingFetch).
   let startPlaylist: PlaylistRead | undefined;
+  // What kind of picture a channel sends, read from its first bytes.
+  let kindOfPicture: string | null | undefined, lookAtPicture = item.type === 'live' && !playback.compatibility ? pictureKind() : null;
+  const looking = (response: Response) => !lookAtPicture || /mpegurl/i.test(response.headers.get('content-type') || '') || /^bytes [1-9]/.test(response.headers.get('content-range') || '') ? response : passing(response, { piece: bytes => {
+    if (!lookAtPicture) return;
+    kindOfPicture = lookAtPicture(bytes);
+    if (kindOfPicture === undefined) return;
+    lookAtPicture = null;
+    // The engine would play its sound and leave the screen dark.
+    if (kindOfPicture && !ENGINE_READS.includes(kindOfPicture)) cannotShow?.(kindOfPicture);
+  } });
+  /** The engine waits, so that no error is shown until the player has closed this title and opened it anew. */
+  const closing = (operationSignal: AbortSignal) => new Promise<never>((_, reject) => operationSignal.addEventListener('abort', () => reject(operationSignal.reason), { once: true }));
   // Sound that nothing here decodes is neither chosen nor offered, unless the file has no other.
   const playable = (tracks: MediaTrack[]) => { const heard = tracks.filter(track => !(dolby ? ['dts','truehd'] : ['dts','truehd','ac3','eac3']).includes(track.codec)); return heard.length ? heard : tracks; };
   async function prepare(p: Playback, qualityId = 'auto', operationSignal = signal, audioId = selectedAudio, useDefaults = false): Promise<PlaybackSession> {
@@ -120,6 +137,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       p.liveStart = undefined;
       const sent = await start?.playlist;
       if (operationSignal.aborted) { start?.cancel(); operationSignal.throwIfAborted(); }
+      if (sent?.nothing !== undefined) throw new TesPlaySourceError(sent.nothing);
       let inspected = sent ? { text: sent.text, base: url, contentType: 'application/vnd.apple.mpegurl', at: sent.at } : await playlist(url, operationSignal);
       const lines = inspected.text.split(/\r?\n/);
       const masterBase = inspected.base;
@@ -246,21 +264,23 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       }
       if (mode === 'audio-only' && root.settings?.dolby && withoutDolby) {
         // The server sent the file as it is because its sound was to be decoded here, which turned out not
-        // to be possible. The player asks for the title again, and closes this one while the engine waits.
+        // to be possible. The player asks for the title again.
         withoutDolby();
-        return new Promise<never>((_, reject) => operationSignal.addEventListener('abort', () => reject(operationSignal.reason), { once: true }));
+        return closing(operationSignal);
       }
-      if (mode !== 'subtitle-extract') compatibilityFailure = `${reason}. ${mode === 'audio-only' ? 'Server audio conversion is available for live IPTV channels only.' : 'This source has no compatibility mode.'}`;
+      if (mode === 'full' && cannotShow?.(kindOfPicture || '')) return closing(operationSignal);
+      if (mode === 'full') compatibilityFailure = `This browser cannot show the picture of this ${item.type === 'live' ? 'channel' : 'title'}${kindOfPicture ? ` (${kindOfPicture})` : ''}.`;
+      else if (mode !== 'subtitle-extract') compatibilityFailure = `${reason}. ${mode === 'audio-only' ? 'Server audio conversion is available for live IPTV channels only.' : 'This source has no compatibility mode.'}`;
       throw new Error(compatibilityFailure || 'This source needs a supported codec.');
     },
   };
   const replaying = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; }, files.fetch);
   let converting = false, conversionWhole = false, channelBrokeOff = false;
   const fetchForEngine: typeof fetch = async (input, init) => {
-    if (live?.answers(input, init)) return live.fetch(input, init);
+    if (live?.answers(input, init)) return looking(await live.fetch(input, init));
     // A channel that comes as one long answer, converted for this screen, has no end: something broke it off then.
-    if (current.isLive && current.streamKind === 'continuous-ts') { channelBrokeOff = false; return untilItEnds(await replaying(input, init), () => { channelBrokeOff = true; }); }
-    if (playback.compatibility !== 'vod') return replaying(input, init);
+    if (current.isLive && current.streamKind === 'continuous-ts') { channelBrokeOff = false; return passing(looking(await replaying(input, init)), { over: () => { channelBrokeOff = true; } }); }
+    if (playback.compatibility !== 'vod') return looking(await replaying(input, init));
     // After a failure the engine would read the whole conversion again, from its beginning.
     if (converting && elsewhere?.()) return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     converting = true; conversionWhole = false;

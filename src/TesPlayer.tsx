@@ -5,7 +5,7 @@ import SutroIcon from "./SutroIcon";
 import LiveIndicator from "./LiveIndicator";
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import PlaybackStats from './PlaybackStats';
-import { carModeChannel, carModeChosenByViewer, HALF_FRAME_RATE_KEY, PLAYBACK_STATS_KEY, readDevicePreference, writeCarModeOverride, writeDevicePreference, type CarModeHeight } from './device-preferences';
+import { carModeChannel, carModeChosenByViewer, HALF_FRAME_RATE_KEY, needsCarMode, PLAYBACK_STATS_KEY, readDevicePreference, writeCarModeOverride, writeDevicePreference, type CarModeHeight } from './device-preferences';
 import { readYouTubeHeight, writeYouTubeAutoHeight, writeYouTubeHeight, youtubeAutoDefault } from './playback-selection';
 import { playerViewChanged } from './player-view';
 import { createPlaybackHealth, cutOff, largerSize, smallerSize, type HealthVerdict } from './playback-health';
@@ -19,6 +19,8 @@ import { defaultPlayerPreferences, preferredSubtitleTrack } from './player-prefe
 import { createTesPlayAdapter, TesPlaySourceError } from './tesplayer-adapter';
 import { captionChannel, captionRows, captionsToSwitchOn, readCaptionChannel, subtitleLabel, writeCaptionChannel } from './closed-captions';
 import { registerAacMainRelabelDecoder } from './aac-main-decoder';
+import { pictureDecoders } from './picture-decoder';
+import { ENGINE_READS } from './ts-picture';
 import { decodesDolby, loadDolbyDecoder, playDolby, refuseDolby, registerDolbyDecoder } from './dolby-decoder';
 
 const time = (seconds: number) => {
@@ -42,8 +44,9 @@ function browserCapabilities() {
   }
   return capabilityProbe;
 }
+type Notice = { text: string; until: number };
 // What the player last changed on its own, shown for a few seconds after the stream reopens.
-let adaptNotice: { text: string; until: number } | null = null;
+let adaptNotice: Notice & { item: string } | null = null;
 // Automatic YouTube sizes go no smaller than this.
 const SMALLEST_AUTO_HEIGHT = 360;
 /** 1080p60, 720p, 480p… */
@@ -99,9 +102,9 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
   const chooseHalfFrameRate = () => { const value = !halfFrameRate; writeDevicePreference(HALF_FRAME_RATE_KEY, value); setHalfFrameRate(value); setSettings(false); if (isLive) freshRetry.current(); else vodSeek.current?.(range(now()).position); };
   // A stream that keeps stalling or dropping frames moves to a lighter one on its own: a smaller
   // YouTube size on Auto, or car mode for a live channel. Choices made in the player are kept.
-  const [notice, setNotice] = useState(() => adaptNotice && adaptNotice.until > Date.now() ? adaptNotice.text : '');
-  useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(''), Math.max(1000, (adaptNotice?.until ?? 0) - Date.now())); return () => clearTimeout(timer); }, [notice]);
-  const reopen = (text: string) => { adaptNotice = { text, until: Date.now() + 6000 }; freshRetry.current(true); };
+  const [notice, setNotice] = useState<Notice | null>(() => adaptNotice?.item === itemKey(item) && adaptNotice.until > Date.now() ? adaptNotice : null);
+  useEffect(() => { if (!notice || notice.until === Infinity) return; const timer = setTimeout(() => setNotice(null), Math.max(1000, notice.until - Date.now())); return () => clearTimeout(timer); }, [notice]);
+  const reopen = (text: string) => { adaptNotice = { item: itemKey(item), text, until: Date.now() + 6000 }; freshRetry.current(true); };
   const adapt = useRef<(verdict: HealthVerdict) => void>(() => undefined);
   adapt.current = (verdict) => {
     if (!verdict) return;
@@ -126,6 +129,8 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     reopen(carModeHeight ? `Car mode ${next}p to keep this channel smooth` : 'Car mode on to keep this channel smooth');
   };
   const getEngineSnapshot = useCallback(() => engine.current?.getSnapshot() ?? null, []);
+  const pictures = useRef<ReturnType<typeof pictureDecoders> | null>(null);
+  const deviceRefuses = useCallback(() => !!pictures.current?.software, []);
   const [message, setMessage] = useState(INITIAL_MESSAGE);
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -193,7 +198,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     // Name what the server said about the failed stream (car mode, a provider refusal), not just the code.
     const said = recentMediaError(), told = said?.taken || ['DEMUX_FAILED','NETWORK_TIMEOUT','NETWORK_FAILED','RECOVERY_EXHAUSTED'].includes(typed?.code || '') ? said : null;
     const text = told ? `${told.message.replace(/\.?$/, '.')}${told.taken ? '' : playback.compatibility === 'video' ? ' Try again, or play the native stream.' : ' Reopen this title or try another stream.'}`
-      : reason instanceof TesPlaySourceError ? reason.message : unavailable ? 'This browser does not support TesPlayer canvas playback. Use an updated browser with WebCodecs enabled.' : unsupported && ['RECOVERY_EXHAUSTED','DEMUX_FAILED','DECODE_FAILED'].includes(typed?.code || '') ? `${unsupported} Try another channel.` : typed?.code ? `Playback could not continue (${typed.code}${reason instanceof Error && reason.message ? `: ${reason.message}` : ''}). Reopen this title or try another stream.` : 'This source could not play. Check its connection and browser codec support, then try again.';
+      : reason instanceof TesPlaySourceError ? reason.message : unavailable ? 'This browser does not support TesPlayer canvas playback. Use an updated browser with WebCodecs enabled.' : unsupported && ['RECOVERY_EXHAUSTED','DEMUX_FAILED','DECODE_FAILED'].includes(typed?.code || '') ? `${unsupported} Try another ${item.type === 'live' ? 'channel' : 'title'}.` : typed?.code ? `Playback could not continue (${typed.code}${reason instanceof Error && reason.message ? `: ${reason.message}` : ''}). Reopen this title or try another stream.` : 'This source could not play. Check its connection and browser codec support, then try again.';
     // The connection broke in the first moments of a channel: what came of it cannot be continued, and the page opens it again.
     const broke = reason instanceof TesPlaySourceError ? reason.broke : !said && !unsupported && typed?.code === 'DEMUX_FAILED' && !latest.current?.diagnostics.renderedFrames;
     if (reportError.current(text, told?.taken, broke)) return;
@@ -207,6 +212,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     let didComplete = false;
     let lastSavedPhase = '';
     adapterRef.current = null;
+    const decoders = pictures.current = pictureDecoders();
     // What the server said of the stream before does not hold for this one.
     clearMediaError();
     latest.current = null; draw(null); setBusy(true); setFailed(false); setMessage('Getting your stream ready');
@@ -218,6 +224,8 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
       progress.current(completed && duration ? duration : state.positionSeconds, duration, completed||stopped?'stopped':state.phase==='ended'||state.phase==='error'?'stopped':state.phase==='paused'?'paused':'playing');
       if (completed) didComplete = true;
     };
+    // A channel with nothing on it may take a while to say so (see server/silent-channel.js).
+    const quiet = window.setTimeout(() => { if (!adapterRef.current && !controller.signal.aborted && options.current.item.type === 'live') setMessage('Nothing has come from this channel yet. It may be off the air.'); }, 8000);
     const resumeAt = options.current.resume;
     let captionsWanted = false, captionsSeenAt: number | undefined;
     // Dolby sound that cannot be decoded here after all: the title opens again where it is, converted by the server as it always was.
@@ -241,13 +249,26 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
       vodSeek.current(at, !rested);
       return true;
     };
+    // A channel with a picture this browser has no decoder for is opened again, converted, unless somebody has chosen the native stream.
+    const cannotShow = (kind: string) => {
+      const { item } = options.current, channel = carModeChannel(item);
+      if (controller.signal.aborted) return true;
+      if (item.type === 'live' && playback.carMode && playback.compatibility !== 'video' && !carModeChosenByViewer(channel)) {
+        needsCarMode(channel);
+        reopen(`This browser cannot show ${kind ? `${kind} pictures` : 'this picture'}, so the channel is converted to 720p`);
+        return true;
+      }
+      // What the engine cannot show it reports itself. What it does not know it leaves out, and plays the sound.
+      if (kind && !ENGINE_READS.includes(kind)) setNotice({ text: `Only the sound of this channel plays. This browser cannot show its picture (${kind}).`, until: Infinity });
+      return false;
+    };
     const dolbyDone = playDolby(options.current.item, withoutDolby);
     const task = setupQueue.current.then(async () => {
       if (controller.signal.aborted) return;
       try {
         const dolby = decodesDolby(options.current.item);
         // The stream is looked up (a round trip to the server or more) while this browser's decoders are probed, not after.
-        const adapterReady = createTesPlayAdapter(before?.audioTrackId ? { ...playback, settings: { ...playback.settings, audioTrackId: before.audioTrackId } } : playback, options.current.item, controller.signal, { dolby, withoutDolby, elsewhere });
+        const adapterReady = createTesPlayAdapter(before?.audioTrackId ? { ...playback, settings: { ...playback.settings, audioTrackId: before.audioTrackId } } : playback, options.current.item, controller.signal, { dolby, withoutDolby, elsewhere, cannotShow });
         adapterReady.catch(() => { /* Reported below, after the checks that come first. */ });
         const [capabilities,preferences] = await Promise.all([browserCapabilities(),playback.defaults || api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).catch(()=>subtitlePreferences.current)]);
         subtitlePreferences.current=preferences;
@@ -267,8 +288,8 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
           gone = true; error(new Error('Somebody else has the stream.'));
         };
         const read: typeof fetch = async (input, init) => { const response = await adapter.fetch(input, init); if (response.status === 409) taken(); return response; };
-        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: read, createInput: adapter.createInput, readsAtOnce: adapter.readsAtOnce, decodesAudio: async config => ['ac-3', 'ec-3'].includes(config.codec) && decodesDolby(options.current.item) && loadDolbyDecoder() },
-          policy: { ...DEFAULT_PLAYER_POLICY, ...playbackBufferLimits(navigator.userAgent), halfFrameRate, directProbeTimeoutMs: 10000, progressTimeoutMs: 30000, softStallMs: 30000, hardStallMs: 90000, startupTimeoutMs: { direct: 30000, provider: 60000, compatibility: 120000 } },
+        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: read, createVideoDecoder: decoders.create, createInput: adapter.createInput, readsAtOnce: adapter.readsAtOnce, decodesAudio: async config => ['ac-3', 'ec-3'].includes(config.codec) && decodesDolby(options.current.item) && loadDolbyDecoder() },
+          policy: { ...DEFAULT_PLAYER_POLICY, ...playbackBufferLimits(navigator.userAgent, adapter.session.streamKind === 'continuous-ts'), halfFrameRate, directProbeTimeoutMs: 10000, progressTimeoutMs: 30000, softStallMs: 30000, hardStallMs: 90000, startupTimeoutMs: { direct: 30000, provider: 60000, compatibility: 120000 } },
         });
         engine.current = active;
         unsubscribe = active.subscribe((event) => {
@@ -357,6 +378,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     window.addEventListener('aperture:remote', remote);
     return () => {
       save(false,true); controller.abort(); unsubscribe(); dolbyDone(); setStarved(false);
+      window.clearTimeout(quiet);
       window.clearInterval(interval);
       window.clearInterval(watch);
       window.removeEventListener('pagehide', beforeLeaving);
@@ -433,8 +455,8 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
         {busy || starved ? <LoaderCircle className="spin" size={32} /> : failed ? <><button className="button primary" onClick={() => { reportError.current('');clearMediaError();retries.current=0;freshRetry.current(); }}>Try again</button>{playback.compatibility === 'video' && <button className="button ghost" onClick={() => { reportError.current('');clearMediaError();retries.current=0;writeCarModeOverride(carModeChannel(item),'off');freshRetry.current(); }}>Play native</button>}</> : audioUnlockRequired ? <button className="button primary" onClick={() => {reveal();void toggle();}}>Enable playback on this screen</button> : <button className="tesplayer-big-play" onClick={() => {reveal();void toggle();}} aria-label={snapshot?.phase === 'playing' ? 'Pause video' : snapshot?.phase === 'ended' ? 'Play again' : 'Play video'}><SutroIcon name={snapshot?.phase==='playing'?'pause':'play'}/></button>}
         {(snapshot?.phase!=='playing' || audioUnlockRequired || starved)&&<span role="status">{audioUnlockRequired ? 'Your phone is ready. Tap once here to start picture and sound.' : starved && !busy ? 'Waiting for the connection' : message}</span>}
       </div>}
-      {showStats && <PlaybackStats getSnapshot={getEngineSnapshot} />}
-      {notice && <div className="tesplayer-notice" role="status">{notice}</div>}
+      {showStats && <PlaybackStats getSnapshot={getEngineSnapshot} deviceRefuses={deviceRefuses} />}
+      {notice && <div className={`tesplayer-notice ${notice.until === Infinity ? 'lasting' : ''}`} role="status">{notice.text}</div>}
       {captions.length > 0 && (captionChannel(snapshot?.selectedSubtitleTrackId)
         ? <div className="tesplayer-captions closed-captions" aria-live="off">{captionRows(captions[captions.length-1].text).map((row, index) => <span key={index} style={{marginLeft:`${row.indent}ch`}}>{row.text}</span>)}</div>
         : <div className="tesplayer-captions" aria-live="off">{captions.map((cue, index) => <span key={`${cue.id}-${index}`}>{cue.text}</span>)}</div>)}

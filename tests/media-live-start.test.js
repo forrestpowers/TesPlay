@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { LIVE_START_SEGMENTS, trimLivePlaylist } from '../server/media.js';
+import { countFromLess, LIVE_START_SEGMENTS, trimLivePlaylist } from '../server/media.js';
 
 const rolling = (first, count, extra = '') =>
   ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:6', `#EXT-X-MEDIA-SEQUENCE:${first}`, ...extra ? [extra] : [],
@@ -57,6 +57,24 @@ test('playlists that are not a plain rolling live list are left exactly as they 
   assert.equal(trimLivePlaylist(rolling(0, 6), 0), null);
 });
 
+test('a provider that counts segments by the clock is counted from less, and steadily', () => {
+  const number = (text) => Number(/#EXT-X-MEDIA-SEQUENCE:(\d+)/.exec(text)[1]), list = {};
+  // The player's clock begins at this number times the length of a segment, in microseconds. A decoder takes 2^53 at most.
+  assert.ok(1798211197 * 6 * 1e6 > Number.MAX_SAFE_INTEGER);
+  const from = number(countFromLess(rolling(1798211197, 6), list));
+  assert.ok(from < 1e6);
+  assert.equal(countFromLess(rolling(1798211197, 6), {}), rolling(1798211197, 6).replace('1798211197', String(from)), 'nothing else is changed');
+  assert.equal(number(countFromLess(rolling(1798211203, 6), list)), from + 6);
+  // Past a round number the count goes on.
+  const late = {}; assert.equal(number(countFromLess(rolling(1798999998, 6), late)), 999998); assert.equal(number(countFromLess(rolling(1799000003, 6), late)), 1000003);
+  // The provider starts the channel again and counts from the beginning, or from an earlier time.
+  assert.equal(number(countFromLess(rolling(4, 6), late)), 4); assert.equal(number(countFromLess(rolling(1700000007, 6), late)), 7);
+  // Microseconds, as FFmpeg can count too.
+  assert.ok(number(countFromLess(rolling(1798211197000000, 3), {})) < 1e6);
+  for (const as of [rolling(40, 6), rolling(999999, 6), '#EXTM3U\n#EXTINF:6,\na.ts\n', '<html>', rolling(1798211197, 6, '#EXT-X-KEY:METHOD=AES-128,URI="key"')]) assert.equal(countFromLess(as, {}), as);
+  for (const key of ['#EXT-X-KEY:METHOD=AES-128,URI="key",IV=0x01', '#EXT-X-KEY:METHOD=NONE']) assert.equal(number(countFromLess(rolling(1798211197, 6, key), {})), from, key);
+});
+
 test('the relay shortens a live playlist only until the viewer has asked for a segment', async () => {
   const { default: express } = await import('express');
   const { createMediaService } = await import('../server/media.js');
@@ -64,6 +82,7 @@ test('the relay shortens a live playlist only until the viewer has asked for a s
   const provider = http.createServer((request, response) => {
     if (request.url === '/live.m3u8') { playlistReads++; response.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); response.end(rolling(first, 6)); }
     else if (request.url === '/master.m3u8') { response.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); response.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000\n/live.m3u8\n'); }
+    else if (request.url === '/clock.m3u8') { response.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); response.end(rolling(1798211000 + first, 6)); }
     else if (request.url === '/film.m3u8') { response.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); response.end(rolling(0, 6) + '#EXT-X-ENDLIST\n'); }
     else { response.writeHead(200, { 'Content-Type': 'video/mp2t' }); response.end(request.url); }
   });
@@ -107,6 +126,10 @@ test('the relay shortens a live playlist only until the viewer has asked for a s
     const quality = segments(await read(service.register(req, null, { url: 'http://203.0.113.21/master.m3u8', kind: 'hls' })));
     assert.equal(quality.length, 1);
     assert.equal(segments(await read(quality[0])).length, 6);
+    // Numbers taken from the clock reach the player small, and count on from there.
+    const clock = service.register(req, null, { url: 'http://203.0.113.21/clock.m3u8', kind: 'hls' });
+    const begun = await read(clock); assert.match(begun, /#EXT-X-MEDIA-SEQUENCE:211105\n/); assert.deepEqual(await names(begun), ['/seg1798211105.ts', '/seg1798211106.ts']);
+    first = 102; assert.match(await read(clock), /#EXT-X-MEDIA-SEQUENCE:211102\n/);
     // A finished playlist is relayed whole.
     assert.equal(segments(await read(service.register(req, null, { url: 'http://203.0.113.21/film.m3u8', kind: 'hls' }))).length, 6);
   } finally {

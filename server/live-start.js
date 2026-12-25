@@ -11,6 +11,7 @@
 // renewed addresses, second attempts and limits are the same. Whatever does not arrive here the
 // player asks for itself, as it does without this.
 import { Writable } from "node:stream";
+import { explainSilence, SILENT_MS } from "./silent-channel.js";
 import { firstPictureAndSound } from "./ts-order.js";
 
 export const LIVE_START_TYPE = "application/x-tesplay-live-start";
@@ -18,8 +19,9 @@ export const LIVE_START_TYPE = "application/x-tesplay-live-start";
  * What a piece holds. Each piece is its kind (one byte), its length (four bytes) and its bytes.
  * `settled`: what was sent so far is the segment's beginning, whole though in another order, and
  * what follows is in the provider's order. From here on the rest can be asked for by its place.
+ * `nothing` comes in the playlist's place when the channel has none, with the reason.
  */
-export const PIECE = { playback: 0, playlist: 1, segment: 2, bytes: 3, complete: 4, settled: 5 };
+export const PIECE = { playback: 0, playlist: 1, segment: 2, bytes: 3, complete: 4, settled: 5, nothing: 6 };
 /** How long the first sound may keep the rest of the segment waiting. */
 const SOUND_WAIT_MS = 400;
 /** Headers of a segment's answer the player reads. */
@@ -54,9 +56,10 @@ export function firstSegment(playlist, behind) {
 
 /**
  * Answers `res` with `playback`, then with the playlist behind `playback.url` and its first
- * segment, `behind` from the end of the list. `handler` is the media handler.
+ * segment, `behind` from the end of the list. `handler` is the media handler, `asStream` asks the
+ * provider for the channel in another way (see silent-channel.js).
  */
-export async function sendLiveStart(req, res, playback, handler, behind) {
+export async function sendLiveStart(req, res, playback, handler, behind, asStream) {
   // Without this header some reverse proxies hold small pieces back until more has arrived.
   res.status(200).set({ "Content-Type": LIVE_START_TYPE, "Cache-Control": "private, no-store", "X-Accel-Buffering": "no" });
   const gone = () => res.destroyed || res.writableEnded;
@@ -72,11 +75,12 @@ export async function sendLiveStart(req, res, playback, handler, behind) {
       res.on("drain", go).on("close", go);
     });
   };
-  /** Asks the media handler for a ticket; resolves with whether all of it came. */
-  const ask = (token, range, take) => new Promise((resolve) => {
+  /** Asks the media handler for a ticket, until `stop`; resolves with whether all of it came. */
+  const ask = (token, range, take, stop) => new Promise((resolve) => {
     const reply = new Reply(take), leave = () => reply.destroy();
     if (gone()) return resolve(false);
     res.once("close", leave);
+    stop?.addEventListener("abort", leave, { once: true });
     reply.on("error", () => {});
     reply.once("close", () => { res.off("close", leave); resolve(reply.writableFinished && reply.statusCode < 300); });
     const headers = { ...req.headers };
@@ -86,8 +90,12 @@ export async function sendLiveStart(req, res, playback, handler, behind) {
   });
   try {
     await send(PIECE.playback, Buffer.from(JSON.stringify(playback)));
-    const parts = [];
-    if (!await ask(playback.url.slice("/api/media/".length), null, async (chunk) => { parts.push(chunk); })) return;
+    const parts = [], silence = new AbortController();
+    let reason = null;
+    const silent = asStream && setTimeout(() => explainSilence(asStream, silence.signal).then((why) => { reason = why; silence.abort(); }, () => { /* The playlist came. */ }), SILENT_MS);
+    const listed = await ask(playback.url.slice("/api/media/".length), null, async (chunk) => { parts.push(chunk); }, silence.signal);
+    clearTimeout(silent); silence.abort();
+    if (!listed) { if (reason) await send(PIECE.nothing, Buffer.from(reason)); return; }
     const playlist = Buffer.concat(parts);
     await send(PIECE.playlist, playlist);
     const first = firstSegment(playlist.toString("utf8"), behind);

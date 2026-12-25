@@ -303,6 +303,20 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       throw providerError("The IPTV provider rejected these credentials.");
     return result;
   }
+  /** How many streams at a time the account allows, 0 without a limit, and how many are open. NaN where the provider does not say. */
+  async function streamsOf(c, signal) {
+    const { max_connections: most, active_cons: open } = (await xtream(c, undefined, {}, signal)).user_info ?? {};
+    const [allowed, used] = [most, open].map((count) => /^\d+$/.test(count ?? "") ? Number(count) : NaN);
+    return { allowed, used };
+  }
+  /** Asks for a channel as one stream, and leaves it again: the status of the answer, or null where that could be one stream too many. */
+  const asStream = (c, url) => async (signal) => {
+    const { allowed, used } = await streamsOf(c, signal);
+    if (!(allowed === 0 || allowed > 1 && !(used >= allowed))) return null;
+    const answer = await request(url, { allowedPrivateHosts: privateHosts(c.config.url), signal });
+    answer.destroy();
+    return answer.statusCode;
+  };
   /**
    * A film, series or channel list as the provider sends it, compressed when it can. It is read
    * on a second thread while it arrives, because a long list would otherwise hold up every
@@ -744,7 +758,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       const conversion = () => compatibility === "video" ? { remux: "video", transcodeHeight: carHeight } : compatibility ? { remux: compatibility } : {};
       const converted = () => compatibility ? { compatibility, isLive: true, ...(compatibility === "video" ? { carModeHeight: carHeight } : {}) } : {};
       if (c.type === "xtream") {
-        media.learnLimit(req, c, async () => { const most = (await xtream(c)).user_info?.max_connections; return /^\d+$/.test(most ?? "") ? Number(most) : NaN; });
+        media.learnLimit(req, c, async () => (await streamsOf(c)).allowed);
         if (!IPTV_KINDS.includes(kind === "episode" ? "series" : kind)) throw iptvOnDemandOff();
         // A title's details only ask how it plays; whoever plays it asks for a place in it.
         if (kind !== "live" && req.query.start === undefined) media.looksInto(req, c);
@@ -830,7 +844,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
           ...titleDirect,
         };
         // A player that can take it gets the playlist and the first segment along with the address.
-        if (kind === "live" && type === "hls" && req.query.ahead === "1") return await media.liveStart(req, res, answer);
+        if (kind === "live" && type === "hls" && req.query.ahead === "1") return await media.liveStart(req, res, answer, asStream(c, u.toString().replace(/\.m3u8$/, ".ts")));
         return res.json(answer);
       }
       if (c.type === "m3u") {

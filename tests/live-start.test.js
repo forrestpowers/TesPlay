@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { registerProviderRoutes } from '../server/providers.js';
 import { firstSegment, LIVE_START_TYPE } from '../server/live-start.js';
 import { mayRenew } from '../server/media.js';
+import { explainSilence, NOTHING_SENT, OFF_AIR } from '../server/silent-channel.js';
 
 function moduleUrl(path, replacements = {}) {
   let code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
@@ -25,6 +26,8 @@ async function panel(t, options = {}) {
     const url = new URL(req.url, 'http://panel');
     state.asked.push(url.pathname);
     const token = url.searchParams.get('token');
+    if (state.silent && /^\/live\/.*\.m3u8$/.test(url.pathname)) { state.waiting = (state.waiting ?? 0) + 1; return res.once('close', () => { state.waiting--; }); }
+    if (state.stream && /^\/live\/.*\.ts$/.test(url.pathname)) return state.stream(res, url.pathname);
     if (/^\/live\/.*\.m3u8$/.test(url.pathname) && !token) {
       if (state.closed) return res.writeHead(403).end('no');
       if (state.leadsTo) return res.writeHead(302, { Location: state.leadsTo, 'Content-Length': 0 }).end();
@@ -42,6 +45,7 @@ async function panel(t, options = {}) {
       return res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(state.playlist?.(token) ??
         `#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:40\n${[40, 41, 42, 43].map((n) => `#EXTINF:10,\n/hls/${token}/${n}.ts\n`).join('')}`);
     }
+    if (url.pathname === '/player_api.php' && !url.searchParams.get('action')) return res.end(JSON.stringify({ user_info: { auth: 1, ...state.accounts?.[url.searchParams.get('username')] } }));
     if (url.pathname === '/player_api.php') return res.end(JSON.stringify({ movie_data: { container_extension: 'mp4' }, info: {} }));
     if (url.pathname.startsWith('/movie/')) { if (state.newest) state.tokens.clear(); return res.writeHead(404).end(); }
     if (!state.tokens.has(/^\/hls\/(\w+)\//.exec(url.pathname)?.[1])) return res.writeHead(403).end('token');
@@ -57,7 +61,7 @@ async function panel(t, options = {}) {
   const original = http.request;
   // Keep DNS/address validation intact; route the transport to this owned server.
   http.request = (target, settings, callback) => original(new URL(`http://127.0.0.1:${server.address().port}${target.pathname}${target.search}`), { ...settings, lookup: undefined }, callback);
-  const app = express(), connections = new Map([['c', { id: 'c', type: 'xtream', name: 'IPTV', config: { url: 'http://203.0.113.20', username: 'viewer', password: 'fixture-password', output: state.output } }]]);
+  const app = express(), connections = new Map([['c', { id: 'c', type: 'xtream', name: 'IPTV', config: { url: 'http://203.0.113.20', username: 'viewer', password: 'fixture-password', output: state.output } }], ...Object.keys(state.accounts ?? {}).map((username) => [username, { id: username, type: 'xtream', name: 'IPTV', config: { url: 'http://203.0.113.20', username, password: 'fixture-password' } }])]);
   app.use(express.json(), (req, _res, next) => { req.user = { id: 'owner' }; req.session = { id: req.headers['x-session'] || 'session' }; req.profile = req.headers['x-profile'] || 'p1'; next(); });
   registerProviderRoutes(app, { stars: () => [], getProfileId: (req) => req.profile, getConnection: (_req, id) => connections.get(id), sealMedia: () => '', openMedia: () => null }, { innertube: null, iptvOnDemand: true });
   app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message, code: error.code }));
@@ -144,6 +148,38 @@ test('what the provider refuses is left out and asked for in the usual way', asy
   assert.match((await qualities.liveStart.playlist).text, /STREAM-INF/); assert.equal(await qualities.liveStart.segment, null);
   assert.equal(asked(state).length, 0);
   await assert.rejects(requestLive('/playback?connectionId=missing&itemId=1&kind=live', new AbortController().signal), (error) => !!error.message);
+});
+
+test('a channel with nothing on it says so within seconds, and is not waited for any longer', async (t) => {
+  // Its playlist is never answered. As one stream the provider does not find channel 7, while channel 8 is merely slow.
+  let open = 0;
+  const state = await panel(t, {
+    silent: true, accounts: { several: { max_connections: '4', active_cons: '1' }, one: { max_connections: '1' }, full: { max_connections: '4', active_cons: '4' }, unknown: {} },
+    stream: (res, path) => { if (!path.endsWith('/8.ts')) return res.writeHead(404).end(); open++; res.writeHead(200, { 'Content-Type': 'video/mp2t' }); res.write(SEGMENT.subarray(0, 1880)); res.once('close', () => { open--; }); },
+  });
+  const began = Date.now(), leaving = new AbortController(), ask = (id, connectionId, signal = leaving.signal) => requestLive(playbackPath({ ...channel(id), connectionId }), signal);
+  const [off, ...others] = await Promise.all([ask(7, 'several', new AbortController().signal), ask(8, 'several'), ask(7, 'one'), ask(7, 'full'), ask(7, 'unknown')]);
+  assert.match(off.url, /^\/api\/media\//); await until(() => state.waiting === 5);
+  assert.deepEqual(await off.liveStart.playlist, { nothing: 'This channel is off the air right now.' });
+  assert.ok(Date.now() - began < 4000); assert.equal(await off.liveStart.segment, null);
+  // Whoever waits for the others goes on waiting, and the stream channel 8 was asked for with is left at once.
+  await until(() => state.asked.filter((path) => path === '/player_api.php').length === 5); await until(() => open === 0 && state.waiting === 4); await wait(150);
+  assert.equal(await Promise.race([...others.map(({ liveStart }) => liveStart.playlist), 'still waiting']), 'still waiting');
+  // Where the account allows one stream, or all of them are in use, or nobody knows, it is not asked for that way.
+  assert.deepEqual(state.asked.filter((path) => path.endsWith('.ts')).sort(), ['/live/several/fixture-password/7.ts', '/live/several/fixture-password/8.ts']);
+  assert.equal(state.sent.length, 5, 'the page has asked for nothing else');
+  leaving.abort(); await until(() => state.waiting === 0);
+});
+
+test('the reason for a silence is given as soon as it is clear, or when the wait is over', async () => {
+  const never = () => new Promise(() => {}), signal = new AbortController().signal, reason = (asStream) => explainSilence(asStream, signal, 60);
+  assert.equal(await reason(async () => 404), OFF_AIR); assert.equal(await reason(async () => 410), OFF_AIR);
+  const began = Date.now();
+  // Alive, refused for another reason, not to be asked, no answer, and out of reach.
+  for (const answer of [async () => 200, async () => 403, async () => null, never, async () => { throw new Error('No.'); }]) assert.equal(await reason(answer), NOTHING_SENT);
+  assert.ok(Date.now() - began >= 5 * 55);
+  const stop = new AbortController(), waiting = explainSilence(never, stop.signal, 10_000);
+  stop.abort(); await assert.rejects(waiting, { name: 'AbortError' });
 });
 
 test('an address that leads nowhere is explained, and the server goes on for everybody else', async (t) => {

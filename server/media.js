@@ -289,6 +289,24 @@ export function rewriteHls(text, base, register) {
     .join("\n");
 }
 
+/** Numbers up to here are left as they are. */
+const SMALL_COUNT = 1_000_000;
+/**
+ * A channel's list with smaller numbers, where the provider counts its segments by the clock (1798211197 and on).
+ *
+ * The player's time for a channel begins at the number of its first segment times the length of one. By the
+ * clock, and with segments of six seconds, that is more than a browser's decoder takes for a time, and the
+ * channel never plays. What is taken off stays the same for as long as this list is read, or the player would
+ * lose count. Where the number is also what a segment is decrypted with, it stays.
+ */
+export function countFromLess(text, list) {
+  const number = Number(/^#EXT-X-MEDIA-SEQUENCE:(\d+)/m.exec(text)?.[1]);
+  if (!Number.isSafeInteger(number) || number < SMALL_COUNT || /^#EXT-X-KEY:(?!METHOD=NONE)(?!.*[,:]IV=)/m.test(text)) return text;
+  // Less than before: the provider began to count anew.
+  if (!(list.countedFrom <= number)) list.countedFrom = number - number % SMALL_COUNT;
+  return text.replace(/^(#EXT-X-MEDIA-SEQUENCE:)\d+/m, `$1${number - list.countedFrom}`);
+}
+
 // The player joins a live channel this many segments behind its newest one
 // (the engine's liveEdgeTargetDurations policy). Keep the two in step.
 export const LIVE_START_SEGMENTS = 2;
@@ -1044,8 +1062,9 @@ export function createMediaService(ctx) {
           if (item.children.size > 20000) item.children.delete(item.children.keys().next().value);
           return child;
         });
-        item.manifest = { text: rewritten, expires: Date.now() + 1000 };
-        return res.type("application/vnd.apple.mpegurl").send(rewritten);
+        const text = countFromLess(rewritten, item);
+        item.manifest = { text, expires: Date.now() + 1000 };
+        return res.type("application/vnd.apple.mpegurl").send(text);
       }
       // Only media/artwork/text subtitles can be served through the authenticated proxy.
       if (
@@ -1612,6 +1631,6 @@ export function createMediaService(ctx) {
   };
   /** Whether someone is watching: something is being relayed, or was a moment ago (a channel comes in pieces). */
   const watching = (withinMs = 60_000) => relaying > 0 || Date.now() - relayedAt < withinMs;
-  const liveStart = (req, res, playback) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS);
+  const liveStart = (req, res, playback, asStream) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS, asStream);
   return { register, handler, release, releaseHandler, liveStart, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, looksInto, takenFrom, learnLimit, carModeAvailable: !!transcoder };
 }

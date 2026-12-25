@@ -9,15 +9,15 @@ import type { MediaItem, Playback, PlaybackSettings } from './types';
  */
 
 const TYPE = 'application/x-tesplay-live-start';
-const PIECE = { playback: 0, playlist: 1, segment: 2, bytes: 3, complete: 4, settled: 5 };
+const PIECE = { playback: 0, playlist: 1, segment: 2, bytes: 3, complete: 4, settled: 5, nothing: 6 };
 /** No piece but the first segment's bytes comes near this; more means this is something else. */
 const MAX_PIECE = 4 * 1024 * 1024;
 
 /** `settled`: what has arrived is the whole beginning of the segment, so that the rest can be asked for by its place. */
 export type FirstSegment = { url: string; response: Response; settled: () => boolean };
 export type LiveStart = {
-  /** The playlist, or null when it has to be asked for. */
-  playlist: Promise<{ text: string; at: number } | null>;
+  /** The playlist, or null when it has to be asked for; `nothing` says why there is none. */
+  playlist: Promise<{ text: string; at: number; nothing?: undefined } | { nothing: string } | null>;
   /** The first segment as the server answered it, its body still arriving; null when it has to be asked for. */
   segment: Promise<FirstSegment | null>;
   /** Stops what is still arriving. */
@@ -138,10 +138,13 @@ function readPieces(body: ReadableStream<Uint8Array>): Pieces {
 }
 
 function readStart(pieces: Pieces): LiveStart {
-  const playlist = pieces.next().then(piece => piece?.kind === PIECE.playlist ? { text: new TextDecoder().decode(piece.bytes), at: performance.now() } : null);
+  const playlist: LiveStart['playlist'] = pieces.next().then(piece => {
+    const text = piece && new TextDecoder().decode(piece.bytes);
+    return text && piece.kind === PIECE.playlist ? { text, at: performance.now() } : text && piece.kind === PIECE.nothing ? { nothing: text } : null;
+  });
   const segment = playlist.then(async list => {
-    const piece = list && await pieces.next();
-    if (piece?.kind !== PIECE.segment) { pieces.cancel(); return null; }
+    const piece = list && !list.nothing && await pieces.next();
+    if (!piece || piece.kind !== PIECE.segment) { pieces.cancel(); return null; }
     const about = JSON.parse(new TextDecoder().decode(piece.bytes)) as { url: string; status: number; headers: Record<string, string> };
     let settled = false;
     const body = new ReadableStream<Uint8Array>({
