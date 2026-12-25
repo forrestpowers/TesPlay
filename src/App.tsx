@@ -56,6 +56,7 @@ import { blankLibrary } from "./profile-library";
 import { loadHomeConnection } from "./home-library";
 import { homeReads } from "./startup-requests";
 import { startupRequests } from "./startup";
+import { greetingShown, nextPlayTurn, type PlayTurn } from "./greeting-turn";
 const loadRemote = () => import("./Remote");
 const Remote = lazy(loadRemote);
 const PairRemote = lazy(() => loadRemote().then(module => ({ default: module.PairRemote })));
@@ -119,6 +120,7 @@ export default function App() {
     const token = new URLSearchParams(location.hash.slice(1)).get("token");
     return id && token ? { id, token } : null;
   });
+  const [playTurn, setPlayTurn] = useState<PlayTurn>("closed");
   const [auth, setAuth] = useState<Auth | null>(null),
     [fatal, setFatal] = useState(""),
     [preview, setPreview] = useState(false);
@@ -597,7 +599,15 @@ export default function App() {
     </div>
   );
   const queueNavigation = player ? visibleQueueNeighbors(rawLibrary.queue || [], player, hideYouTubeShorts, connections, rawLibrary.progress) : null;
-  const playerView=player&&<Suspense fallback={rearScreen?<div className="rear-opening-player"><Busy label="Opening player"/></div>:<Busy label="Opening player"/>}>
+  // A greeting that goes before what is played: the player opens once it is over.
+  const nextTurn=nextPlayTurn(playTurn,!!player,auth?.greeting);
+  if(nextTurn!==playTurn)setPlayTurn(nextTurn);
+  const held=nextTurn==='greeting';
+  const greetingView=auth?.greeting&&!remoteMode&&<Suspense fallback={null}><Greeting key={auth.greeting.id} open={auth.greeting.moment==='play'?held:!player} holding={held} onDone={shown=>{
+    if(held)setPlayTurn('playing');
+    if(shown||!held)setAuth(value=>value&&{...value,greeting:shown?greetingShown(value.greeting):undefined});
+  }}/></Suspense>;
+  const playerView=player&&!held&&<Suspense fallback={rearScreen?<div className="rear-opening-player"><Busy label="Opening player"/></div>:<Busy label="Opening player"/>}>
     <Player key={rearScreen?`${playerProfileId}:remote:${remoteLoadId}`:playerProfileId||"player"}
       item={player} remoteOnly={rearScreen} settings={playerSettings}
       episodes={seriesEpisodes} episodesLoading={episodesLoading} episodesError={episodesError}
@@ -611,7 +621,7 @@ export default function App() {
       defaultCarMode={preferencesReady ? preferences.carMode : undefined}
       onNext={item=>open(item)}/>
   </Suspense>;
-  if (rearScreen)return <><Suspense fallback={<div className="boot"><Brand/></div>}><RearScreen auth={auth} roomId={roomId} paired={screenPaired} onPairState={setScreenPaired} onAuth={setAuth} onDisconnect={disconnectRearRemote} serverError={fatal}/></Suspense>{playerView}</>;
+  if (rearScreen)return <><Suspense fallback={<div className="boot"><Brand/></div>}><RearScreen auth={auth} roomId={roomId} paired={screenPaired} onPairState={setScreenPaired} onAuth={setAuth} onDisconnect={disconnectRearRemote} serverError={fatal}/></Suspense>{playerView}{greetingView}</>;
   if (fatal)
     return (
       <div className="fatal">
@@ -999,8 +1009,7 @@ export default function App() {
           </button>
         </Modal>
       )}
-      {/* Never over something that is playing: it waits until that is closed. */}
-      {auth.greeting && !player && <Suspense fallback={null}><Greeting onDone={() => setAuth(value => value && { ...value, greeting: false })} /></Suspense>}
+      {greetingView}
     </div></MediaDetailsContext.Provider>
   );
 }

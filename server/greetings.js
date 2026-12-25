@@ -4,9 +4,10 @@ import { cleanText, httpError } from "./security.js";
 import { startsLikePicture } from "./media.js";
 
 // A greeting the server owner leaves for one account: a photo, a line of text and a robot voice
-// that says it. It is shown once, the next time that account opens TesPlay, and then deleted.
+// that says it. It is shown a chosen number of times, when that account opens TesPlay or plays
+// something, and then deleted.
 
-const MAX_PHOTO_BYTES = 3 * 1024 * 1024;
+const MAX_PHOTO_BYTES = 3 * 1024 * 1024, MAX_TIMES = 20;
 
 /** What the voice is given to say: plain letters and punctuation, which is also all FFmpeg's filter syntax may see. */
 export const spoken = (text) => String(text).normalize("NFKD").replace(/[\u0300-\u036f'’]/g, "").replace(/&/g, " and ").replace(/[^A-Za-z0-9 ,.!?-]+/g, " ").replace(/\s+/g, " ").trim();
@@ -31,22 +32,35 @@ const pictureType = (bytes) => bytes[0] === 0xff ? "image/jpeg" : bytes[0] === 0
 
 export function createGreetings(db, { voice = robotVoice } = {}) {
   db.exec("CREATE TABLE IF NOT EXISTS greetings (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, id TEXT NOT NULL, message TEXT NOT NULL, photo BLOB NOT NULL, voice BLOB)");
-  const about = db.prepare("SELECT id,message,voice IS NOT NULL AS spoken FROM greetings WHERE user_id=?");
-  const find = (userId) => { const row = about.get(userId); return row ? { id: row.id, message: row.message, spoken: !!row.spoken } : null; };
+  // The first version showed every greeting once, on opening.
+  const columns = new Set(db.prepare("PRAGMA table_info(greetings)").all().map((column) => column.name));
+  if (!columns.has("moment")) db.exec("ALTER TABLE greetings ADD COLUMN moment TEXT NOT NULL DEFAULT 'open'");
+  if (!columns.has("times")) db.exec("ALTER TABLE greetings ADD COLUMN times INTEGER NOT NULL DEFAULT 1");
+  const ABOUT = "SELECT user_id,id,message,moment,times,voice IS NOT NULL AS spoken FROM greetings", about = db.prepare(`${ABOUT} WHERE user_id=?`);
+  const shape = (row) => ({ id: row.id, message: row.message, spoken: !!row.spoken, moment: row.moment, left: row.times });
+  const find = (userId) => { const row = about.get(userId); return row ? shape(row) : null; };
   const part = { photo: db.prepare("SELECT photo AS bytes FROM greetings WHERE user_id=?"), voice: db.prepare("SELECT voice AS bytes FROM greetings WHERE user_id=?") };
   return {
     find,
-    list: () => Object.fromEntries(db.prepare("SELECT user_id,message FROM greetings").all().map((row) => [row.user_id, row.message])),
+    list: () => Object.fromEntries(db.prepare(ABOUT).all().map((row) => [row.user_id, shape(row)])),
     async save(userId, body) {
       const message = cleanText(body?.message, "Message", 200);
+      const moment = body?.moment ?? "open", times = body?.times ?? 1;
+      if (moment !== "open" && moment !== "play") throw httpError(400, "Choose when to show the greeting.");
+      if (!Number.isInteger(times) || times < 1 || times > MAX_TIMES) throw httpError(400, `Choose between 1 and ${MAX_TIMES} times.`);
       const photo = Buffer.from(String(body?.photo || "").replace(/^data:[\w/+.-]+;base64,/, ""), "base64");
       if (photo.length > MAX_PHOTO_BYTES) throw httpError(413, "Choose a photo smaller than 3 MB.");
       if (photo.length < 16 || !startsLikePicture(photo)) throw httpError(400, "Choose a photo.");
       if (!db.prepare("SELECT 1 FROM users WHERE id=?").get(userId)) throw httpError(404, "Account not found.");
-      db.prepare("INSERT OR REPLACE INTO greetings(user_id,id,message,photo,voice) VALUES(?,?,?,?,?)").run(userId, randomBytes(9).toString("base64url"), message, photo, await voice(message));
+      db.prepare("INSERT OR REPLACE INTO greetings(user_id,id,message,photo,voice,moment,times) VALUES(?,?,?,?,?,?,?)").run(userId, randomBytes(9).toString("base64url"), message, photo, await voice(message), moment, times);
       return find(userId);
     },
-    remove: (userId, id) => { db.prepare("DELETE FROM greetings WHERE user_id=? AND (? IS NULL OR id=?)").run(userId, id ?? null, id ?? null); },
+    remove: (userId) => { db.prepare("DELETE FROM greetings WHERE user_id=?").run(userId); },
+    /** Shown once more; after the last time nothing is kept. */
+    seen(userId, id) {
+      db.prepare("UPDATE greetings SET times=times-1 WHERE user_id=? AND id=?").run(userId, id);
+      db.prepare("DELETE FROM greetings WHERE user_id=? AND times<1").run(userId);
+    },
     /** Sends the photo or the voice. */
     send(res, userId, name) {
       const row = part[name]?.get(userId);
@@ -60,7 +74,7 @@ export function createGreetings(db, { voice = robotVoice } = {}) {
 export function registerGreetingRoutes(app, { greetings, requireOwner }) {
   // For the person it is meant for.
   app.get("/api/greeting", (req, res) => res.json({ greeting: greetings.find(req.user.id) }));
-  app.post("/api/greeting/seen", (req, res) => { greetings.remove(req.user.id, String(req.body?.id || "")); res.json({ ok: true }); });
+  app.post("/api/greeting/seen", (req, res) => { greetings.seen(req.user.id, String(req.body?.id || "")); res.json({ ok: true }); });
   // For the server owner.
   app.get("/api/greetings", requireOwner, (_req, res) => res.json({ greetings: greetings.list() }));
   app.get("/api/accounts/:id/greeting", requireOwner, (req, res) => res.json({ greeting: greetings.find(req.params.id) }));

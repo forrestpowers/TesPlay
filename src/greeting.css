@@ -4,3 +4,4 @@
 .greeting p { position: absolute; inset: auto 0 0; margin: 0; padding: 96px 32px 48px; text-align: center; font: 600 clamp(28px, 4.4vw, 56px)/1.2 "Manrope", sans-serif; text-wrap: balance; overflow-wrap: anywhere; background: linear-gradient(transparent, #000c); }
 .greeting-tap { position: absolute; top: 32px; left: 50%; translate: -50% 0; display: flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 999px; background: #000b; border: 1px solid #ffffff40; font-size: 18px; white-space: nowrap; }
 .greeting-photo { display: block; max-width: 100%; max-height: 240px; margin: 4px auto 0; border-radius: 10px; }
+.account-form .form-grid select { display: block; width: 100%; margin-top: 8px; }

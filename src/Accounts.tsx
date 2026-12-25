@@ -4,7 +4,7 @@ import { api, errorMessage } from './api';
 import { Busy, Empty, Modal, ConnectorLogo } from './components';
 import type { Connection, Grant } from './types';
 import PlaybackDefaultsFields from './PlaybackDefaultsFields';
-import GreetingEditor from './GreetingEditor';
+import GreetingEditor, { type WaitingGreeting } from './GreetingEditor';
 import { defaultPlayerPreferences } from './player-preferences';
 type Account={id:string;name:string;email:string|null;username:string;role:'owner'|'member';disabled:boolean;grants:Grant[]};
 const kindsFor=(c:Connection)=>c.type==='xtream'&&!c.onDemand?['live']:kinds[c.type];
@@ -16,8 +16,8 @@ export default function Accounts({connections,onToast}:{connections:Connection[]
   const [editing,setEditing]=useState<Account|'new'|null>(null),[name,setName]=useState(''),[username,setUsername]=useState(''),[password,setPassword]=useState(''),[grants,setGrants]=useState<Grant[]>([]),[saving,setSaving]=useState(false);
   const [expanded,setExpanded]=useState<string|null>(null),[confirmation,setConfirmation]=useState<{account:Account;action:'toggle'|'delete'}|null>(null);
   const [options,setOptions]=useState<Record<string,{id:string;name:string}[]>>({});
-  const [greetings,setGreetings]=useState<Record<string,string>>({}),[greeting,setGreeting]=useState<Account|null>(null);
-  const reloadGreetings=()=>api<{greetings:Record<string,string>}>('/greetings').then(r=>setGreetings(r.greetings)).catch(()=>{});
+  const [greetings,setGreetings]=useState<Record<string,WaitingGreeting>>({}),[greeting,setGreeting]=useState<Account|null>(null);
+  const reloadGreetings=()=>api<{greetings:Record<string,WaitingGreeting>}>('/greetings').then(r=>setGreetings(r.greetings)).catch(()=>{});
   const reload=async()=>{const r=await api<{accounts:Account[]}>('/accounts');setAccounts(r.accounts);void reloadGreetings();};
   useEffect(()=>{void reload().catch(e=>setError(errorMessage(e))).finally(()=>setBusy(false));},[]);
   useEffect(()=>{

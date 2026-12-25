@@ -4,7 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/index.js';
-import { robotVoice, spoken, voiceArguments } from '../server/greetings.js';
+import { DatabaseSync } from 'node:sqlite';
+import { createGreetings, robotVoice, spoken, voiceArguments } from '../server/greetings.js';
+import { greetingShown, nextPlayTurn } from '../src/greeting-turn.ts';
 const password = 'test password for greetings';
 const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
@@ -27,8 +29,8 @@ test('a greeting reaches one account, once, and leaves nothing behind', async t 
   const f = await fixture(t), friend = await f.member('friend'), other = await f.member('other');
   assert.equal((await friend.request('/api/auth/status')).data.greeting, undefined);
   const saved = await f.owner(`/api/accounts/${friend.id}/greeting`, { message: 'Well done, both of you', photo }, 'PUT');
-  assert.equal(saved.status, 200); assert.deepEqual((await f.owner('/api/greetings')).data.greetings, { [friend.id]: 'Well done, both of you' });
-  assert.equal((await friend.request('/api/auth/status')).data.greeting, true); assert.equal((await other.request('/api/auth/status')).data.greeting, undefined);
+  assert.equal(saved.status, 200); assert.deepEqual((await f.owner('/api/greetings')).data.greetings, { [friend.id]: saved.data.greeting });
+  assert.deepEqual((await friend.request('/api/auth/status')).data.greeting, { id: saved.data.greeting.id, moment: 'open', left: 1 }); assert.equal((await other.request('/api/auth/status')).data.greeting, undefined);
   const { greeting } = (await friend.request('/api/greeting')).data; assert.equal(greeting.message, 'Well done, both of you');
   const picture = await friend.request('/api/greeting/photo'); assert.equal(picture.type, 'image/png'); assert.equal(picture.bytes.toString('base64'), photo.split(',')[1]);
   // The owner looking at it does not use it up, and nobody else can.
@@ -36,9 +38,28 @@ test('a greeting reaches one account, once, and leaves nothing behind', async t 
   for (const path of [`/api/accounts/${friend.id}/greeting`, `/api/accounts/${friend.id}/greeting/photo`, '/api/greetings']) assert.equal((await other.request(path)).status, 403);
   assert.equal((await other.request('/api/greeting/photo')).status, 404); assert.equal((await other.request(`/api/accounts/${friend.id}/greeting`, { message: 'x', photo }, 'PUT')).status, 403);
   await other.request('/api/greeting/seen', { id: greeting.id }); await friend.request('/api/greeting/seen', { id: 'an older one' });
-  assert.equal((await friend.request('/api/auth/status')).data.greeting, true);
+  assert.equal((await friend.request('/api/auth/status')).data.greeting.left, 1);
   await friend.request('/api/greeting/seen', { id: greeting.id });
   assert.equal((await friend.request('/api/auth/status')).data.greeting, undefined); assert.equal((await friend.request('/api/greeting/photo')).status, 404); assert.deepEqual((await f.owner('/api/greetings')).data.greetings, {});
+});
+test('a greeting before playback counts down and is deleted after the last time', async t => {
+  const f = await fixture(t), friend = await f.member('friend'), put = body => f.owner(`/api/accounts/${friend.id}/greeting`, { message: 'Hi', photo, ...body }, 'PUT');
+  for (const body of [{ times: 0 }, { times: 21 }, { times: 1.5 }, { times: '5' }, { moment: 'always' }]) assert.equal((await put(body)).status, 400, JSON.stringify(body));
+  const { id } = (await put({ moment: 'play', times: 3 })).data.greeting, status = async () => (await friend.request('/api/auth/status')).data.greeting;
+  for (const left of [3, 2, 1]) { assert.deepEqual(await status(), { id, moment: 'play', left }); await friend.request('/api/greeting/seen', { id }); }
+  assert.equal(await status(), undefined); assert.equal((await friend.request('/api/greeting/photo')).status, 404);
+});
+test('a database from the first version keeps its greeting, once and on opening', () => {
+  const db = new DatabaseSync(':memory:'); db.exec("CREATE TABLE users (id TEXT PRIMARY KEY); INSERT INTO users VALUES('a'); CREATE TABLE greetings (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, id TEXT NOT NULL, message TEXT NOT NULL, photo BLOB NOT NULL, voice BLOB); INSERT INTO greetings VALUES('a','g','Hi',x'ffd8ff',NULL)");
+  createGreetings(db); assert.deepEqual(createGreetings(db).find('a'), { id: 'g', message: 'Hi', spoken: false, moment: 'open', left: 1 }); db.close();
+});
+test('the player waits behind a greeting only when it is opened, and never without one', () => {
+  const before = { id: 'g', moment: 'play', left: 2 }, onOpening = { ...before, moment: 'open' };
+  assert.equal(nextPlayTurn('closed', true, before), 'greeting'); assert.equal(nextPlayTurn('greeting', true, before), 'greeting');
+  assert.equal(nextPlayTurn('playing', true, before), 'playing', 'the next episode, another channel, or a greeting that arrives meanwhile');
+  assert.equal(nextPlayTurn('greeting', true, undefined), 'playing', 'withdrawn or used up elsewhere: the video must not stay hidden');
+  assert.equal(nextPlayTurn('closed', true, onOpening), 'playing'); assert.equal(nextPlayTurn('closed', true, undefined), 'playing'); assert.equal(nextPlayTurn('greeting', false, before), 'closed');
+  assert.equal(greetingShown(before).left, 1); assert.equal(greetingShown({ ...before, left: 1 }), undefined); assert.equal(greetingShown(undefined), undefined);
 });
 test('only pictures are taken, for accounts that exist, and a greeting can be withdrawn', async t => {
   const f = await fixture(t), friend = await f.member('friend'), put = (id, body) => f.owner(`/api/accounts/${id}/greeting`, body, 'PUT');
