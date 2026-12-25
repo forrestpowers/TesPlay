@@ -513,7 +513,7 @@ export default function App() {
   function askAhead(item: MediaItem, settings:PlaybackSettings = {}) {
     if(player&&itemKey(player)===itemKey(item))return;
     // Behind a greeting the channel is asked for when the player opens, not to run while nobody sees it.
-    if(!player&&nextPlayTurn('closed',true,auth?.greeting)==='greeting')return;
+    if(nextPlayTurn(player?playTurn:'closed',true,auth?.greeting)==='greeting')return;
     const carMode=effectiveCarMode(carModeChannel(item),preferencesReady?preferences.carMode:undefined);
     askLive(item,{...settings,...(carMode?{carMode}:{})});
   }
