@@ -65,5 +65,5 @@ test('the hub calls YouTube channels favorites and leaves IPTV category stars as
   for (const file of ['../src/App.tsx', '../src/GlobalSearch.tsx']) assert.doesNotMatch(source(file), /onAir/);
   // On Home only the rows YouTube has just answered carry it, not My list or Continue watching.
   assert.equal(source('../src/Home.tsx').match(/onAir/g).length, 1);
-  assert.match(source('../src/Home.tsx'), /<Row title=\{shelf\.title\} onAir=/);
+  assert.match(source('../src/Home.tsx'), /<Row onAir title=/);
 });
