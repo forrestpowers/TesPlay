@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Films, episodes and live channels with Dolby sound (AC-3, E-AC-3) play straight from the source: the browser decodes the sound itself, so the transcoder is not needed for them and every sound track can be chosen. On a simulated car connection, jumping in such films took 1.5 to 2.4 seconds instead of 2.8 to 3.6; starting one takes about as long as before. If the decoder cannot be loaded, titles are converted as before.
+- MKV films that play directly start and jump much faster on slow connections (start 2.9 instead of 9.3 seconds in the same test): the picture no longer waits for a whole block of the file.
+- IPTV lists keep themselves current. Films, series, channels and categories you use are fetched again in the background every 12 hours, one list at a time and never while someone is watching; the old list stays until the new one is complete. `CATALOG_REFRESH_HOURS` changes the interval, 0 turns it off. New episodes appear while you look at a series.
+- Search puts the exact title first, then titles that begin with what you typed. Accents, punctuation, prefixes like "4K:", word order and a year after the title no longer get in the way ("spider man", "dune 2021", "godfather 2").
+- Home shows each film once, in the copy that plays most easily; Movies and search list that copy first.
+- The TV guide asks the provider for much less (72 instead of 200 requests for 200 channels in a test) and keeps schedules across a restart.
+- Lists are fetched compressed when the provider can do that: about a quarter of the data and a third less memory for a full refresh in a test with 130,000 films.
+- Typing and paging in libraries with hundreds of categories is lighter on the car's browser.
 - Home shows which of your YouTube subscriptions are live now: a tile among your libraries that names them and opens the Live tab, and a row with the broadcasts. It asks on every visit and every five minutes while Home is open.
 - The server owner can leave a greeting for an account (Settings, Household accounts, Greeting): a photo and a line that a robot voice says. Choose whether it appears when that account opens TesPlay or before something plays, and how many times; the stream starts when the greeting is over, and after the last time it is deleted. The photo stays on your server.
 - `scripts/iptv-service-report.mjs` measures how your IPTV provider behaves (sign-in, lists, channel start, films) from your own server, without printing its address or login.
