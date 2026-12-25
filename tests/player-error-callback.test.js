@@ -100,6 +100,15 @@ test('a real player error removes the failed video and displays its message', as
   assert.ok(f.alert());
 });
 
+test('the message stays when the failing player reports once more that it plays', async () => {
+  const f = await mount(), { onError } = f.player().props;
+  onError('Another screen started watching.', true); onError('');
+  f.render(); assert.equal(f.player(), null); assert.ok(f.alert());
+  // The next one may clear it.
+  f.alert().props.children.flat().find(child => child?.type === 'button').props.onClick(); f.render(); await settle(f);
+  assert.ok(f.player()); f.player().props.onError(''); f.render(); assert.ok(f.player()); assert.equal(f.alert(), null);
+});
+
 const settle = async f => { await new Promise(resolve => setImmediate(resolve)); f.render(); };
 const channel = { id: '7', type: 'live', providerType: 'xtream', connectionId: 'c', title: 'Channel', source: 'IPTV' };
 

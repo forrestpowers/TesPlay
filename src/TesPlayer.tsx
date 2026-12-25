@@ -207,6 +207,8 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     let didComplete = false;
     let lastSavedPhase = '';
     adapterRef.current = null;
+    // What the server said of the stream before does not hold for this one.
+    clearMediaError();
     latest.current = null; draw(null); setBusy(true); setFailed(false); setMessage('Getting your stream ready');
     const save = (completed = false, stopped = false) => {
       if (!active || !didPlay || didComplete) return;

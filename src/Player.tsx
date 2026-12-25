@@ -87,6 +87,8 @@ export default function Player({
     openAgain(true);
     return true;
   };
+  // A player that is being taken down may report once more that it plays. That does not take back what it has told before.
+  const failed = useRef<Playback | null>(null);
   // A converted IPTV movie or episode seeks by restarting its conversion at a new position. The next title does not begin there.
   const [jump, setJump] = useState<{ item: string; at: number } | null>(null), jumped = jump?.item === itemId ? jump.at : null;
   const kept = useRef<Kept | null>(null);
@@ -276,10 +278,12 @@ export default function Player({
               }}
               onEnded={() => setEnded(true)}
               onError={(message,taken=false,broke=false)=>{
+                if(!message&&failed.current===playback)return;
                 if(broke&&brokeOff())return true;
                 setError(message); setTaken(taken);
                 // TesPlayer clears its error when playing; keep that successful stream mounted.
                 if(!message)return;
+                failed.current=playback;
                 setPlayback(null);
               }}
             />
