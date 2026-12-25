@@ -347,7 +347,8 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     writeProviderCatalog(connectionId, resource, fingerprint, value) {
       const encrypted = encryptJSON(value, key, `provider-catalog:v1:${connectionId}:${resource}`);
       db.prepare('INSERT INTO provider_catalog_cache(connection_id,resource,fingerprint,encrypted_value,stored_at) VALUES(?,?,?,?,?) ON CONFLICT(connection_id,resource) DO UPDATE SET fingerprint=excluded.fingerprint,encrypted_value=excluded.encrypted_value,stored_at=excluded.stored_at').run(connectionId, resource, fingerprint, encrypted, Date.now());
-      db.prepare("DELETE FROM provider_catalog_cache WHERE connection_id=? AND resource IN (SELECT resource FROM provider_catalog_cache WHERE connection_id=? AND resource LIKE 'series:%' ORDER BY stored_at DESC LIMIT -1 OFFSET 128)").run(connectionId,connectionId);
+      const [kind, kept] = resource.startsWith('title:') ? ['title:%', 200] : ['series:%', 128];
+      db.prepare("DELETE FROM provider_catalog_cache WHERE connection_id=? AND resource IN (SELECT resource FROM provider_catalog_cache WHERE connection_id=? AND resource LIKE ? ORDER BY stored_at DESC LIMIT -1 OFFSET ?)").run(connectionId,connectionId,kind,kept);
     },
     /** A saved provider answer as its JSON text in bytes, not yet read into objects. */
     readProviderCatalogBytes(connectionId, resource, fingerprint) {

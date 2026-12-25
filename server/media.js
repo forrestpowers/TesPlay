@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { constants, createBrotliCompress, createGzip } from "node:zlib";
 import { createAudioRemuxer } from "./audio-remux.js";
+import { FFMPEG_EARLY } from "./film-excerpt.js";
 import { frame, readFilmOpening } from "./film-opening.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
@@ -163,7 +164,8 @@ export async function requestRemote(input, options = {}, depth = 0) {
         ), { networkCode: typeof error?.code === "string" ? error.code : undefined }),
       ),
     );
-    request.once("timeout", () => request.destroy());
+    // Nothing comes while the viewer has paused; that is not the other side's silence.
+    request.on("timeout", () => { if (options.paused?.()) request.setTimeout(options.timeout); else request.destroy(); });
     if (options.onSocket) request.once("socket", options.onSocket);
     if (options.body) request.write(options.body);
     request.end();
@@ -340,6 +342,7 @@ export function carModeTranscoder(url, token, connectHost = "") {
   return {
     endpoint: new URL("transcode", base).toString(),
     probeEndpoint: new URL("probe", base).toString(),
+    healthEndpoint: new URL("health", base).toString(),
     host: base.host,
     token,
     // TesPlay and Pangolin on one server: reach Pangolin over the shared Docker
@@ -523,7 +526,12 @@ export function createMediaService(ctx) {
     const id = `m_${randomBytes(24).toString("base64url")}`;
     resources.set(id, record);
     if (record.prefetchBytes && record.chunkBytes && record.url) record.head = prefetchHead(record);
-    if (record.film) openFilm(id, record, req.res);
+    if (record.film) (record.film.opening ?? openFilm({ ...record, ...record.film }, req.res))?.attach(record);
+    if (record.viewer) {
+      if (watching.size >= 1000) watching.delete(watching.keys().next().value);
+      watching.set(record.viewer, record);
+      convertAhead(record, req.res);
+    }
     return `/api/media/${id}`;
   }
   const socketKeeper = (item) => (socket) => {
@@ -538,6 +546,13 @@ export function createMediaService(ctx) {
       watchedSockets.add(socket);
       socket.once("close", () => socketOwners.get(socket)?.sockets?.delete(socket));
     }
+  };
+  const idleSockets = () => new Set([httpPool, httpsPool].flatMap(pool => Object.values(pool.freeSockets).flat()));
+  // Close only this stream's idle transports. A pooled socket currently
+  // being used by another viewer must remain connected.
+  const closeIdle = (item, idle) => {
+    for (const socket of item.sockets || [])
+      if (idle.has(socket) && socketOwners.get(socket) === item) socket.destroy();
   };
   function authorizedResource(req) {
     let item;
@@ -631,32 +646,25 @@ export function createMediaService(ctx) {
           // The stream's video/mp2t type is already set; label the explanation as JSON.
           return res.status(status).type("application/json").json({ error: `${vod ? "This title cannot be converted" : "Car mode is unavailable"}: ${reason}` });
         };
-        let converted;
+        let converted, body;
         try {
-          converted = await requestRemote(transcoder.endpoint, {
-            method: "POST",
-            headers: { Authorization: `Bearer ${transcoder.token}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              url: item.url,
-              ...(item.transcodeHeight ? { height: item.transcodeHeight } : {}),
-              ...(vod ? { mode: "vod", start: item.transcodeStart || 0, ...(item.transcodeFps ? { fps: item.transcodeFps } : {}),
-                ...(item.transcodeCopyVideo ? { copyVideo: true } : {}), ...(item.transcodeHdr ? { hdr: item.transcodeHdr } : {}) } : {}),
-            }),
-            allowedPrivateHosts: transcoder.allowedPrivateHosts, connectHost: transcoder.connectHost,
-            timeout: 60000, signal: controller.signal, onSocket: retainSocket,
-          });
+          // Asked for when the title was opened (see convertAhead), or else now.
+          ({ converted, body } = await (item.conversion?.take(controller.signal, res) ?? convert(item, controller.signal, vod ? () => res.writableNeedDrain : undefined).then((converted) => ({ converted, body: converted }))));
         } catch (error) {
           if (controller.signal.aborted) throw error;
           // Pangolin answers a resource that still requires its login with a redirect to the sign-in page.
           if (/authentication redirect/i.test(error?.message || ""))
             return unavailable(502, `${transcoder.host} redirected TesPlay to a sign-in page. Turn off the Pangolin login (authentication) for that resource.`);
           const detail = error?.networkCode || String(error?.message || "").replace(/\.$/, "");
+          transcoderSeen = null;
           return unavailable(502, `TesPlay cannot reach the transcoder at ${transcoder.host}${transcoder.connectHost ? ` through ${transcoder.connectHost}` : ""}${detail ? ` (${detail})` : ""}. Check TRANSCODER_URL, the Pangolin resource and that the transcoder is running. If Pangolin runs on this same server, set TRANSCODER_CONNECT_HOST.`);
         }
         if (converted.statusCode >= 400) {
           let reason = "";
           try { reason = String(JSON.parse(await readBody(converted, 4096)).error || ""); } catch { converted.destroy(); }
           if (converted.statusCode === 401 && !reason.includes("token")) reason = "";
+          // Perhaps the provider's file is not the one that was read earlier.
+          if (converted.statusCode === 502) item.failed?.();
           return unavailable(converted.statusCode === 503 ? 503 : 502, reason ||
             (converted.statusCode === 401 || converted.statusCode === 403
               ? `the transcoder at ${transcoder.host} refused TesPlay (HTTP ${converted.statusCode}). Turn off the Pangolin login for that resource.`
@@ -667,9 +675,9 @@ export function createMediaService(ctx) {
           converted.destroy();
           return unavailable(502, `${transcoder.host} answered with a web page instead of video. Turn off the Pangolin login for that resource and check that it points at the transcoder.`);
         }
-        res.once("close", () => converted.destroy());
-        converted.once("error", () => res.destroy());
-        converted.pipe(res);
+        res.once("close", () => { converted.destroy(); body.destroy(); });
+        body.once("error", () => res.destroy());
+        body.pipe(res);
         return;
       }
       // Live channels whose only audio track the browser cannot decode: the
@@ -959,32 +967,47 @@ export function createMediaService(ctx) {
   }
   // How long an opened film waits for its player: to ask for the index, and then to play on from it.
   const OPENING_WAIT_MS = ctx.openingWaitMs ?? 20000;
+  /** How long the transcoder may take to say that it is there. */
+  const HEALTH_MS = 8000;
   const versionKey = randomBytes(32);
   /**
    * Starts reading a film's index at the provider (see film-opening.js) while the answer that
    * carries its address travels to the player, which asks for it next. A film played from the
    * beginning also keeps that provider connection, which stands just before the first pictures.
+   *
+   * With `facts`, what is in the film is read on the way: `header` resolves as soon as that is
+   * known and `index` when all of it has been read, both to null when the file does not say.
+   * `close()` resolves when the provider's connection is closed.
    */
-  function openFilm(token, item, answer) {
-    if (answer?.destroyed) return;
+  function openFilm({ url, headers, allowedPrivateHosts, fromStart, failed, facts = false }, answer) {
+    if (answer?.destroyed) return null;
     const controller = new AbortController(), pieces = new PassThrough();
-    let timer;
-    const opening = item.opening = {
-      pieces, rest: null,
+    // Until it has an address, nobody owns the reading but the request that began it.
+    let timer, owner = {}, attached = false, connection = null, tellHeader;
+    const opening = {
+      pieces, rest: null, header: facts ? new Promise((resolve) => { tellHeader = resolve; }) : null,
       wait() { clearTimeout(timer); timer = setTimeout(opening.close, OPENING_WAIT_MS); timer.unref?.(); },
       hold() { clearTimeout(timer); },
-      close() { clearTimeout(timer); controller.abort(); item.controllers.delete(controller); if (item.opening === opening) item.opening = null; },
+      close() {
+        clearTimeout(timer); controller.abort(); owner.controllers?.delete(controller); if (owner.opening === opening) owner.opening = null;
+        return opening.index.then(() => connection && !connection.closed ? new Promise((resolve) => connection.once("close", resolve)) : undefined)
+          .then(() => { if (!attached) closeIdle(owner, idleSockets()); });
+      },
+      attach(item) {
+        for (const socket of owner.sockets ?? []) socketKeeper(item)(socket);
+        owner = item; attached = true;
+        if (controller.signal.aborted) return;
+        item.opening = opening;
+        (item.controllers ??= new Set()).add(controller);
+      },
     };
-    item.controllers ??= new Set();
-    item.controllers.add(controller);
-    controller.signal.addEventListener("abort", opening.close, { once: true });
+    controller.signal.addEventListener("abort", () => opening.close(), { once: true });
     // The viewer left before the player knew the address.
-    answer?.once("close", () => { if (!answer.writableFinished) opening.close(); });
-    opening.wait();
+    answer?.once("close", () => { if (!answer.writableFinished) controller.abort(); });
     const open = async (from) => {
-      const upstream = await requestRemote(item.url, {
-        headers: { ...item.headers, Range: `bytes=${from}-` }, allowedPrivateHosts: item.allowedPrivateHosts,
-        timeout: 45000, signal: controller.signal, onSocket: socketKeeper(item),
+      const upstream = connection = await requestRemote(url, {
+        headers: { ...headers, Range: `bytes=${from}-` }, allowedPrivateHosts,
+        timeout: 45000, signal: controller.signal, onSocket: (socket) => socketKeeper(owner)(socket),
       });
       upstream.on("error", () => {});
       const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(upstream.headers["content-range"] || ""));
@@ -993,23 +1016,27 @@ export function createMediaService(ctx) {
         upstream.destroy();
         throw providerError("The provider did not send this film by range.", 502);
       }
+      const { etag, "last-modified": modified } = upstream.headers;
       // The same file keeps its version when it is opened again under another ticket.
-      const version = createHmac("sha256", versionKey).update([item.url, total, upstream.headers.etag, upstream.headers["last-modified"]].join("\0")).digest("base64url");
-      return { total, type, upstream, version, identity: representationId(token, item, total, upstream.headers), body: upstream.iterator({ destroyOnReturn: false }), close: () => upstream.destroy() };
+      const version = createHmac("sha256", versionKey).update([url, total, etag, modified].join("\0")).digest("base64url");
+      return { total, type, upstream, version, identity: version, headers: { etag, "last-modified": modified }, body: upstream.iterator({ destroyOnReturn: false }), close: () => upstream.destroy() };
     };
     opening.about = new Promise((resolve) => {
-      readFilmOpening(async (from) => {
+      opening.index = readFilmOpening(async (from) => {
         const connection = await open(from);
-        resolve({ total: connection.total, type: connection.type, id: connection.identity, version: connection.version });
+        resolve(connection);
         return connection;
-      }, (position, bytes) => { for (const part of frame(position, bytes)) pieces.write(part); }).then(async ({ starts, rest }) => {
+      }, (position, bytes) => { for (const part of frame(position, bytes)) pieces.write(part); }, { header: tellHeader }).then(async ({ starts, cues, rest }) => {
         if (starts) for (const part of frame(-1, Buffer.from(JSON.stringify(starts)))) pieces.write(part);
-        if (rest && item.film.fromStart && !controller.signal.aborted) {
+        if (rest && fromStart && !controller.signal.aborted) {
           await rest.iterator.return();
           opening.rest = { ...rest.connection, at: rest.at };
         } else rest?.connection.close();
-      }).catch(() => { if (!controller.signal.aborted) item.film.failed?.(); }).finally(() => { resolve(null); pieces.end(); });
+        return { starts, cues };
+      }).catch(() => { if (!controller.signal.aborted) failed?.(); return null; }).finally(() => { resolve(null); tellHeader?.(null); pieces.end(); });
     });
+    opening.wait();
+    return opening;
   }
   /**
    * Sends the player the index as openFilm reads it: a description, then the pieces. Only the
@@ -1018,8 +1045,9 @@ export function createMediaService(ctx) {
   async function sendOpening(req, res, item) {
     const opening = item.opening, pieces = opening?.pieces;
     if (pieces) opening.pieces = null;
-    const about = pieces ? await opening.about : null;
-    if (!about || item.opening !== opening) return res.status(204).end();
+    const found = pieces ? await opening.about : null;
+    if (!found || item.opening !== opening) return res.status(204).end();
+    const about = { total: found.total, type: found.type, id: representationId(req.params.token, item, found.total, found.headers), version: found.version };
     opening.hold();
     // The player still has this very file's index, from its details or an earlier viewing.
     if (req.query.opening === about.version) { opening.close(); return res.json(about); }
@@ -1051,7 +1079,7 @@ export function createMediaService(ctx) {
     res.once("close", close);
     readsBefore(item.film, res, () => rest.upstream);
     rest.upstream.once("error", () => res.destroy());
-    res.status(206).set({ "Content-Type": rest.type, "Accept-Ranges": "bytes", "Content-Range": `bytes ${rest.at}-${rest.total - 1}/${rest.total}`, "Content-Length": String(rest.total - rest.at), "X-Csp-Representation-Id": rest.identity });
+    res.status(206).set({ "Content-Type": rest.type, "Accept-Ranges": "bytes", "Content-Range": `bytes ${rest.at}-${rest.total - 1}/${rest.total}`, "Content-Length": String(rest.total - rest.at), "X-Csp-Representation-Id": representationId(req.params.token, item, rest.total, rest.headers) });
     rest.upstream.pipe(res);
     return true;
   }
@@ -1205,7 +1233,7 @@ export function createMediaService(ctx) {
       if (!item) return res.json({ released: true });
       if (item.userId !== req.user.id || item.profileId !== ctx.getProfileId(req))
         throw providerError("This stream belongs to another viewer.", 403);
-      const idle = new Set([httpPool, httpsPool].flatMap(pool => Object.values(pool.freeSockets).flat()));
+      const idle = idleSockets();
       const pending = [req.params.token], visited = new Set();
       while (pending.length) {
         const id = pending.pop();
@@ -1215,14 +1243,92 @@ export function createMediaService(ctx) {
         if (!resource || resource.userId !== req.user.id || resource.profileId !== item.profileId) continue;
         for (const child of resource.children?.values() || []) pending.push(child.slice('/api/media/'.length));
         for (const active of resource.controllers || []) active.abort();
-        // Close only this stream's idle transports. A pooled socket currently
-        // being used by another viewer must remain connected.
-        for (const socket of resource.sockets || [])
-          if (idle.has(socket) && socketOwners.get(socket) === resource) socket.destroy();
+        closeIdle(resource, idle);
         resources.delete(id);
       }
       res.json({ released: true });
     } catch (error) { next(error); }
+  }
+  /**
+   * Asks the transcoder for a conversion. Its answer carries the converted stream.
+   * A passed-through picture is asked for by the time of its keyframe, and FFmpeg looks for one a
+   * little before the time it is given, so without the addition it began at the keyframe before.
+   */
+  const convert = (item, signal, paused) => requestRemote(transcoder.endpoint, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${transcoder.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url: item.url,
+      ...(item.transcodeHeight ? { height: item.transcodeHeight } : {}),
+      ...(item.remux === "vod" ? { mode: "vod", start: item.transcodeStart > 0 && item.transcodeCopyVideo ? +(item.transcodeStart + FFMPEG_EARLY + 0.003).toFixed(3) : item.transcodeStart || 0,
+        ...(item.transcodeFps ? { fps: item.transcodeFps } : {}),
+        ...(item.transcodeCopyVideo ? { copyVideo: true } : {}), ...(item.transcodeHdr ? { hdr: item.transcodeHdr } : {}),
+        ...(item.transcodeInput ? { input: item.transcodeInput } : {}), ...(item.viewer ? { viewer: item.viewer } : {}) } : {}),
+    }),
+    allowedPrivateHosts: transcoder.allowedPrivateHosts, connectHost: transcoder.connectHost,
+    timeout: 60000, signal, paused, onSocket: socketKeeper(item),
+  });
+  /** How much of a conversion waits here for its player. */
+  const AHEAD_BYTES = 2 * 1024 * 1024;
+  // The conversion each viewer watches, by title: going to another place in it starts a new one.
+  const watching = new Map();
+  /**
+   * Asks for a conversion while the answer that carries its address travels to the player, and
+   * keeps what comes until the player asks for it. One nobody asks for is ended.
+   */
+  function convertAhead(item, answer) {
+    if (answer?.destroyed) return;
+    const controller = new AbortController(), body = new PassThrough({ highWaterMark: AHEAD_BYTES }), end = () => controller.abort();
+    const timer = setTimeout(end, OPENING_WAIT_MS);
+    timer.unref?.();
+    (item.controllers ??= new Set()).add(controller);
+    answer?.once("close", () => { if (!answer.writableFinished) end(); });
+    controller.signal.addEventListener("abort", () => { clearTimeout(timer); item.controllers.delete(controller); item.conversion = null; }, { once: true });
+    let player = null;
+    const response = convert(item, controller.signal, () => !player || player.writableNeedDrain).then((converted) => {
+      if (converted.statusCode < 400) {
+        converted.once("error", (error) => body.destroy(error));
+        converted.pipe(body);
+      }
+      return { converted, body };
+    });
+    response.catch(() => {});
+    body.on("error", () => {});
+    item.conversion = {
+      take(signal, res) {
+        clearTimeout(timer); player = res;
+        item.conversion = null;
+        signal.addEventListener("abort", end, { once: true });
+        return response;
+      },
+    };
+  }
+  /** Ends the conversion this viewer watches of this title, as another one follows. Says whether there was one. */
+  function endConversion(viewer) {
+    const item = watching.get(viewer), running = [...item?.controllers ?? []];
+    watching.delete(viewer);
+    for (const controller of running) controller.abort();
+    return running.length > 0;
+  }
+  /**
+   * Whether the transcoder is there, asked at most every half minute: `up` is false when nothing
+   * answers, null when what answers is not the transcoder, such as a sign-in page. `excerpts` says that
+   * it can convert a film from the header TesPlay read (see film-excerpt.js).
+   */
+  let transcoderSeen = null;
+  function transcoderState() {
+    if (!transcoder) return Promise.resolve({ up: false });
+    if (transcoderSeen && Date.now() < transcoderSeen.until) return transcoderSeen.state;
+    const seen = transcoderSeen = { until: Infinity, state: null };
+    seen.state = requestRemote(transcoder.healthEndpoint, {
+      allowedPrivateHosts: transcoder.allowedPrivateHosts, connectHost: transcoder.connectHost,
+      timeout: HEALTH_MS, signal: AbortSignal.timeout(HEALTH_MS),
+    }).then(async (response) => {
+      const text = await readBody(response, 64 * 1024);
+      if ([502, 503, 504].includes(response.statusCode)) return { up: false };
+      try { const said = JSON.parse(text); return { up: response.statusCode === 200 && said.ok === true || null, excerpts: said.excerpts === true }; } catch { return { up: null }; }
+    }).catch(() => ({ up: false })).then((state) => { seen.until = Date.now() + (state.up ? 30_000 : 10_000); return state; });
+    return seen.state;
   }
   /** Asks the transcoder what an IPTV movie or episode contains (codecs, duration). */
   async function probeTitle(url) {
@@ -1257,5 +1363,5 @@ export function createMediaService(ctx) {
       return typeof landed === "number" && landed >= 0 && landed <= seconds + 0.5 ? landed : null;
     } catch { return null; }
   }
-  return { register, handler, releaseHandler, probeTitle, keyframeBefore, carModeAvailable: !!transcoder };
+  return { register, handler, releaseHandler, openFilm, endConversion, transcoderState, probeTitle, keyframeBefore, carModeAvailable: !!transcoder };
 }
