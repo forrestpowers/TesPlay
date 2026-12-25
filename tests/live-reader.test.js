@@ -11,7 +11,7 @@ const { LiveReader, parseLiveList } = await import(moduleUrl('../src/live-reader
 
 const LIST = 'https://tesplay.test/api/media/m_list', SIZE = 100_000, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** What the engine would ask for in a second or more passes here in milliseconds: segments of 0.2 s. */
-const TIMES = { retry: [20, 40], silence: 120, firstByte: 300, giveUp: 900, look: 20, playlistAnswer: 300 };
+const TIMES = { retry: [20, 40], silence: 120, firstByte: 300, broken: [120, 120, 240], giveUp: 900, look: 20, playlistAnswer: 300 };
 const segment = (n) => Buffer.alloc(SIZE, n);
 const url = (n) => `https://tesplay.test/api/media/m_seg${n}`;
 /** A provider behind the server's relay. `list` names the segments; `fault` may answer in its place. */
@@ -110,13 +110,18 @@ test('the engine’s question for the list waits for a new segment instead of co
   const state = channel(), reader = opened(t, state);
   await bytes(await reader.fetch(url(1)));
   assert.deepEqual(names(await (await reader.fetch(LIST)).text()), [1, 2]);
-  await wait(170);
+  await wait(190);
   setTimeout(() => { state.list = [1, 2, 3]; }, 60);
   const before = performance.now(), text = await (await reader.fetch(LIST)).text();
   assert.ok(names(text).includes(3)); assert.ok(performance.now() - before < 190, 'told as soon as it was there');
-  // With nothing new for a whole segment length it gets the list as it is.
-  await wait(170);
-  assert.equal(names(await (await reader.fetch(LIST)).text()).at(-1), 3);
+  // Told there is nothing new, the engine would wait another segment length: it is kept waiting for longer than that.
+  await wait(190);
+  const patient = performance.now(); setTimeout(() => { state.list = [2, 3, 4]; }, 450);
+  assert.equal(names(await (await reader.fetch(LIST)).text()).at(-1), 4);
+  assert.ok(performance.now() - patient > 440);
+  // And in the end it gets the list as it is.
+  await wait(200);
+  assert.equal(names(await (await reader.fetch(LIST)).text()).at(-1), 4);
 });
 
 test('a transfer that breaks off goes on where it stopped, for as long as it takes', async (t) => {
@@ -143,7 +148,7 @@ test('lists that fail are asked for again without troubling the engine', async (
   await bytes(await reader.fetch(url(1))); await reader.fetch(LIST);
   state.fault = (ask) => { if (ask.url !== LIST || failed >= 4) return null; failed++; if (failed % 2) throw new TypeError('Failed to fetch'); return new Response('{}', { status: 502 }); };
   state.list = [1, 2, 3];
-  await wait(170);
+  await wait(190);
   assert.ok(names(await (await reader.fetch(LIST)).text()).includes(3));
   assert.equal(failed, 4);
 });
@@ -154,8 +159,7 @@ test('a list the provider goes on refusing is reported', async (t) => {
   state.fault = (ask) => ask.url === LIST ? new Response('{"error":"no"}', { status: 502 }) : null;
   let answer = await reader.fetch(LIST), times = 0;
   // The engine asks once per segment length; for a while it is only told there is nothing new.
-  while (answer.ok && times++ < 20) { await wait(170); answer = await reader.fetch(LIST); }
-  assert.ok(times >= 2);
+  while (answer.ok && times++ < 20) { await wait(200); answer = await reader.fetch(LIST); }
   assert.equal(answer.status, 502); assert.equal(await answer.text(), '{"error":"no"}');
 });
 
@@ -165,10 +169,16 @@ test('opening the channel again is answered from what is kept', async (t) => {
   assert.deepEqual(names(await (await reader.fetch(LIST)).text()), [3, 4]);
   await bytes(await reader.fetch(url(3))); await bytes(await reader.fetch(url(4)));
   const segments = state.segments().length, before = performance.now();
-  // Asked again at once: no waiting for something new.
+  // Asked again so soon: no waiting for something new.
   const text = await (await reader.fetch(LIST)).text();
   assert.ok(performance.now() - before < 60); assert.ok(names(text).includes(3));
   assert.deepEqual(await bytes(await reader.fetch(url(3))), segment(3));
+  // Nor when it gave up waiting for news, which is what a stalled player does.
+  await wait(200);
+  const stop = new AbortController(), given = reader.fetch(LIST, { signal: stop.signal });
+  setTimeout(() => stop.abort(), 250); await assert.rejects(given);
+  const after = performance.now();
+  assert.ok(names(await (await reader.fetch(LIST)).text()).includes(4)); assert.ok(performance.now() - after < 60);
   assert.deepEqual(state.segments().map((ask) => ask.url), [url(3), url(4)]); assert.equal(segments, 2);
 });
 
@@ -188,7 +198,7 @@ test('a segment the provider does not have is passed over once the engine gave u
 test('a channel the provider starts again goes on counting for the engine', async (t) => {
   const state = channel({ list: [50, 51] }), reader = opened(t, state);
   await bytes(await reader.fetch(url(50))); await reader.fetch(LIST);
-  state.list = [1, 2]; await wait(170);
+  state.list = [1, 2]; await wait(190);
   const text = await (await reader.fetch(LIST)).text();
   assert.deepEqual(names(text).slice(-2), [1, 2]);
   assert.match(text, /#EXT-X-DISCONTINUITY\n#EXTINF:0.2,\n[^\n]*m_seg1\n/);
@@ -200,23 +210,37 @@ test('a segment listed under a new address after a renewal stays the same segmen
   const state = channel(), reader = opened(t, state);
   await bytes(await reader.fetch(url(1)));
   const text = state.text; state.text = () => text().replace('m_seg2', 'm_seg902').replace('m_seg1\n', 'm_seg901\n') + '#EXTINF:0.2,\n/api/media/m_seg903\n';
-  await wait(170);
+  await wait(190);
   const list = await (await reader.fetch(LIST)).text();
   assert.deepEqual(names(list).slice(-2), [902, 903]); assert.equal((list.match(/#EXTINF/g) || []).length, new Set(names(list)).size);
   assert.equal(reader.answers(url(2)), true, 'the engine may still use the old address');
 });
 
+test('a segment refused at its old address is fetched at the one the list has now, without troubling the engine', async (t) => {
+  const state = channel(), reader = opened(t, state);
+  state.fault = (ask) => /m_seg[12]$/.test(ask.url) ? new Response('{"error":"expired"}', { status: 502 }) : null;
+  const text = state.text; state.text = () => text().replace('m_seg1', 'm_seg101').replace('m_seg2', 'm_seg102');
+  const answer = await reader.fetch(url(1));
+  assert.equal(answer.status, 206); assert.deepEqual(await bytes(answer), segment(101));
+  assert.deepEqual(state.asked.map((ask) => ask.url).slice(0, 3), [url(1), LIST, url(101)]);
+});
+
 test('the first segment that came with the answer is used, and fetched whole again if it broke off early', async (t) => {
+  const first = (upTo, settled = false) => Promise.resolve({ url: '/api/media/m_seg1', response: response(upTo), settled: () => settled });
   const response = (upTo) => { let sent = false; return new Response(new ReadableStream({ pull(controller) { if (!sent) { sent = true; return controller.enqueue(new Uint8Array(segment(1).subarray(0, upTo))); } if (upTo === SIZE) controller.close(); else controller.error(new TypeError('gone')); } }), { status: 206, headers: { 'Content-Type': 'video/mp2t', 'Content-Range': `bytes 0-${SIZE - 1}/${SIZE}` } }); };
-  const good = channel(), whole = opened(t, good, { first: Promise.resolve({ url: '/api/media/m_seg1', response: response(SIZE) }) });
+  const good = channel(), whole = opened(t, good, { first: first(SIZE) });
   assert.deepEqual(await bytes(await whole.fetch(url(1))), segment(1));
   assert.equal(good.segments().filter((ask) => ask.url === url(1)).length, 0);
   // Its packets may be in another order than the provider's: the rest cannot be asked for by its place.
-  const bad = channel(), broken = opened(t, bad, { first: Promise.resolve({ url: '/api/media/m_seg1', response: response(30_000) }) });
+  const bad = channel(), broken = opened(t, bad, { first: first(30_000) });
   await assert.rejects(broken.fetch(url(1)).then(bytes));
   assert.ok(names(await (await broken.fetch(LIST)).text()).includes(1), 'nothing is wrong with the segment');
   assert.deepEqual(await bytes(await broken.fetch(url(1))), segment(1));
   assert.equal(bad.segments().filter((ask) => ask.url === url(1))[0].range, 'bytes=0-');
+  // Once the server said the beginning is whole, only the rest is.
+  const later = channel(), whole2 = opened(t, later, { first: first(30_000, true) });
+  assert.deepEqual(await bytes(await whole2.fetch(url(1))), segment(1));
+  assert.deepEqual(later.segments().filter((ask) => ask.url === url(1)).map((ask) => ask.range), ['bytes=30000-']);
   // One that never came is asked for as usual.
   const none = channel(), usual = opened(t, none, { first: Promise.resolve(null) });
   assert.deepEqual(await bytes(await usual.fetch(url(1))), segment(1));
@@ -237,7 +261,7 @@ test('a channel that turns into something else is left to the engine', async (t)
   const state = channel(), reader = opened(t, state);
   await bytes(await reader.fetch(url(1))); await reader.fetch(LIST);
   const text = state.text; state.text = () => `${text()}#EXT-X-KEY:METHOD=AES-128,URI="k"\n#EXTINF:0.2,\n/api/media/m_seg3\n`;
-  await wait(170);
+  await wait(190);
   assert.match(await (await reader.fetch(LIST)).text(), /EXT-X-KEY/);
   assert.equal(reader.answers(url(2)), false);
 });

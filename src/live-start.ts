@@ -9,15 +9,17 @@ import type { MediaItem, Playback, PlaybackSettings } from './types';
  */
 
 const TYPE = 'application/x-tesplay-live-start';
-const PIECE = { playback: 0, playlist: 1, segment: 2, bytes: 3, complete: 4 };
+const PIECE = { playback: 0, playlist: 1, segment: 2, bytes: 3, complete: 4, settled: 5 };
 /** No piece but the first segment's bytes comes near this; more means this is something else. */
 const MAX_PIECE = 4 * 1024 * 1024;
 
+/** `settled`: what has arrived is the whole beginning of the segment, so that the rest can be asked for by its place. */
+export type FirstSegment = { url: string; response: Response; settled: () => boolean };
 export type LiveStart = {
   /** The playlist, or null when it has to be asked for. */
   playlist: Promise<{ text: string; at: number } | null>;
   /** The first segment as the server answered it, its body still arriving; null when it has to be asked for. */
-  segment: Promise<{ url: string; response: Response } | null>;
+  segment: Promise<FirstSegment | null>;
   /** Stops what is still arriving. */
   cancel(): void;
 };
@@ -138,10 +140,11 @@ function readStart(pieces: Pieces): LiveStart {
     const piece = list && await pieces.next();
     if (piece?.kind !== PIECE.segment) { pieces.cancel(); return null; }
     const about = JSON.parse(new TextDecoder().decode(piece.bytes)) as { url: string; status: number; headers: Record<string, string> };
+    let settled = false;
     const body = new ReadableStream<Uint8Array>({
       async pull(controller) {
         let next = await pieces.next();
-        while (next?.kind === PIECE.bytes && !next.bytes.length) next = await pieces.next();
+        while (next?.kind === PIECE.settled || next?.kind === PIECE.bytes && !next.bytes.length) { settled ||= next.kind === PIECE.settled; next = await pieces.next(); }
         if (next?.kind === PIECE.bytes) controller.enqueue(next.bytes);
         else if (next?.kind === PIECE.complete) controller.close();
         // A segment that was cut off must not pass for a whole one.
@@ -149,7 +152,7 @@ function readStart(pieces: Pieces): LiveStart {
       },
       cancel() { pieces.cancel(); },
     });
-    return { url: about.url, response: new Response(body, { status: about.status, headers: about.headers }) };
+    return { url: about.url, response: new Response(body, { status: about.status, headers: about.headers }), settled: () => settled };
   }).catch(() => null);
   return { playlist, segment, cancel: () => pieces.cancel() };
 }

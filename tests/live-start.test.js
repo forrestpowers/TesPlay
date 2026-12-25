@@ -74,10 +74,11 @@ test('one question brings the address, the playlist and the first segment', asyn
   assert.equal(playback.type, 'hls'); assert.match(playback.url, /^\/api\/media\/m_/);
   const { text } = await playback.liveStart.playlist, listed = text.split('\n').filter((line) => line.startsWith('/api/media/'));
   assert.equal(listed.length, 2, 'the two newest, where playback begins');
-  const { url, response } = await playback.liveStart.segment;
+  const { url, response, settled } = await playback.liveStart.segment;
   assert.equal(url, listed[0]); assert.equal(response.status, 206);
   assert.equal(response.headers.get('content-range'), `bytes 0-${SEGMENT.length - 1}/${SEGMENT.length}`); assert.ok(response.headers.get('x-csp-representation-id'));
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), SEGMENT);
+  assert.equal(settled(), true, 'the rest could have been asked for by its place');
   assert.deepEqual(asked(state), ['42.ts']); assert.equal(state.sent.length, 1);
   // The same tickets go on working in the usual way.
   assert.equal((await state.fetch(playback.url)).status, 200);
