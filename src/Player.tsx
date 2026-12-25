@@ -47,8 +47,12 @@ export default function Player({
   next?: MediaItem;
   onNext?: (item: MediaItem) => void;
 }) {
-  const [playback, setPlayback] = useState<Playback | null>(null),
-    [error, setError] = useState(""),
+  // An answer belongs to the title it was asked for. With another one chosen, the old stream must not be opened once more.
+  const itemId = `${item.connectionId || item.source}:${item.type}:${item.id}`;
+  const [answer, setAnswer] = useState<{ item: string; playback: Playback } | null>(null),
+    playback = answer?.item === itemId ? answer.playback : null,
+    setPlayback = (value: Playback | null) => setAnswer(value && { item: itemId, playback: value });
+  const [error, setError] = useState(""),
     [loading, setLoading] = useState(true),
     [ended, setEnded] = useState(false),
     [countdown, setCountdown] = useState<number | null>(null),
@@ -170,7 +174,7 @@ export default function Player({
             </div>
           )}
           {playback && <TesPlayer onRemoteState={onRemoteState} remoteOnly={remoteOnly}
-              key={`${item.connectionId || item.source}:${item.type}:${item.id}`}
+              key={itemId}
               playback={playback}
               item={item}
               resume={resumeRef.current}
