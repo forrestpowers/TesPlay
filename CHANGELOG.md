@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Live channels start sooner. TesPlay asks for the channel in the tap itself, and your server sends the channel's address, its list and its first seconds in one answer instead of three. On a simulated mobile connection the picture of the next channel came after 0.44 instead of 0.77 seconds.
+- Live channels survive a bad connection better. The player fetches every piece the provider has published ahead of time, goes on where a transfer broke off, and a channel that stopped after all comes back by itself when the connection does.
+- Changing channels closes the old channel at your provider before the new one opens, for accounts that allow only one connection.
+- TesPlay reads what is in a film from the film itself, without asking the transcoder. Films that need no conversion start sooner and also play while the transcoder is off. In a test like a car's connection, a converted H.265 film started after 2.6 instead of 3.4 seconds and a jump in it took 2.6 instead of 4.9.
+- A film uses one connection at your provider at a time, conversions included. On an account that allows only one, going on with an H.265 film failed before; now it plays.
+- The faster jumps need the transcoder to be rebuilt as well (`Dockerfile.transcoder`); an older one keeps working as it did.
 - Films, episodes and live channels with Dolby sound (AC-3, E-AC-3) play straight from the source: the browser decodes the sound itself, so the transcoder is not needed for them and every sound track can be chosen. On a simulated car connection, jumping in such films took 1.5 to 2.4 seconds instead of 2.8 to 3.6; starting one takes about as long as before. If the decoder cannot be loaded, titles are converted as before.
 - MKV films that play directly start and jump much faster on slow connections (start 2.9 instead of 9.3 seconds in the same test): the picture no longer waits for a whole block of the file.
 - IPTV lists keep themselves current. Films, series, channels and categories you use are fetched again in the background every 12 hours, one list at a time and never while someone is watching; the old list stays until the new one is complete. `CATALOG_REFRESH_HOURS` changes the interval, 0 turns it off. New episodes appear while you look at a series.
