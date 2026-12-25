@@ -13,6 +13,10 @@ import {resolvePlayback} from "./playback-selection";
 import { carModeChannel as channelOf, clearCarMode, effectiveCarMode, writeCarModeOverride, type CarModeDefault } from "./device-preferences";
 import TesPlayer from "./TesPlayer";
 import { idleRemotePlayback, type RemotePlayback } from "./remote-state";
+/** Seconds until a channel that stopped is asked for again: on the road the connection is often gone for a few minutes. */
+const RETRY_SECONDS = [3, 5, 10, 20, 30, 30, 60, 60];
+/** After playing this long the next trouble is a new one. */
+const WELL_AGAIN_MS = 60_000;
 export default function Player({
   item,
   resume = 0,
@@ -143,6 +147,20 @@ export default function Player({
     // Progress updates must not restart the stream.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id, item.connectionId, item.playbackUrl, resolveAttempt, settings.audioTrackId, settings.qualityId, settings.subtitleTrackId]);
+  // A live channel that was playing comes back by itself once the connection does. "Try again" stays there for the impatient.
+  const played = useRef<{ item: string; at: number; retries: number } | null>(null);
+  const stopped = !!error && !playback && item.type === 'live' && carModeItem && played.current?.item === itemId;
+  useEffect(() => {
+    const state = played.current;
+    if (!stopped || !state) return;
+    if (state.at && Date.now() - state.at > WELL_AGAIN_MS) state.retries = 0;
+    state.at = 0;
+    if (state.retries >= RETRY_SECONDS.length) return;
+    const again = () => { state.retries++; setResolveAttempt(n => n + 1); };
+    const timer = window.setTimeout(again, RETRY_SECONDS[state.retries] * 1000);
+    window.addEventListener('online', again, { once: true });
+    return () => { window.clearTimeout(timer); window.removeEventListener('online', again); };
+  }, [stopped]);
   return (
     <dialog
       ref={dialog}
@@ -187,7 +205,11 @@ export default function Player({
                 resumeRef.current=seconds;
                 progressCallback.current?.(item, Math.min(seconds, 604800), Math.min(duration, 604800),state);
               }}
-              onPlaying={() => { setEnded(false); }}
+              onPlaying={() => {
+                setEnded(false);
+                if (played.current?.item !== itemId) played.current = { item: itemId, at: 0, retries: 0 };
+                played.current.at ||= Date.now();
+              }}
               onEnded={() => setEnded(true)}
               onError={message=>{
                 setError(message);

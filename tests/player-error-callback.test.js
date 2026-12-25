@@ -97,6 +97,31 @@ test('a real player error removes the failed video and displays its message', as
 const settle = async f => { await new Promise(resolve => setImmediate(resolve)); f.render(); };
 const channel = { id: '7', type: 'live', providerType: 'xtream', connectionId: 'c', title: 'Channel', source: 'IPTV' };
 
+test('a live channel that was playing is asked for again by itself, less and less often', async () => {
+  const f = await mount(channel), waits = [];
+  f.player().props.onPlaying();
+  for (let i = 0; i < 9; i++) {
+    f.player().props.onError('The connection was lost.'); f.render();
+    assert.ok(f.alert(), 'the message and its button are there meanwhile');
+    const timer = f.timers.at(-1); if (timer.used) break;
+    waits.push(timer.ms / 1000); timer.used = true; timer.run(); f.render();
+    await settle(f); assert.equal(f.alert(), null); assert.ok(f.player());
+  }
+  assert.deepEqual(waits, [3, 5, 10, 20, 30, 30, 60, 60]);
+  assert.equal(f.resolved.length, 1 + waits.length);
+});
+
+test('a channel that never played, a film and a YouTube stream keep their message', async () => {
+  const quiet = await mount(channel);
+  quiet.player().props.onError('This channel is off the air.'); quiet.render();
+  assert.equal(quiet.timers.length, 0);
+  for (const item of [{ ...channel, type: 'movie' }, { ...channel, providerType: 'youtube' }]) {
+    const f = await mount(item);
+    f.player().props.onPlaying(); f.player().props.onError('The connection was lost.'); f.render();
+    assert.equal(f.timers.length, 0);
+  }
+});
+
 test('choosing another channel never opens the old stream once more', async () => {
   const f = await mount(channel);
   assert.ok(f.player());
