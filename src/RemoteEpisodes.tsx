@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
-import { episodesPath, type EpisodeCatalog } from './episodes';
+import { episodesPath, showEpisodes, type EpisodeCatalog } from './episodes';
 import { Busy } from "./components";
 import SeasonRail from "./SeasonRail";
 import type { MediaItem } from "./types";
@@ -18,8 +18,8 @@ export default function RemoteEpisodes({ item, onSelect, disabled = false }: {
     if (!item.connectionId) return;
     const controller = new AbortController();
     setError("");
-    void api<EpisodeCatalog>(episodesPath(item),
-      undefined, undefined, controller.signal).then(value => {
+    void showEpisodes(episodesPath(item), path => api<EpisodeCatalog>(path,
+      undefined, undefined, controller.signal), value => {
         if (!controller.signal.aborted) setResult({ key, items: value.items });
       }).catch(reason => {
         if (!controller.signal.aborted) setError(errorMessage(reason));

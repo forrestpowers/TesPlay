@@ -7,7 +7,7 @@ import { itemKey } from './types';
 import type { Connection, Library, MediaItem, Starred } from './types';
 import {invalidateHomePreview} from './home-library';
 import { librarySources } from './library-browser';
-import { episodeSeasons, episodesForSeason } from './episodes';
+import { episodeSeasons, episodesForSeason, showEpisodes } from './episodes';
 import { filterYouTubeItems } from './youtube-visibility';
 import type { CatalogResult, LibraryMode } from './library-browser';
 import { isIptv } from './iptv-library';
@@ -45,7 +45,7 @@ export function SourceBrowser({connection:c,initialParent,initialKind='all',init
     const params=new URLSearchParams({connectionId:c.id,kind,parentId:parent?.id||'',category,q:query,page:String(page)});
     const force=refresh!==lastRefresh.current;if(force)params.set('refresh','1');lastRefresh.current=refresh;
     if(tokens[page-1])params.set('pageToken',tokens[page-1]);
-    void api<CatalogResult>(`/catalog?${params}`,undefined,undefined,controller.signal).then(r=>{if(!controller.signal.aborted){if(force)invalidateHomePreview(c.id);setResult(r);if(r.categories)setCategories(r.categories);}}).catch(e=>{if(!controller.signal.aborted)setError(errorMessage(e));}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});
+    void showEpisodes(`/catalog?${params}`,path=>api<CatalogResult>(path,undefined,undefined,controller.signal),r=>{if(!controller.signal.aborted){if(force)invalidateHomePreview(c.id);setResult(r);if(r.categories)setCategories(r.categories);}}).catch(e=>{if(!controller.signal.aborted)setError(errorMessage(e));}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});
     return()=>controller.abort();
   },[c.id,kind,parent?.id,category,query,page,tokens,refresh]);
   const choose=(id:string)=>{setCategory(id);setPage(1);setTokens([]);};

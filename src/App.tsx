@@ -36,7 +36,7 @@ import useAccountPreferences from "./useAccountPreferences";
 import { filterLibraryForYouTubeVisibility, filterYouTubeItems, visibleQueueNeighbors } from "./youtube-visibility";
 import { forgetKeptPages } from "./youtube-pages";
 import type { LibraryIdentity } from "./profile-library";
-import { episodesPath, type EpisodeCatalog } from "./episodes";
+import { episodesPath, showEpisodes, type EpisodeCatalog } from "./episodes";
 import { itemKey } from "./types";
 import { idleRemotePlayback, remoteReportInterval, type RemotePlayback } from "./remote-state";
 import AuthScreen from "./Auth";
@@ -327,9 +327,8 @@ export default function App() {
     setNextEpisode(undefined);setPreviousEpisode(undefined);setSeriesEpisodes([]);setEpisodesError('');setEpisodesLoading(false);
     if (!signedIn || player?.type !== "episode" || !player.connectionId) return;
     const controller = new AbortController();setEpisodesLoading(true);
-    void api<EpisodeCatalog>(
-      episodesPath(player),undefined,undefined,controller.signal,
-    ).then(result=>{if(!controller.signal.aborted){setNextEpisode(result.next||undefined);setPreviousEpisode(result.previous||undefined);setSeriesEpisodes(result.items);}})
+    void showEpisodes(episodesPath(player),path=>api<EpisodeCatalog>(path,undefined,undefined,controller.signal),
+      result=>{if(!controller.signal.aborted){setNextEpisode(result.next||undefined);setPreviousEpisode(result.previous||undefined);setSeriesEpisodes(result.items);}})
       .catch(e=>{if(!controller.signal.aborted)setEpisodesError(errorMessage(e));})
       .finally(()=>{if(!controller.signal.aborted)setEpisodesLoading(false);});
     return()=>controller.abort();

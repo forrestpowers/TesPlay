@@ -12,11 +12,20 @@ function moduleUrl(path, replacements = {}) {
   }
   return 'data:text/javascript;base64,' + Buffer.from(code).toString('base64');
 }
-const { episodePicker, episodesPath } = await import(moduleUrl('../src/episodes.ts', {
+const { episodePicker, episodesPath, showEpisodes } = await import(moduleUrl('../src/episodes.ts', {
   './types': moduleUrl('../src/types.ts'),
 }));
 const episode = (id, seasonNumber, episodeNumber, connectionId = 'plex') => ({
   id, seasonNumber, episodeNumber, connectionId, title: id, source: 'Source', type: 'episode',
+});
+
+test('episodes are shown at once, and again when newer ones were still being fetched', async () => {
+  const answers = { '/episodes?itemId=5': { items: [1], renewing: true }, '/episodes?itemId=5&renewed=1': { items: [1, 2] }, '/episodes?itemId=6': { items: [3] }, '/episodes?itemId=7': { items: [4], renewing: true } };
+  const seen = async (path) => { const shown = []; await showEpisodes(path, async (asked) => { if (!answers[asked]) throw new Error('No answer'); return answers[asked]; }, ({ items }, newer) => shown.push([...items, newer])); await new Promise((resolve) => setTimeout(resolve, 5)); return shown; };
+  assert.deepEqual(await seen('/episodes?itemId=5'), [[1, false], [1, 2, true]]);
+  assert.deepEqual(await seen('/episodes?itemId=6'), [[3, false]]);
+  assert.deepEqual(await seen('/episodes?itemId=7'), [[4, false]], 'the earlier ones stay');
+  await assert.rejects(seen('/episodes?itemId=8'), /No answer/);
 });
 
 test('episode pickers use full media identity when providers reuse episode IDs', () => {

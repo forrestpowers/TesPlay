@@ -471,6 +471,8 @@ export function createMediaService(ctx) {
   // usually on a machine with a GPU, converts live channels to 720p30.
   const transcoder = carModeTranscoder(ctx.transcoderUrl ?? process.env.TRANSCODER_URL, ctx.transcoderToken ?? process.env.TRANSCODER_TOKEN, ctx.transcoderConnectHost ?? process.env.TRANSCODER_CONNECT_HOST);
   const resources = new Map();
+  // Films, channels and videos on their way to a viewer, and when one last was.
+  let relaying = 0, relayedAt = 0;
   // Accounts (by connection) that refused a second read of a film while the first was open.
   const oneAtATime = new Set();
   const socketOwners = new WeakMap();
@@ -596,6 +598,7 @@ export function createMediaService(ctx) {
       item.controllers ??= new Set();
       item.controllers.add(controller);
       res.once("close", () => item.controllers.delete(controller));
+      if (item.kind !== "artwork") { relaying++; res.once("close", () => { relaying--; relayedAt = Date.now(); }); }
       item.expires = Date.now() + 12 * 3600000;
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("X-Content-Type-Options", "nosniff");
@@ -1262,5 +1265,7 @@ export function createMediaService(ctx) {
       return typeof landed === "number" && landed >= 0 && landed <= seconds + 0.5 ? landed : null;
     } catch { return null; }
   }
-  return { register, handler, releaseHandler, probeTitle, keyframeBefore, carModeAvailable: !!transcoder };
+  /** Whether someone is watching: something is being relayed, or was a moment ago (a channel comes in pieces). */
+  const watching = (withinMs = 60_000) => relaying > 0 || Date.now() - relayedAt < withinMs;
+  return { register, handler, releaseHandler, probeTitle, keyframeBefore, watching, carModeAvailable: !!transcoder };
 }

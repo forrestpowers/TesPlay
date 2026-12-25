@@ -91,20 +91,22 @@ export function mergeHomeResult(previous:HomeResult|undefined,next:HomeResult):H
 
 // A reload reuses the browser's last successful Home preview. Provider catalogs
 // are cached on the server as well; this snapshot avoids a loading interstitial.
-export function readHomePreview(identity:string, c:Connection, stars:Starred[], storage:Pick<Storage,'getItem'>):HomeResult|undefined {
+// An IPTV provider adds titles all day: its preview is shown, and asked for again behind it once it is older than this.
+const PREVIEW_MS=30*60_000;
+export function readHomePreview(identity:string, c:Connection, stars:Starred[], storage:Pick<Storage,'getItem'>):HomeResult&{old?:boolean}|undefined {
   try {
     const saved=JSON.parse(storage.getItem(`tesplay:home:v1:${identity}`)||'{}')[c.id];
     if(saved?.fingerprint!==homePreviewFingerprint(c,stars)||!Array.isArray(saved.result?.shelves))return;
     if(saved.result.shelves.some((s:HomeShelf)=>s.connectionId!==c.id||typeof s.id!=='string'||typeof s.title!=='string'||!Array.isArray(s.items)||s.items.some(i=>typeof i.id!=='string'||typeof i.title!=='string')))return;
     // What was on air on YouTube at the last visit may be over; that row waits for the new answer.
-    return {shelves:saved.result.shelves.filter((s:HomeShelf)=>c.type!=='youtube'||s.kind!=='live'),issues:[]};
+    return {shelves:saved.result.shelves.filter((s:HomeShelf)=>c.type!=='youtube'||s.kind!=='live'),issues:[],...(c.type!=='youtube'&&!(Date.now()-saved.at<PREVIEW_MS)?{old:true}:{})};
   } catch { return; }
 }
 export function writeHomePreview(identity:string,c:Connection,stars:Starred[],result:HomeResult,storage:Pick<Storage,'getItem'|'setItem'>):void {
   if(result.issues.length&&!result.shelves.length)return;
   try {
     const key=`tesplay:home:v1:${identity}`,saved=JSON.parse(storage.getItem(key)||'{}');
-    saved[c.id]={fingerprint:homePreviewFingerprint(c,stars),result:{shelves:result.shelves,issues:[]}};
+    saved[c.id]={at:Date.now(),fingerprint:homePreviewFingerprint(c,stars),result:{shelves:result.shelves,issues:[]}};
     const json=JSON.stringify(saved);if(json.length<2_000_000)storage.setItem(key,json);
   } catch { /* Private browsing and full storage still use the server catalog. */ }
 }

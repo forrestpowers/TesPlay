@@ -383,6 +383,14 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     catalogPartNames(connectionId) {
       return db.prepare('SELECT resource,MAX(part)+1 AS parts FROM provider_catalog_parts WHERE connection_id=? GROUP BY resource').all(connectionId);
     },
+    /** IPTV connections whose lists were looked at since `since`, with their settings. */
+    usedIptvConnections(since) {
+      return db.prepare("SELECT c.id,c.user_id FROM connections c JOIN provider_catalog_use u ON u.connection_id=c.id WHERE c.type IN ('xtream','m3u') AND u.used_at>=?").all(since)
+        .flatMap((row) => { try { return [getConnection(row.user_id, row.id)]; } catch { return []; } });
+    },
+    markCatalogUsed(connectionId, at = Date.now()) {
+      db.prepare('INSERT INTO provider_catalog_use(connection_id,used_at) SELECT id,? FROM connections WHERE id=? ON CONFLICT(connection_id) DO UPDATE SET used_at=excluded.used_at').run(at, connectionId);
+    },
     /** A channel's programmes: `{ at, programs }`, or undefined. */
     readGuide(connectionId, guide) {
       const row = db.prepare('SELECT encrypted_value,stored_at FROM provider_guides WHERE connection_id=? AND guide=?').get(connectionId, guide);
