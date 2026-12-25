@@ -11,7 +11,7 @@ import type { MediaItem, Playback, PlaybackSettings } from "./types";
 import EpisodeSelector from "./EpisodeSelector";
 import {resolvePlayback} from "./playback-selection";
 import {decodesDolby} from "./dolby-decoder";
-import { carModeChannel as channelOf, clearCarMode, effectiveCarMode, writeCarModeOverride, type CarModeDefault } from "./device-preferences";
+import { carModeChannel as channelOf, carModePlays, clearCarMode, effectiveCarMode, leaveFailedCarMode, writeCarModeOverride, type CarModeDefault } from "./device-preferences";
 import TesPlayer, { type Kept } from "./TesPlayer";
 import { idleRemotePlayback, type RemotePlayback } from "./remote-state";
 /** Seconds until what stopped is asked for again: on the road the connection is often gone for a few minutes. */
@@ -177,6 +177,7 @@ export default function Player({
   const keepsTrying = stopped && (trying?.attempt === resolveAttempt ? trying.on : !!playing && (wellAgain() || playing.retries < RETRY_SECONDS.length));
   useEffect(() => {
     if (!stopped) return;
+    leaveFailedCarMode(carModeChannel);
     if (playing) {
       if (wellAgain()) playing.retries = 0;
       playing.at = 0; playing.failedAt = resumeRef.current;
@@ -249,6 +250,7 @@ export default function Player({
                 setJump(null);
                 if (played.current?.item !== itemId) played.current = { item: itemId, at: 0, retries: 0 };
                 played.current.at ||= Date.now();
+                if (playback.compatibility === 'video') carModePlays(carModeChannel);
               }}
               onEnded={() => setEnded(true)}
               onError={message=>{

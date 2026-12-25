@@ -21,6 +21,8 @@ export type HealthOptions = {
   stallWindowMs: number;
   /** One stall this long calls for a lighter stream on its own. */
   longStallMs: number;
+  /** Over `dropWindowMs`, playing less than this share of the time counts as a stall: on a slow connection the sound comes in crumbs, and each standstill is short. */
+  progressRatio: number;
   /** Over `dropWindowMs`, this share of frames dropped (with at least `dropMinFrames` frames) calls for a lighter stream. */
   dropRatio: number;
   dropWindowMs: number;
@@ -32,7 +34,7 @@ export type HealthOptions = {
 };
 export const DEFAULT_HEALTH: HealthOptions = {
   stallMs: 1500, stalls: 2, stallWindowMs: 90_000, longStallMs: 6000,
-  dropRatio: 0.3, dropWindowMs: 10_000, dropMinFrames: 100, warmupMs: 5000, calmMs: 180_000,
+  progressRatio: 0.6, dropRatio: 0.3, dropWindowMs: 10_000, dropMinFrames: 100, warmupMs: 5000, calmMs: 180_000,
 };
 
 export function createPlaybackHealth(options: Partial<HealthOptions> = {}) {
@@ -40,9 +42,12 @@ export function createPlaybackHealth(options: Partial<HealthOptions> = {}) {
   let playingSince: number | null = null, movingSince: number | null = null;
   let lastPosition = 0, lastMoved = 0, stallCounted = false, longReported = false;
   let stalls: number[] = [];
-  let window: { at: number; rendered: number; dropped: number } | null = null;
+  let window: { at: number; playedMs: number; rendered: number; dropped: number } | null = null;
   let calmSince: number | null = null;
   let verdictGiven = false;
+  const open = (sample: HealthSample) => { window = { at: sample.at, playedMs: 0, rendered: sample.renderedFrames, dropped: sample.droppedFrames }; };
+  /** Whether this stall is one too many. */
+  const stalled = (at: number) => { stalls = [...stalls.filter(earlier => at - earlier < o.stallWindowMs), at]; return stalls.length >= o.stalls; };
   const reset = () => { playingSince = null; movingSince = null; stallCounted = false; longReported = false; window = null; calmSince = null; };
   return {
     observe(sample: HealthSample): HealthVerdict {
@@ -52,13 +57,15 @@ export function createPlaybackHealth(options: Partial<HealthOptions> = {}) {
       if (!playing) { reset(); return null; }
       if (playingSince === null) {
         playingSince = sample.at; lastPosition = sample.positionSeconds; lastMoved = sample.at; calmSince = sample.at;
-        window = { at: sample.at, rendered: sample.renderedFrames, dropped: sample.droppedFrames };
+        open(sample);
         return null;
       }
       const verdict = (value: Exclude<HealthVerdict, null>): HealthVerdict => { verdictGiven = true; return value; };
       if (Math.abs(sample.positionSeconds - lastPosition) >= 0.05) {
+        // A jump is not playing: it counts for no more than the time it took.
+        if (window) window.playedMs += Math.max(0, Math.min((sample.positionSeconds - lastPosition) * 1000, sample.at - lastMoved, 1000));
         lastPosition = sample.positionSeconds; lastMoved = sample.at; stallCounted = false; longReported = false;
-        movingSince ??= sample.at;
+        if (movingSince === null) { movingSince = sample.at; open(sample); }
       }
       const frozenFor = sample.at - lastMoved;
       const warm = movingSince !== null && sample.at - movingSince >= o.warmupMs;
@@ -66,14 +73,18 @@ export function createPlaybackHealth(options: Partial<HealthOptions> = {}) {
         calmSince = null;
         if (!stallCounted) {
           stallCounted = true;
-          stalls = [...stalls.filter(at => sample.at - at < o.stallWindowMs), sample.at];
-          if (stalls.length >= o.stalls) { stalls = []; return verdict('step-down'); }
+          if (stalled(sample.at)) return verdict('step-down');
         }
-        if (frozenFor >= o.longStallMs && !longReported) { longReported = true; stalls = []; return verdict('step-down'); }
+        if (frozenFor >= o.longStallMs && !longReported) { longReported = true; return verdict('step-down'); }
       }
       if (window && sample.at - window.at >= o.dropWindowMs) {
         const rendered = sample.renderedFrames - window.rendered, dropped = sample.droppedFrames - window.dropped;
-        window = { at: sample.at, rendered: sample.renderedFrames, dropped: sample.droppedFrames };
+        const { at, playedMs } = window, crumbs = playedMs < (sample.at - at) * o.progressRatio;
+        open(sample);
+        if (warm && crumbs) {
+          calmSince = null;
+          if (!stalls.some(stall => stall > at) && stalled(sample.at)) return verdict('step-down');
+        }
         if (warm && rendered + dropped >= o.dropMinFrames && dropped / (rendered + dropped) >= o.dropRatio) return verdict('step-down');
         if (dropped / Math.max(1, rendered + dropped) >= o.dropRatio / 2) calmSince = sample.at;
       }
@@ -82,6 +93,16 @@ export function createPlaybackHealth(options: Partial<HealthOptions> = {}) {
       return null;
     },
   };
+}
+
+/**
+ * Whether the picture stands still because nothing arrives at all. That is a gap in the connection and
+ * says nothing about the stream: a lighter one would not arrive either. (On a very slow connection one
+ * piece can take three seconds.) All times on one clock; `arrivedAt` says nothing before `began`, when
+ * the stream was opened.
+ */
+export function cutOff({ at, began, arrivedAt, movedAt }: { at: number; began: number; arrivedAt: number; movedAt: number }): boolean {
+  return arrivedAt > began && at - arrivedAt >= 4000 && at - movedAt >= 1000;
 }
 
 /** The next smaller size on offer below `height`, or null when it is already the smallest. */

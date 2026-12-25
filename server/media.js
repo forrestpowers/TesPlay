@@ -291,8 +291,22 @@ export function rewriteHls(text, base, register) {
 // The player joins a live channel this many segments behind its newest one
 // (the engine's liveEdgeTargetDurations policy). Keep the two in step.
 export const LIVE_START_SEGMENTS = 2;
-/** The least between two times a playlist's address is renewed: each may count as a new viewer at the provider. */
-const RENEWAL_PAUSE_MS = 5000;
+/**
+ * Whether the address of a channel's playlist may be renewed now, after a refusal. Each renewal signs in
+ * again, and at some providers the newest viewer of an account ends the one before: two screens would
+ * take the channel from each other without end. So the pause between two grows while they do not last.
+ */
+export function mayRenew(item, now = Date.now()) {
+  const last = item.renewal;
+  if (last) {
+    last.refusedAt ??= now;
+    if (now - last.at < last.pause) return false;
+  }
+  const lasted = !last || last.refusedAt - last.at >= RENEWAL_LASTS_MS;
+  item.renewal = { at: now, pause: lasted ? RENEWAL_PAUSE_MS : Math.min(last.pause * 2, LONGEST_RENEWAL_PAUSE_MS) };
+  return true;
+}
+const RENEWAL_PAUSE_MS = 5000, LONGEST_RENEWAL_PAUSE_MS = 60_000, RENEWAL_LASTS_MS = 15_000;
 const PLAIN_LIVE_TAG = /^#(?:EXTM3U$|EXT-X-VERSION:|EXT-X-TARGETDURATION:|EXT-X-MEDIA-SEQUENCE:|EXT-X-INDEPENDENT-SEGMENTS$|EXT-X-ALLOW-CACHE:|EXTINF:|EXT-X-PROGRAM-DATE-TIME:)/;
 
 /**
@@ -845,8 +859,10 @@ export function createMediaService(ctx) {
         upstream.resume();
         const parent = resources.get(item.parentToken);
         if (attempt === 0 && upstream.statusCode === 403 && parent?.entryUrl) {
-          const renewed = await requestRemote(parent.entryUrl, {
-            headers: parent.entryHeaders, allowedPrivateHosts: parent.allowedPrivateHosts,
+          // Renewed a moment ago, for the playlist or for another segment: the new address is known already.
+          const [listUrl, listHeaders] = mayRenew(parent) ? [parent.entryUrl, parent.entryHeaders] : [parent.url, parent.headers];
+          const renewed = await requestRemote(listUrl, {
+            headers: listHeaders, allowedPrivateHosts: parent.allowedPrivateHosts,
             timeout: 45000, signal: controller.signal, onSocket: retainSocket,
           });
           if (renewed.statusCode >= 200 && renewed.statusCode < 300) {
@@ -861,7 +877,7 @@ export function createMediaService(ctx) {
               // Providers can encrypt filenames with the viewer's token. Use
               // HLS sequence identity to retain the exact timeline on renewal.
               if (replacement) {
-                const refreshedHeaders = redirectedHeaders(parent.entryHeaders, parent.entryUrl, renewed.finalUrl);
+                const refreshedHeaders = redirectedHeaders(listHeaders, listUrl, renewed.finalUrl);
                 item.url = replacement.toString();
                 item.headers = replacement.origin === new URL(renewed.finalUrl).origin ? refreshedHeaders : {};
                 parent.url = renewed.finalUrl;
@@ -879,10 +895,9 @@ export function createMediaService(ctx) {
       }
       // The playlist's own address carries a token, which the provider can retire while the
       // channel plays, and names a server that can go away. The account's address gives a new one.
-      const renewed = upstream.statusCode >= 400 && !!item.entryUrl && !(item.renewedAt > Date.now() - RENEWAL_PAUSE_MS);
+      const renewed = upstream.statusCode >= 400 && !!item.entryUrl && mayRenew(item);
       if (renewed) {
         upstream.resume();
-        item.renewedAt = Date.now();
         upstream = await requestRemote(item.entryUrl, {
           headers: item.entryHeaders, allowedPrivateHosts: item.allowedPrivateHosts,
           timeout: 45000, signal: controller.signal, onSocket: retainSocket,
@@ -912,7 +927,7 @@ export function createMediaService(ctx) {
         // A provider can retire its redirect token while the channel is warming
         // up. Renew through the original authenticated entry once, rather than
         // handing the decoder an HTML error or restarting every normal refresh.
-        if (!manifest.trimStart().startsWith("#EXTM3U") && item.entryUrl && !renewed) {
+        if (!manifest.trimStart().startsWith("#EXTM3U") && item.entryUrl && !renewed && mayRenew(item)) {
           manifestOrigin = item.entryUrl;
           sourceHeaders = item.entryHeaders;
           upstream = await requestRemote(manifestOrigin, {

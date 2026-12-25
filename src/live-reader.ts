@@ -1,4 +1,4 @@
-import { AccessSessionExpiredError, tesPlayFetch } from './api';
+import { AccessSessionExpiredError, arrived, tesPlayFetch } from './api';
 import type { FirstSegment } from './live-start';
 
 /*
@@ -81,10 +81,14 @@ class Part {
   /** For a segment that came with the start: whether the rest can be asked for by its place. */
   settled: (() => boolean) | null = null;
   done = false;
+  /** Answers for the engine that are not read to their end yet. */
+  readers = 0;
   /** The provider's refusal, and how often in a row. */
   refused: { status: number; text: string; type: string } | null = null;
   refusals = 0;
   retryAt = 0;
+  /** Refused, and not in the provider's list any more: it can no longer be had. */
+  gone = false;
   error: unknown;
   private waiting = new Set<() => void>();
   changed() { const waiting = [...this.waiting]; this.waiting.clear(); for (const wake of waiting) wake(); }
@@ -230,10 +234,13 @@ export class LiveReader {
   }
   /** When it makes sense to look for a new segment. */
   private get dueAt() {
-    const length = (this.segments.at(-1)?.seconds || this.target) * 1000, again = Math.min(2500, Math.max(this.times.look, length / 4));
+    const length = (this.segments.at(-1)?.seconds || this.target) * 1000, { look } = this.times;
+    /** The longer something has gone on, the longer until the next look. */
+    const slower = (since: number, most: number) => this.readAt + Math.max(look, Math.min(most, (this.readAt - since) / 4));
+    if (this.playlistError) return this.playlistError instanceof Refusal ? slower(this.playlistFailedSince, 5000) : this.readAt + look;
     // A little early each time, until it is too early: so the first look finds a segment soon after it is published.
     const expected = this.known ? this.newAt + length - Math.min(400, length / 10) : 0;
-    return this.playlistError ? this.readAt + this.times.look : Math.max(this.readAt + (this.readAt > this.newAt ? this.times.look : again), expected);
+    return Math.max(this.readAt > this.newAt ? slower(this.newAt + length, length) : this.readAt + Math.min(2500, Math.max(look, length / 4)), expected);
   }
 
   private async playlist(signal?: AbortSignal | null) {
@@ -245,7 +252,7 @@ export class LiveReader {
     const afresh = this.dropped || !!this.bad || asked - this.askedAt < length * 0.9;
     this.askedAt = asked; this.dropped = false;
     if (this.bad) this.leaveOut(this.bad);
-    const refusedTooLong = () => this.playlistError instanceof Refusal && this.now() - this.playlistFailedSince > this.times.giveUp;
+    const refusedTooLong = () => this.playlistError instanceof Refusal && (this.playlistError.gone || this.now() - this.playlistFailedSince > this.times.giveUp);
     if (!afresh || asked - this.readAt > length * 1.5) {
       this.asking++;
       try {
@@ -267,16 +274,22 @@ export class LiveReader {
     return new Response(this.text, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } });
   }
   private asking = 0;
-  /** The engine gave up on this segment and opens the channel again: let it go on with the one after it. */
+  /** The engine gave up on this segment and opens the channel again: let it go on with the next one there is. */
   private leaveOut(segment: Segment) {
     this.bad = null;
     const index = this.segments.indexOf(segment);
     if (index < 0 || this.segments.length < 2) return;
-    this.segments.splice(index, 1);
-    for (const later of this.segments.slice(index)) later.number--;
+    let count = 1;
+    // After a gap those that followed it are not listed any more either.
+    if (segment.part?.gone) while (index + count < this.segments.length - 1 && this.unlisted(this.segments[index + count]) && !this.segments[index + count].part?.size) count++;
+    this.segments.splice(index, count);
+    for (const later of this.segments.slice(index)) later.number -= count;
     if (this.segments[index]) this.segments[index].jump = true;
     if (this.wanted === segment) this.wanted = this.segments[index] ?? this.segments[index - 1];
   }
+
+  /** Whether the provider's list has moved on past this segment. */
+  private unlisted({ sequence }: Segment) { return sequence < this.lowest; }
 
   // ---- The segments
 
@@ -284,41 +297,46 @@ export class LiveReader {
     const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(range || '') || [], start = Number(from || 0);
     this.want(segment);
     const part = segment.part!, asked = this.now();
-    while (!part.headers && !part.refused && !part.error) {
-      const left = this.times.giveUp - (this.now() - asked);
-      if (left <= 0) throw new TypeError('The connection was interrupted.');
-      await part.change(signal, left);
-      this.closing.signal.throwIfAborted(); signal?.throwIfAborted();
-    }
+    let reading = true; part.readers++;
+    const over = () => { if (reading) { reading = false; part.readers--; } };
+    try {
+      while (!part.headers && !part.refused && !part.error) {
+        const left = this.times.giveUp - (this.now() - asked);
+        if (left <= 0) throw new TypeError('The connection was interrupted.');
+        await part.change(signal, left);
+        this.closing.signal.throwIfAborted(); signal?.throwIfAborted();
+      }
+    } catch (error) { over(); throw error; }
+    if (part.refused || part.error) over();
     if (part.error) { const { error } = part; part.error = undefined; if (error instanceof TypeError && !part.settled) this.bad = segment; throw error; }
     if (part.refused) {
       const { status, text, type } = part.refused;
-      // The engine asks three times when a server is in trouble, and not again when something is not there.
       if (part.refusals >= 3 || status < 500 && ![408, 429].includes(status)) this.bad = segment;
       return new Response(text, { status, headers: { 'Content-Type': type } });
     }
-    if (part.total !== null && start >= part.total) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${part.total}` } });
+    if (part.total !== null && start >= part.total) { over(); return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${part.total}` } }); }
     // Without a known length it can only be read from the front, and the answer says so.
     const whole = part.total === null, end = whole ? Infinity : Math.min(part.total! - 1, to ? Number(to) : Infinity);
     let index = 0, at = whole ? 0 : start, chunkStart = 0;
     const closing = this.closing.signal, gone = signal ? AbortSignal.any([closing, signal]) : closing;
+    gone.addEventListener('abort', over, { once: true });
     const body = new ReadableStream<Uint8Array>({
       pull: async controller => {
         for (;;) {
           if (gone.aborted) return controller.error(gone.reason);
           while (index < part.chunks.length && chunkStart + part.chunks[index].length <= at) chunkStart += part.chunks[index++].length;
-          if (at > end) return controller.close();
+          if (at > end || part.done && !part.chunks[index]) { over(); return controller.close(); }
           const chunk = part.chunks[index];
           if (chunk) {
             const bytes = chunk.subarray(at - chunkStart, Math.min(chunk.length, end + 1 - chunkStart));
             at += bytes.length;
             return controller.enqueue(bytes);
           }
-          if (part.done) return controller.close();
-          if (part.refused || part.error) { if (!part.settled) this.bad = segment; return controller.error(new TypeError('The segment ended early.')); }
+          if (part.refused || part.error) { over(); if (!part.settled) this.bad = segment; return controller.error(new TypeError('The segment ended early.')); }
           await part.change(gone);
         }
       },
+      cancel: over,
     }, { highWaterMark: 0 });
     return new Response(body, { status: whole ? 200 : 206, headers: { ...part.headers, ...(whole ? {} : { 'Content-Length': String(end - start + 1), 'Content-Range': `bytes ${start}-${end}/${part.total}` }) } });
   }
@@ -327,8 +345,11 @@ export class LiveReader {
   private want(segment: Segment) {
     this.wanted = segment;
     const part = segment.part ??= new Part();
-    if (part.refused) { part.refused = null; part.retryAt = 0; }
-    if (this.loading && this.loading.segment !== segment && !part.done && !this.loading.segment.part?.done) this.loading.stop.abort();
+    if (part.refused && !part.gone) { part.refused = null; part.retryAt = 0; }
+    // What is on its way gives way to it, unless it comes before this one and is still being read: the
+    // engine begins with the sound of one segment and the last key picture before it, which may be in another.
+    const { loading } = this;
+    if (loading && loading.segment !== segment && !part.done && !loading.segment.part?.done && !this.awaited(loading.segment)) loading.stop.abort();
     // Let go of what is well behind.
     let behind = 0, bytes = this.segments.reduce((sum, item) => sum + (item.part?.size ?? 0), 0);
     for (let i = this.segments.indexOf(segment) - 1; i >= 0; i--) {
@@ -338,15 +359,19 @@ export class LiveReader {
     }
     this.run(); this.wake();
   }
+  /** Whether this segment comes before the one the engine asked for last and is still being read. */
+  private awaited({ number, part }: Segment) { return !!part?.readers && !!this.wanted && number < this.wanted.number; }
   /** What to fetch now: what the engine reads, then what comes after it. */
   private next(): Segment | null {
     if (!this.wanted) return null;
+    const open = this.segments.find(segment => this.awaited(segment) && !segment.part!.done && !segment.part!.refused && !segment.part!.error);
+    if (open) return open;
     let ahead = 0, bytes = 0;
     const from = this.segments.indexOf(this.wanted);
     for (const segment of from < 0 ? [this.wanted, ...this.segments.filter(item => item.number > this.wanted!.number)] : this.segments.slice(from)) {
       const { part } = segment;
       if (!part?.done && !part?.refused && !part?.error && (segment === this.wanted || ahead < AHEAD_SECONDS && bytes < MAX_BYTES / 2)) return segment;
-      if (part?.refused && segment !== this.wanted && this.now() >= part.retryAt) { part.refused = null; return segment; }
+      if (part?.refused && segment !== this.wanted && !this.wanted.part?.refused && this.now() >= part.retryAt) { part.refused = null; return segment; }
       if (segment !== this.wanted) ahead += segment.seconds;
       bytes += part?.size ?? 0;
     }
@@ -386,7 +411,9 @@ export class LiveReader {
             if (!looked) { looked = true; await this.look(); }
             if (signal.aborted) return;
             if (segment.url !== url) continue;
-            part.refused = refused; part.retryAt = this.now() + Math.min(8000, 1000 * 2 ** part.refusals++);
+            // The engine asks three times for what a server has trouble with, and not again for what is not there.
+            part.gone = this.unlisted(segment);
+            part.refused = part.gone ? { ...refused, status: 404 } : refused; part.retryAt = this.now() + Math.min(8000, 1000 * 2 ** part.refusals++);
             return;
           }
         } catch (error) {
@@ -439,14 +466,15 @@ export class LiveReader {
       }
       reader = response.body!.getReader();
       for (;;) {
-        patience(this.times.silence);
+        // As long as the rest cannot be asked for by its place, a break would end the start of the channel.
+        patience(part.settled?.() === false ? this.times.giveUp : this.times.silence);
         const { value, done } = await reader.read();
         either.throwIfAborted();
         if (done) break;
         const bytes = skip ? value.subarray(Math.min(skip, value.length)) : value;
         skip -= value.length - bytes.length;
         if (!bytes.length) continue;
-        part.chunks.push(bytes); part.size += bytes.length; part.refusals = 0;
+        part.chunks.push(bytes); part.size += bytes.length; part.refusals = 0; arrived();
         // The end of the answer is still to be read, but nothing depends on it any more.
         if (part.size === part.total) part.done = true;
         part.changed();
@@ -475,6 +503,8 @@ export class LiveReader {
 /** An answer that is an error, kept to be passed on. */
 class Refusal extends Error {
   constructor(private from: Response, private text: string) { super(`HTTP ${from.status}`); }
+  /** The server does not know the channel's address any more, after a restart for example. A provider's refusal comes as another status. */
+  get gone() { return this.from.status === 404; }
   response() { return new Response(this.text, { status: this.from.status, headers: { 'Content-Type': this.from.headers.get('content-type') || 'text/plain' } }); }
 }
 class Silence extends Error {}

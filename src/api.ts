@@ -42,6 +42,10 @@ export function reachable(patienceMs = 3000): Promise<boolean> {
     .then(response => response.status < 500, error => error instanceof AccessSessionExpiredError);
 }
 
+/** When the last piece of a film or channel arrived, on the clock of performance.now(). */
+export const arrival = { at: 0 };
+export function arrived(): void { arrival.at = performance.now(); }
+
 let lastMediaError: { at: number; message: Promise<string | null> } | null = null;
 /** The explanation the server gave for the most recent failed media request, if it was recent. */
 export function recentMediaError(maxAgeMs = 20_000): Promise<string | null> | null {

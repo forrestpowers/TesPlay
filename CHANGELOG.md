@@ -4,6 +4,8 @@
 
 - Live channels start sooner. TesPlay asks for the channel in the tap itself, and your server sends the channel's address, its list and its first seconds in one answer instead of three. On a simulated mobile connection the picture of the next channel came after 0.6 instead of 1.1 seconds, and after 1.0 instead of 1.5 with a slowed-down processor.
 - Live channels survive a bad connection better. The player fetches every piece the provider has published ahead of time, goes on where a transfer broke off, and a channel that stopped after all comes back by itself when the connection does.
+- Car mode switches itself on when a channel is too heavy for the connection or the screen, no longer because the connection was gone for a while. A channel that only plays in crumbs counts as too heavy now. When the transcoder cannot be reached, the channel goes back to its native stream by itself.
+- Two screens on an IPTV account that ends the older of two streams sign in again less and less often instead of taking the channel from each other every few seconds.
 - Changing channels closes the old channel at your provider before the new one opens, for accounts that allow only one connection.
 - TesPlay reads what is in a film from the film itself, without asking the transcoder. Films that need no conversion start sooner and also play while the transcoder is off. In a test like a car's connection, a converted H.265 film started after 2.6 instead of 3.4 seconds and a jump in it took 2.6 instead of 4.9.
 - A film uses one connection at your provider at a time, conversions included. On an account that allows only one, going on with an H.265 film failed before; now it plays, and TesPlay asks again when the provider still counts the connection that was just closed.

@@ -7,7 +7,7 @@ function moduleUrl(path, replacements = {}) {
   for (const [name, url] of Object.entries(replacements)) code = code.replaceAll(`'${name}'`, `'${url}'`).replaceAll(`"${name}"`, `"${url}"`);
   return 'data:text/javascript;base64,' + Buffer.from(code).toString('base64');
 }
-const { createPlaybackHealth, smallerSize, largerSize } = await import(moduleUrl('../src/playback-health.ts'));
+const { createPlaybackHealth, cutOff, smallerSize, largerSize } = await import(moduleUrl('../src/playback-health.ts'));
 
 /** Feeds samples every 500 ms. `moving(t)` says whether playback advances at time t (ms). */
 function run(health, { until, moving = () => true, phase = () => 'playing', frames = () => ({ rendered: 0, dropped: 0 }) }) {
@@ -38,6 +38,33 @@ test('one long stall is enough, while startup, pauses and seeks are not stalls',
   assert.deepEqual(run(createPlaybackHealth(), { until: 40_000, moving: at => at >= 15_000 }), [], 'nor a very slow one');
   assert.deepEqual(run(createPlaybackHealth(), { until: 60_000, moving: at => !(at >= 10_000 && at < 30_000), phase: at => at >= 10_000 && at < 30_000 ? 'paused' : 'playing' }), [], 'paused');
   assert.deepEqual(run(createPlaybackHealth(), { until: 60_000, moving: at => !(at >= 10_000 && at < 20_000), phase: at => at >= 10_000 && at < 20_000 ? 'seeking' : 'playing' }), [], 'seeking');
+});
+
+test('playing in crumbs calls for a lighter stream, however short each standstill is', () => {
+  // The position moves once a second, by less than half of that: what a line at half the needed speed brings.
+  const slow = (share, until = 60_000) => { const health = createPlaybackHealth(), verdicts = []; let position = 0;
+    for (let at = 0; at <= until; at += 500) { if (at < 20_000) position += 0.5; else if (at % 1000 === 0) position += share;
+      const verdict = health.observe({ at, phase: 'playing', positionSeconds: position, renderedFrames: 0, droppedFrames: 0 }); if (verdict) verdicts.push([verdict, at]); }
+    return verdicts; };
+  const [[verdict, at]] = slow(0.4); assert.equal(verdict, 'step-down'); assert.ok(at > 30_000 && at <= 42_000, `at ${at}`);
+  assert.deepEqual(slow(0.8), []);
+  // Jumping back again and again is not that.
+  const jumps = createPlaybackHealth(); let position = 1000;
+  for (let at = 0; at <= 60_000; at += 500) { position += at % 4000 ? 0.5 : -10; assert.equal(jumps.observe({ at, phase: 'playing', positionSeconds: position, renderedFrames: 0, droppedFrames: 0 }), null); }
+});
+
+test('a gap in the connection does not call for a lighter stream, a connection that is too slow does', () => {
+  // Nothing arrives from 2 s on; what is here lasts until 10 s, and 25 s later it goes on.
+  const watch = (arrivedAt) => { const health = createPlaybackHealth(), verdicts = []; let position = 0, movedAt = 0;
+    for (let at = 0; at <= 60_000; at += 500) {
+      if (at < 10_000 || at >= 35_000) { position += 0.5; movedAt = at; }
+      const verdict = health.observe({ at, phase: cutOff({ at, began: 0, arrivedAt: arrivedAt(at), movedAt }) ? 'waiting' : 'playing', positionSeconds: position, renderedFrames: 0, droppedFrames: 0 });
+      if (verdict) verdicts.push(verdict);
+    }
+    return verdicts; };
+  assert.deepEqual(watch((at) => at < 2000 || at >= 34_500 ? at : 2000), []);
+  assert.deepEqual(watch((at) => at - at % 3500), ['step-down'], 'something arrives all the time');
+  assert.deepEqual(watch(() => 0), ['step-down'], 'a stream of which that is not known');
 });
 
 test('heavy frame dropping calls for a lighter stream; light dropping does not', () => {
@@ -71,6 +98,18 @@ test('car mode the player turned on itself is not mistaken for the viewer\'s cho
   prefs.writeCarModeOverride('tv:live:1', 'off');
   assert.equal(prefs.carModeChosenByViewer('tv:live:1'), true);
   assert.equal(prefs.carModeChosenByViewer('tv:live:2'), false);
+});
+
+test('car mode the player turned on itself is taken back when it never played', async () => {
+  const prefs = await import(moduleUrl('../src/device-preferences.ts'));
+  prefs.clearCarMode(); prefs.writeCarModeOverride('tv:live:1', 720, true);
+  prefs.leaveFailedCarMode('tv:live:2'); assert.equal(prefs.effectiveCarMode('tv:live:1', 'off'), 720, 'another channel’s error');
+  prefs.leaveFailedCarMode('tv:live:1'); assert.equal(prefs.effectiveCarMode('tv:live:1', 'off'), null);
+  assert.equal(prefs.carModeChosenByViewer('tv:live:1'), true, 'and not switched on again for this channel');
+  // One that played stays through an error, and so does what the viewer chose.
+  prefs.writeCarModeOverride('tv:live:1', 480, true); prefs.carModePlays('tv:live:1'); prefs.leaveFailedCarMode('tv:live:1');
+  assert.equal(prefs.effectiveCarMode('tv:live:1', 'off'), 480);
+  prefs.writeCarModeOverride('tv:live:1', 720); prefs.leaveFailedCarMode('tv:live:1'); assert.equal(prefs.effectiveCarMode('tv:live:1', 'off'), 720);
 });
 
 test('a size the player reduced on its own is used on Auto only, and reported as Auto', async (t) => {

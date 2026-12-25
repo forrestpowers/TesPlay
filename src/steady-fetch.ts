@@ -1,4 +1,4 @@
-import { AccessSessionExpiredError, tesPlayFetch } from './api';
+import { AccessSessionExpiredError, arrived, tesPlayFetch } from './api';
 
 /*
  * Reading a film over a connection that comes and goes.
@@ -131,7 +131,7 @@ export function steadyFetch(network: typeof fetch = tesPlayFetch, closing?: Abor
             signal.throwIfAborted();
             if (done && at <= last) throw interrupted();
             if (done) return controller.close();
-            at += value.length; failures = 0; broken = false;
+            at += value.length; failures = 0; broken = false; arrived();
             if (at > (stuck.get(file)?.at ?? Infinity) && Number(range[1]) <= stuck.get(file)!.at) stuck.delete(file);
             return controller.enqueue(value);
           } catch (error) {
@@ -239,7 +239,7 @@ export function readAhead(response: Response, signal: AbortSignal, rest: Rest, w
       try {
         const { value, done } = await read();
         if (done) { if (!over) { hold(pieces.rest()); whole(); } break; }
-        at += value.length; fruitless = 0; hold(pieces.take(value)); changed();
+        at += value.length; fruitless = 0; arrived(); hold(pieces.take(value)); changed();
       } catch (reason) {
         // Nothing has come yet: that is for the engine to know.
         if (!at) { error = reason; break; }

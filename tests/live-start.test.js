@@ -6,6 +6,7 @@ import express from 'express';
 import ts from 'typescript';
 import { registerProviderRoutes } from '../server/providers.js';
 import { firstSegment, LIVE_START_TYPE } from '../server/live-start.js';
+import { mayRenew } from '../server/media.js';
 
 function moduleUrl(path, replacements = {}) {
   let code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
@@ -196,6 +197,16 @@ test('a playlist whose token the provider retired is renewed at the account’s 
     // Not over and over: each renewal may count as another viewer.
     else { assert.equal(again.status, 502); assert.equal(state.next, 2); }
   }
+});
+
+test('two screens that end each other’s session renew it less and less often', () => {
+  // Refused every second as soon as the other has signed in, which it does three seconds later.
+  const item = {}, times = [];
+  for (let at = 0, signedIn = -Infinity; at <= 200; at++) if (at - signedIn >= 3 && mayRenew(item, at * 1000)) { times.push(at); signedIn = at; }
+  assert.deepEqual(times, [0, 5, 15, 35, 75, 135, 195]);
+  // One that lasts is renewed at once, however often: some providers' tokens live half a minute.
+  const lasting = {}; for (let at = 0; at < 300; at += 30) assert.equal(mayRenew(lasting, at * 1000), true);
+  assert.equal(mayRenew(lasting, 272_000), false);
 });
 
 test('the segment sent ahead is the one playback begins with', () => {

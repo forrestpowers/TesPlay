@@ -1,6 +1,6 @@
 import { remotePlayback, type RemotePlayback } from './remote-state';
 import {playbackBufferLimits} from './playback-buffer-limits';
-import { api, clearMediaError, recentMediaError } from './api';
+import { api, arrival, clearMediaError, recentMediaError } from './api';
 import SutroIcon from "./SutroIcon";
 import LiveIndicator from "./LiveIndicator";
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
@@ -8,7 +8,7 @@ import PlaybackStats from './PlaybackStats';
 import { carModeChannel, carModeChosenByViewer, HALF_FRAME_RATE_KEY, PLAYBACK_STATS_KEY, readDevicePreference, writeCarModeOverride, writeDevicePreference, type CarModeHeight } from './device-preferences';
 import { readYouTubeHeight, writeYouTubeAutoHeight, writeYouTubeHeight, youtubeAutoDefault } from './playback-selection';
 import { playerViewChanged } from './player-view';
-import { createPlaybackHealth, largerSize, smallerSize, type HealthVerdict } from './playback-health';
+import { createPlaybackHealth, cutOff, largerSize, smallerSize, type HealthVerdict } from './playback-health';
 import { conversionEnd, mayFollow } from './conversion-end';
 import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Captions, Languages, SkipBack, SkipForward } from 'lucide-react';
 import { createTesPlayerEngine, probeMediaCapabilities } from '@canvas-stream-player/player';
@@ -309,14 +309,15 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     });
     setupQueue.current = task.catch(() => {});
     const interval = window.setInterval(()=>save(), 10000);
-    const health = createPlaybackHealth();
+    const health = createPlaybackHealth(), began = performance.now();
     let still = { at: 0, position: -1 };
     const watch = window.setInterval(() => {
       if (!active || controller.signal.aborted) return;
       const state = active.getSnapshot();
       if (state.phase !== 'playing' || state.positionSeconds !== still.position) still = { at: performance.now(), position: state.positionSeconds };
       setStarved(performance.now() - still.at >= STARVED_MS);
-      const verdict = health.observe({ at: performance.now(), phase: state.phase, positionSeconds: state.positionSeconds, renderedFrames: state.diagnostics.renderedFrames, droppedFrames: state.diagnostics.droppedFrames });
+      const gap = cutOff({ at: performance.now(), began, arrivedAt: arrival.at, movedAt: still.at });
+      const verdict = health.observe({ at: performance.now(), phase: gap ? 'waiting' : state.phase, positionSeconds: state.positionSeconds, renderedFrames: state.diagnostics.renderedFrames, droppedFrames: state.diagnostics.droppedFrames });
       if (verdict) adapt.current(verdict);
     }, 500);
     // A page that is closed for good lets go of its stream: a conversion would wait for it to come back.
