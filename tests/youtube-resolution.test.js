@@ -9,7 +9,7 @@ function moduleUrl(path, replacements = {}) {
 }
 const apiUrl = moduleUrl('../src/api.ts');
 const preferencesUrl = moduleUrl('../src/player-preferences.ts');
-const { playbackPath, resolvePlayback, readYouTubeHeight, writeYouTubeHeight } = await import(moduleUrl('../src/playback-selection.ts', { './api': apiUrl, './player-preferences': preferencesUrl, mediabunny: import.meta.resolve('mediabunny') }));
+const { playbackPath, resolvePlayback, readYouTubeHeight, writeYouTubeHeight } = await import(moduleUrl('../src/playback-selection.ts', { './live-start': moduleUrl('../src/live-start.ts', { './api': apiUrl }), './api': apiUrl, './player-preferences': preferencesUrl, mediabunny: import.meta.resolve('mediabunny') }));
 const defaults = { audioLanguage: null, subtitleLanguage: null, subtitlesEnabled: false, qualityId: 'auto' };
 
 test('the YouTube size chosen on this screen is kept and sent with later YouTube videos only', async (t) => {

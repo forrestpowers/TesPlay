@@ -5,6 +5,8 @@ import { discoverAudioTracks, playbackPath } from './playback-selection';
 import { keepFiles } from './kept-files';
 import { defaultPlayerPreferences, preferredLanguageTrack, preferredQuality } from './player-preferences';
 import { api, tesPlayFetch, AccessSessionExpiredError } from './api';
+import { LiveReader } from './live-reader';
+import { liveTickets } from './live-start';
 
 const attributes = (line: string) => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g)].map((m) => [m[1], m[2] ?? m[3]]));
 export class TesPlaySourceError extends Error {}
@@ -56,8 +58,10 @@ export function replayingFetch(read: () => PlaylistRead | undefined, used: () =>
 export async function createTesPlayAdapter(playback: Playback, item: MediaItem, signal: AbortSignal) {
   const ownedMedia = new Set<string>();
   const files = keepFiles();
+  let live: LiveReader | null = null;
   const release = () => {
     files.release();
+    live?.close();
     for (const path of ownedMedia) void api(path, {}, 'DELETE', undefined, true).catch(() => {});
     ownedMedia.clear();
   };
@@ -82,17 +86,23 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       if (url.origin === location.origin && /^\/api\/media\/[A-Za-z0-9_-]+$/.test(url.pathname))
         ownedMedia.add(url.pathname.slice(4));
     }
-    if (signal.aborted) { release(); signal.throwIfAborted(); }
+    if (item.type === 'live') liveTickets(ownedMedia);
+    const start = p.liveStart;
+    if (signal.aborted) { start?.cancel(); release(); signal.throwIfAborted(); }
     let url = readableUrl(p.url).href;
     let audio: string | undefined = p.audioUrl ? readableUrl(p.audioUrl).href : undefined;
     let kind: PlaybackSession['streamKind'] = p.streamKind || 'direct-file';
-    let live = p.isLive ?? item.type === 'live';
+    let isLive = p.isLive ?? item.type === 'live';
     let protection: PlaybackSession['protection'] = 'clear';
     let qualities: QualityRendition[] = [];
     let tracks: MediaTrack[] = [];
     const subtitles:SubtitleTrack[] = [];
     if (p.type === 'hls') {
-      let inspected = await playlist(url, operationSignal);
+      // Sent along with the address when the server could read it by then; it is there for one start only.
+      p.liveStart = undefined;
+      const sent = await start?.playlist;
+      if (operationSignal.aborted) { start?.cancel(); operationSignal.throwIfAborted(); }
+      let inspected = sent ? { text: sent.text, base: url, contentType: 'application/vnd.apple.mpegurl', at: sent.at } : await playlist(url, operationSignal);
       const lines = inspected.text.split(/\r?\n/);
       const masterBase = inspected.base;
       const variants: { id: string; url: string; audio?: string; audioGroup?:string; quality: QualityRendition }[] = [];
@@ -145,10 +155,14 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
         inspected = await playlist(url, operationSignal);
       }
       if (inspected.text.includes('#EXT-X-STREAM-INF:')) throw new Error('The stream playlist is nested too deeply.');
-      live = !inspected.text.includes('#EXT-X-ENDLIST');
-      kind = inspected.text.includes('#EXT-X-MAP:') ? 'hls-fmp4' : live ? 'hls-live-ts' : 'hls-vod-ts';
+      isLive = !inspected.text.includes('#EXT-X-ENDLIST');
+      kind = inspected.text.includes('#EXT-X-MAP:') ? 'hls-fmp4' : isLive ? 'hls-live-ts' : 'hls-vod-ts';
       if (/METHOD=AES-128(?:,|\s|$)/.test(inspected.text)) protection = 'hls-aes-128';
       if (/METHOD=SAMPLE-AES/.test(inspected.text)) throw new Error('This stream uses unsupported protected playback.');
+      live?.close();
+      live = kind === 'hls-live-ts' && !audio && ['xtream', 'm3u'].includes(item.providerType || '') && readableUrl(url).origin === location.origin
+        ? LiveReader.open({ url, text: inspected.text, at: inspected.at, first: start?.segment }) : null;
+      if (!live) start?.cancel();
       startPlaylist = { url, text: inspected.text, contentType: inspected.contentType, at: inspected.at };
     }
     if (p.type !== 'hls' && kind === 'direct-file') {
@@ -162,7 +176,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     const endpoint = (raw: string, role: 'muxed' | 'video' | 'manifest' | 'audio', resourceId: string) => ({ resourceId, role, accessUrl: raw, route: readableUrl(raw).origin === location.origin ? 'secure-proxy' as const : 'direct' as const, mimeType: role === 'manifest' ? 'application/vnd.apple.mpegurl' : null, rangeSupported: kind !== 'continuous-ts' && kind !== 'growing-fmp4', expiresAt, ...(p.type!=='hls' && fileTracks?.some(t=>t.selector?.kind==='file-track' && t.selector.resourceId===resourceId) ? {representation:'mediabunny-track-number-per-type-v1' as const,representationId} : {}) });
     const picture = endpoint(url, p.type === 'hls' ? 'manifest' : audio ? 'video' : 'muxed', 'picture');
     return PlaybackSessionSchema.parse({
-      id, resolutionId, generationId: crypto.randomUUID(), state: 'ready', route: picture.route, streamKind: kind, isLive: live, protection, createdAt: new Date().toISOString(), expiresAt,
+      id, resolutionId, generationId: crypto.randomUUID(), state: 'ready', route: picture.route, streamKind: kind, isLive, protection, createdAt: new Date().toISOString(), expiresAt,
       endpoints: [picture, ...(audio ? [endpoint(audio, 'audio', 'sound')] : [])], tracks, qualities, selectedAudioTrackId: tracks.some(t=>t.id===audioId)?audioId:tracks.find(t=>t.default)?.id || tracks[0]?.id || null,
       selectedQualityId: qualities.length ? qualityId : null,
       subtitles, restriction: null,
@@ -216,6 +230,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
       throw new Error(compatibilityFailure || 'This source needs a supported codec.');
     },
   };
-  const fetchForEngine = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; }, files.fetch);
+  const replaying = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; }, files.fetch);
+  const fetchForEngine: typeof fetch = (input, init) => live?.answers(input, init) ? live.fetch(input, init) : replaying(input, init);
   return { session: current, services, fetch: fetchForEngine, createInput: files.createInput, readsAtOnce: files.readsAtOnce, get compatibilityFailure() { return compatibilityFailure; } };
 }

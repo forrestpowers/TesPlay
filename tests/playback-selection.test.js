@@ -10,9 +10,10 @@ function moduleUrl(path,replacements={}){
 const apiUrl=moduleUrl('../src/api.ts');
 const preferencesUrl=moduleUrl('../src/player-preferences.ts');
 const {defaultPlaybackSettings,preferredSubtitleTrack}=await import(preferencesUrl);
-const selectionUrl=moduleUrl('../src/playback-selection.ts',{'./api':apiUrl,'./player-preferences':preferencesUrl,mediabunny:import.meta.resolve('mediabunny')});
+const startUrl=moduleUrl('../src/live-start.ts',{'./api':apiUrl});
+const selectionUrl=moduleUrl('../src/playback-selection.ts',{'./live-start':startUrl,'./api':apiUrl,'./player-preferences':preferencesUrl,mediabunny:import.meta.resolve('mediabunny')});
 const {playbackPath,resolvePlayback}=await import(selectionUrl);
-const adapterUrl=moduleUrl('../src/tesplayer-adapter.ts',{'./kept-files':moduleUrl('../src/kept-files.ts',{'./interleaved':moduleUrl('../src/interleaved.ts'),mediabunny:import.meta.resolve('mediabunny'),'./api':apiUrl,'./fragment-index':moduleUrl('../src/fragment-index.ts')}),'./api':apiUrl,'./player-preferences':preferencesUrl,'./playback-selection':selectionUrl,'@canvas-stream-player/contracts':import.meta.resolve('@canvas-stream-player/contracts'),'@canvas-stream-player/player':import.meta.resolve('@canvas-stream-player/player')});
+const adapterUrl=moduleUrl('../src/tesplayer-adapter.ts',{'./live-start':startUrl,'./live-reader':moduleUrl('../src/live-reader.ts',{'./api':apiUrl}),'./kept-files':moduleUrl('../src/kept-files.ts',{'./interleaved':moduleUrl('../src/interleaved.ts'),mediabunny:import.meta.resolve('mediabunny'),'./api':apiUrl,'./fragment-index':moduleUrl('../src/fragment-index.ts')}),'./api':apiUrl,'./player-preferences':preferencesUrl,'./playback-selection':selectionUrl,'@canvas-stream-player/contracts':import.meta.resolve('@canvas-stream-player/contracts'),'@canvas-stream-player/player':import.meta.resolve('@canvas-stream-player/player')});
 const {createTesPlayAdapter,replayingFetch,PLAYLIST_REPLAY_MS}=await import(adapterUrl);
 
 test('the server is asked only for what it uses; track and quality choices stay in the player',()=>{
