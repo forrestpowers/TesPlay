@@ -15,6 +15,7 @@ import { filmExcerpt, filmMap, keyframeAt, packMap, readCues, unpackMap } from "
 
 /** How long to wait for a file's header, and for the rest of its index, before asking the transcoder instead. */
 const READ_MS = 10_000;
+const OFF = Symbol("no transcoder");
 const KEEP_MS = 14 * 86400_000, KEEP_TITLES = 200;
 
 /** `store` keeps one value by connection and name (readProviderCatalog and writeProviderCatalog in store.js). */
@@ -78,16 +79,18 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
    */
   async function decide(title, plan, { fromStart, answer }) {
     let facts = recall(title), reading = readings.get(title.key), own = null;
-    if (!facts?.probe) {
-      // Asked now, in case it is needed; a film that plays as it is does not wait for the answer.
-      void media.transcoderState();
-      reading ??= own = read(title, { fromStart, answer });
-      facts = await within(reading?.header);
-    }
     const direct = (chosen) => {
       title.direct = true;
       return { probe: facts?.probe ?? null, plan: chosen, opening: (own ?? read(title, { fromStart, answer }))?.opening };
     };
+    if (!facts?.probe) {
+      // Asked now, in case it is needed; a film that plays as it is does not wait for the answer.
+      const state = media.transcoderState();
+      reading ??= own = read(title, { fromStart, answer });
+      facts = await Promise.race([within(reading?.header), state.then(({ up }) => up === false ? OFF : new Promise(() => {}))]);
+      // Without the transcoder there is nothing to choose, so no need to wait for the header either.
+      if (facts === OFF) { facts = null; return direct(null); }
+    }
     let chosen = facts && plan(facts.probe);
     if (facts && (!chosen || chosen.direct)) return direct(chosen);
     const { up } = await media.transcoderState();

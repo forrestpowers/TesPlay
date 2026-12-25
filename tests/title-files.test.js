@@ -66,6 +66,11 @@ test('without the transcoder a film plays as it is, on the screens that can', as
   assert.equal(chosen, null); assert.ok(opening); assert.ok(!take().includes('probe'));
   media.state = { up: true };
   assert.deepEqual((await titles.decide(title(), plan, {})).plan, { height: 1080 }, 'and is converted as soon as that is there');
+  // Nothing depends on the header then, so a slow provider is not waited for either.
+  const late = fixture({ bytes: film(AVC, RECORDS.h264), state: { up: false } });
+  late.media.slow = delay(200);
+  const began = performance.now(), played = await late.titles.decide(late.title(), plan, { fromStart: true });
+  assert.ok(played.opening && performance.now() - began < 150); assert.ok(await played.opening.index, 'the reading goes on');
 });
 
 test('what the header leaves open is asked of the transcoder, once the provider connection is closed', async () => {
