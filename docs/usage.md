@@ -30,7 +30,9 @@ Home shows your libraries, Continue watching rows (one for your IPTV provider, o
 
 ## Libraries, playlists and shared accounts
 
-Home keeps the last successful preview across page reloads. IPTV and playlist catalogs persist encrypted on the server until you press **Refresh** or change the connection settings; there is no timed catalog refresh. A failed manual refresh retains the saved catalog. IPTV Home previews prefer recent titles with artwork supplied by the provider, while Movies and Series keep the complete collection.
+Home keeps the last successful preview across page reloads. IPTV and playlist catalogs persist encrypted on the server. Lists of the connections you use are fetched again in the background once they are 12 hours old (`CATALOG_REFRESH_HOURS`; 0 turns this off): one at a time, and not while anyone is watching. The saved list is shown until the new one is complete, and stays when the provider answers with an error, an empty list or less than half of what it had. The episodes of a series you open are brought up to date when they are more than three hours old. **Refresh** fetches everything at once. IPTV Home previews prefer recent titles with artwork supplied by the provider and show each film once, in the copy that plays most easily; Movies and Series keep the complete collection.
+
+Search puts the exact title first, then titles that begin with what you typed, then those that contain it; within each group the newest comes first. Accents, punctuation and prefixes such as "4K:" make no difference, the words may come in any order, and a year after the title narrows it down ("dune 2021").
 
 Settings uses an overview dashboard for connections, authorized browsers, profiles and playback preferences. The compact browser table marks the current browser and lets you revoke access. The phone remote fits the viewport; Browse and Queue scroll inside the fixed header and bottom menu.
 

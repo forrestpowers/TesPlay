@@ -105,6 +105,9 @@ test('Home preview survives a reload, isolates identities and invalidates change
   const c=connection('xtream'),result={shelves:[{id:'xtream:movie',title:'Films',connectionId:c.id,items:[item('Saved film','movie',c.id)]}],issues:[]};
   writeHomePreview('owner:profile',c,[],result,storage);
   assert.deepEqual(readHomePreview('owner:profile',c,[],storage),result);
+  // Half an hour later it is still shown, and said to be old, so new titles are asked for behind it.
+  const clock=Date.now;Date.now=()=>clock()+31*60_000;
+  try{assert.deepEqual(readHomePreview('owner:profile',c,[],storage),{...result,old:true});}finally{Date.now=clock;}
   assert.equal(readHomePreview('other:profile',c,[],storage),undefined);
   assert.equal(readHomePreview('owner:profile',{...c,access:{kinds:['series']}},[],storage),undefined);
   assert.equal(readHomePreview('owner:profile',c,[{connectionId:c.id,id:'live:1',kind:'category'}],storage),undefined);

@@ -217,12 +217,23 @@ test('M3U imports only selected groups, including uncategorized channels, and bl
 
 test('bundle merges matching category names while retaining connection and content-type identities', async () => {
   const source = ts.transpileModule(await readFile(new URL('../src/iptv-library.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText;
-  const {bundleIptvCategories,bundleIptvItems,supportsIptvKind} = await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+  const {bundleIptvCategories,bundleIptvItems,sameCategories,supportsIptvKind} = await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
   const first = {id:'one',type:'xtream',loadedCategories:['live:0']}, second = {id:'two',type:'m3u'};
   const results = {one:{items:[{id:'7',type:'live',title:'One',connectionId:'one'}],categories:[{id:'live:0',name:'Sports'}]},two:{items:[{id:'7',type:'live',title:'Two',connectionId:'two'}],categories:[{id:'Sports',name:'sports'}]}};
   assert.equal(bundleIptvCategories(results).length,1);
   assert.equal(bundleIptvCategories(results)[0].sources.length,2);
   assert.deepEqual(bundleIptvItems(results).map(i => i.connectionId),['one','two']);
+  // A page of the library goes by title, copies of one film side by side in the server's order; a search keeps the server's order throughout.
+  const film = (title,connectionId) => ({id:title,type:'movie',title,connectionId});
+  const films = {one:{items:[film('Zodiac','one'),film('Kill (2024)','one'),film('4KDV: Kill (2024)','one'),film('4K: Alien','one')]},two:{items:[film('Kill (2024)','two')]}};
+  assert.deepEqual(bundleIptvItems(films).map(i => i.title),['4K: Alien','Kill (2024)','4KDV: Kill (2024)','Kill (2024)','Zodiac']);
+  assert.deepEqual(bundleIptvItems(films,true).map(i => `${i.title} ${i.connectionId}`),['Zodiac one','Kill (2024) two','Kill (2024) one','4KDV: Kill (2024) one','4K: Alien one']);
+  assert.deepEqual(bundleIptvItems({one:{items:[{title:'US: B',type:'live'},{title:'4K: A',type:'live'}]}}).map(i => i.title),['4K: A','US: B']);
+  assert.deepEqual(bundleIptvItems({}),[]); assert.deepEqual(bundleIptvItems({},true),[]);
+  // The list of categories comes with every page: it is drawn again only when it says something new.
+  const named = [{id:'live:1',name:'Sports'},{id:'live:2',name:'News'}];
+  assert.equal(sameCategories(named,named.map(x => ({...x}))),true); assert.equal(sameCategories(undefined,undefined),true);
+  for (const other of [undefined,[],named.slice(1),[named[1],named[0]],[named[0],{id:'live:2',name:'World news'}]]) assert.equal(sameCategories(named,other),false);
   assert.equal(supportsIptvKind(first,'movie'),false);
   assert.equal(supportsIptvKind(second,'movie'),false);
   assert.equal(supportsIptvKind({...first,access:{kinds:['movie']}},'live'),false);

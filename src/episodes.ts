@@ -5,7 +5,19 @@ export type EpisodeCatalog = {
   items: MediaItem[];
   next?: MediaItem | null;
   previous?: MediaItem | null;
+  /** Newer episodes than these are being fetched. */
+  renewing?: boolean;
 };
+
+/**
+ * Asks for episodes and shows them. When the server is still fetching newer ones behind those
+ * it had, they are shown (`newer`) once they are there; if they do not come, the earlier ones stay.
+ */
+export async function showEpisodes<T extends { renewing?: boolean }>(path: string, ask: (path: string) => Promise<T>, show: (result: T, newer: boolean) => void) {
+  const result = await ask(path);
+  show(result, false);
+  if (result.renewing) void ask(`${path}&renewed=1`).then(newer => show(newer, true)).catch(() => {});
+}
 
 export function episodesPath(item: MediaItem): string {
   return `/episodes?${new URLSearchParams({

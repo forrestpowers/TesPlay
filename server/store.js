@@ -61,6 +61,8 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
   const browsers = installBrowserSessions(db);
   const readPart = db.prepare('SELECT parts,generation,fingerprint,encrypted_value FROM provider_catalog_parts WHERE connection_id=? AND resource=? AND part=?');
   const writePart = db.prepare('INSERT INTO provider_catalog_parts(connection_id,resource,part,parts,generation,fingerprint,encrypted_value,stored_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(connection_id,resource,part) DO UPDATE SET parts=excluded.parts,generation=excluded.generation,fingerprint=excluded.fingerprint,encrypted_value=excluded.encrypted_value,stored_at=excluded.stored_at');
+  const readList = db.prepare('SELECT fingerprint,generation,parts,items,stored_at FROM provider_catalog_lists WHERE connection_id=? AND resource=?');
+  const writeList = db.prepare('INSERT INTO provider_catalog_lists(connection_id,resource,fingerprint,generation,parts,items,stored_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(connection_id,resource) DO UPDATE SET fingerprint=excluded.fingerprint,generation=excluded.generation,parts=excluded.parts,items=excluded.items,stored_at=excluded.stored_at');
   const deleteParts = db.prepare('DELETE FROM provider_catalog_parts WHERE connection_id=? AND resource=? AND part>=?');
 
   function profiles(userId) {
@@ -359,8 +361,56 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     deleteProviderCatalog(connectionId, resource) {
       db.prepare('DELETE FROM provider_catalog_cache WHERE connection_id=? AND resource=?').run(connectionId, resource);
     },
+    /** When a saved provider answer was fetched. */
+    readProviderCatalogTime(connectionId, resource, fingerprint) {
+      return db.prepare('SELECT stored_at FROM provider_catalog_cache WHERE connection_id=? AND resource=? AND fingerprint=?').get(connectionId, resource, fingerprint)?.stored_at;
+    },
     // Film, series and channel lists are kept as prepared parts (see catalog-index.js), each
-    // encrypted on its own. A list's parts share a generation, so a half-replaced list is never used.
+    // encrypted on its own. The row of a list says which generation of its parts is current, so
+    // a half-stored list is never used.
+    readCatalogList(connectionId, resource) {
+      const row = readList.get(connectionId, resource);
+      return row && { fingerprint: row.fingerprint, generation: row.generation, parts: row.parts, items: row.items, storedAt: row.stored_at };
+    },
+    writeCatalogList(connectionId, resource, { fingerprint, generation, parts, items, storedAt }) {
+      writeList.run(connectionId, resource, fingerprint, generation, parts, items, storedAt);
+    },
+    /** Every stored list: `{ resource, fingerprint, storedAt }`; `storedAt` is 0 for one an earlier version stored, which has no row of its own. */
+    catalogLists(connectionId) {
+      return db.prepare("SELECT resource,fingerprint,stored_at AS storedAt FROM provider_catalog_lists WHERE connection_id=?1 UNION ALL SELECT resource,fingerprint,0 FROM provider_catalog_parts WHERE connection_id=?1 AND part=0 AND instr(resource,'@')=0 AND resource NOT IN (SELECT resource FROM provider_catalog_lists WHERE connection_id=?1)").all(connectionId);
+    },
+    /** The names parts are stored under, with how many each has. */
+    catalogPartNames(connectionId) {
+      return db.prepare('SELECT resource,MAX(part)+1 AS parts FROM provider_catalog_parts WHERE connection_id=? GROUP BY resource').all(connectionId);
+    },
+    /** IPTV connections whose lists were looked at since `since`, with their settings. */
+    usedIptvConnections(since) {
+      return db.prepare("SELECT c.id,c.user_id FROM connections c JOIN provider_catalog_use u ON u.connection_id=c.id WHERE c.type IN ('xtream','m3u') AND u.used_at>=?").all(since)
+        .flatMap((row) => { try { return [getConnection(row.user_id, row.id)]; } catch { return []; } });
+    },
+    markCatalogUsed(connectionId, at = Date.now()) {
+      db.prepare('INSERT INTO provider_catalog_use(connection_id,used_at) SELECT id,? FROM connections WHERE id=? ON CONFLICT(connection_id) DO UPDATE SET used_at=excluded.used_at').run(at, connectionId);
+    },
+    /** A channel's programmes: `{ at, programs }`, or undefined. */
+    readGuide(connectionId, guide) {
+      const row = db.prepare('SELECT encrypted_value,stored_at FROM provider_guides WHERE connection_id=? AND guide=?').get(connectionId, guide);
+      if (!row) return undefined;
+      try { return { at: row.stored_at, programs: JSON.parse(decryptBytes(row.encrypted_value, key, `provider-guide:v1:${connectionId}:${guide}`).toString('utf8')) }; }
+      catch { return undefined; }
+    },
+    deleteGuides(connectionId) {
+      db.prepare('DELETE FROM provider_guides WHERE connection_id=?').run(connectionId);
+    },
+    /** Stores programmes of several channels in one step, and drops those older than `since`. */
+    writeGuides(connectionId, guides, since = 0) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const write = db.prepare('INSERT INTO provider_guides(connection_id,guide,encrypted_value,stored_at) VALUES(?,?,?,?) ON CONFLICT(connection_id,guide) DO UPDATE SET encrypted_value=excluded.encrypted_value,stored_at=excluded.stored_at');
+        for (const { guide, at, programs } of guides) write.run(connectionId, guide, encryptBytes(Buffer.from(JSON.stringify(programs)), key, `provider-guide:v1:${connectionId}:${guide}`), at);
+        db.prepare('DELETE FROM provider_guides WHERE connection_id=? AND stored_at<?').run(connectionId, since);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
     readCatalogPart(connectionId, resource, part) {
       const row = readPart.get(connectionId, resource, part);
       if (!row) return undefined;

@@ -1,7 +1,7 @@
 import { useEffect, useId, useReducer, useRef, useState } from 'react';
 import { Play, Plus, Check, X, Film, Volume2, Captions, Monitor } from 'lucide-react';
 import { api, errorMessage } from './api';
-import { episodesPath, type EpisodeCatalog } from './episodes';
+import { episodesPath, showEpisodes, type EpisodeCatalog } from './episodes';
 import { Busy, Modal } from './components';
 import EpisodeSelector from './EpisodeSelector';
 import PlaybackOptionField from './PlaybackOptionField';
@@ -50,12 +50,15 @@ export default function MediaDetails({ item, onClose, onPlay, onFavorite, saved 
   useEffect(() => {
     if (!series || !item.connectionId) { setEpisodeLoading(false); return; }
     const controller = new AbortController();
-    void api<EpisodeCatalog>(episodesPath(item), undefined, undefined, controller.signal)
-      .then(result => {
-        if (controller.signal.aborted) return;
-        setEpisodes(result.items);
-        dispatchDiscovery({ type: 'select-initial', item: result.items.find(episode => (episode.resumeSeconds || 0) > 0 && !episode.watched) || result.items.find(episode => !episode.watched) || result.items[0] || null });
-      })
+    let known = 0;
+    void showEpisodes(episodesPath(item), path => api<EpisodeCatalog>(path, undefined, undefined, controller.signal), (result, newer) => {
+      if (controller.signal.aborted) return;
+      setEpisodes(result.items);
+      // Newer episodes join the picker; what is chosen stays chosen.
+      if (newer && known) return;
+      known = result.items.length;
+      dispatchDiscovery({ type: 'select-initial', item: result.items.find(episode => (episode.resumeSeconds || 0) > 0 && !episode.watched) || result.items.find(episode => !episode.watched) || result.items[0] || null });
+    })
       .catch(reason => { if (!controller.signal.aborted) setEpisodeError(errorMessage(reason)); })
       .finally(() => { if (!controller.signal.aborted) setEpisodeLoading(false); });
     return () => controller.abort();

@@ -34,13 +34,14 @@ export default function Home({ cacheIdentity, connections, library: rawLibrary, 
     const controller = new AbortController();
     if (!connected) { setResults({}); setPending([]); return () => controller.abort(); }
     const force=refresh!==lastRefresh.current;lastRefresh.current=refresh;
-    const cachedResults:Record<string,HomeResult>={};
+    const cachedResults:Record<string,HomeResult&{old?:boolean}>={};
     for(const c of connections)try{const value=readHomePreview(cacheIdentity,c,library.stars||[],sessionStorage);if(value)cachedResults[c.id]=value;}catch{/* Storage may be disabled. */}
     setResults(previous => Object.fromEntries(connections.filter(c => cachedResults[c.id]||force&&previous[c.id]).map(c => [c.id, cachedResults[c.id]||previous[c.id]])));
     const requested=connections.filter(c=>force||!cachedResults[c.id]);
     setPending(requested.map(c => c.id));
-    for (const c of requested) void loadHomeConnection(c, (path, signal) => api<HomeCatalog>(path, undefined, undefined, signal), controller.signal, library.stars || [], force)
-      .then(result => { if (!controller.signal.aborted) setResults(previous => {
+    for (const c of [...requested,...connections.filter(c=>!force&&cachedResults[c.id]?.old)]) void loadHomeConnection(c, (path, signal) => api<HomeCatalog>(path, undefined, undefined, signal), controller.signal, library.stars || [], force)
+      // What is on screen stays when asking again behind it brings trouble.
+      .then(result => { if (!controller.signal.aborted && !(cachedResults[c.id] && !force && result.issues.length)) setResults(previous => {
         const merged=mergeHomeResult(previous[c.id],result);
         try{writeHomePreview(cacheIdentity,c,library.stars||[],merged,sessionStorage);}catch{/* Storage may be disabled. */}
         return { ...previous, [c.id]: merged };

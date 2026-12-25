@@ -2,7 +2,10 @@ import { plainText, mediaDate } from "./text.js";
 import { createYouTubeResolver } from "./youtube.js";
 import { createInnertubeService, registerInnertubeRoutes, youtubeHeight, YOUTUBE_HEIGHTS } from "./youtube-innertube.js";
 import { createSabrBridge } from "./youtube-sabr.js";
-import { createProviderCache, readSlabs } from "./provider-cache.js";
+import { createProviderCache, pacer, plausible } from "./provider-cache.js";
+import { createCatalogRefresh } from "./catalog-refresh.js";
+import { createProgramGuide } from "./program-guide.js";
+import { marksHeavy } from "./catalog-text.js";
 import { queryIndexes, tmdbSized, TMDB_CARD, TMDB_STILL, TMDB_BACKDROP } from "./catalog-index.js";
 import { categoryLoaded } from './iptv-selection.js';
 import { validateConnection } from './connection-routes.js';
@@ -219,10 +222,12 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   const fetchData = dependencies.remoteData || remoteData;
   const media = ctx.media || createMediaService(ctx);
   const resolveYouTube = dependencies.resolveYouTube || createYouTubeResolver();
-  const { cacheKey, catalogCached, catalogIndex, forget } = createProviderCache(ctx);
+  const { cacheKey, catalogCached, cachedAt, catalogIndex, listTimes, renewList, renewIndex, tidy, forget } = createProviderCache(ctx);
   // Settings that change or remove a connection drop what is held in memory for it.
   ctx.forgetCatalog = (id) => {
     forget(id);
+    guide.forget(id);
+    ctx.deleteGuides?.(id);
     innertube?.forgetPages?.(id);
   };
   const request = dependencies.requestRemote || requestRemote;
@@ -288,22 +293,24 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     }).toString();
     return u;
   }
-  async function xtream(c, action, params = {}) {
+  async function xtream(c, action, params = {}, signal) {
     const result = await fetchData(xtreamUrl(c, action, params), {
-      allowedPrivateHosts: privateHosts(c.config.url),
+      allowedPrivateHosts: privateHosts(c.config.url), gzip: true, ...(signal ? { signal } : {}),
     });
     if (result?.user_info && String(result.user_info.auth) !== "1")
       throw providerError("The IPTV provider rejected these credentials.");
     return result;
   }
   /**
-   * A film, series or channel list as the provider sends it. Its bytes are kept as they
-   * arrive and read on a second thread, because a long list would otherwise hold up
-   * every other request while it is being read.
+   * A film, series or channel list as the provider sends it, compressed when it can. It is read
+   * on a second thread while it arrives, because a long list would otherwise hold up every
+   * other request.
    */
-  async function xtreamListing(c, action, params = {}) {
-    if (dependencies.remoteData) return { value: await xtream(c, action, params) };
-    const response = await request(xtreamUrl(c, action, params), { allowedPrivateHosts: privateHosts(c.config.url) });
+  async function xtreamListing(c, action, params = {}, signal, gzip = true) {
+    if (dependencies.remoteData) return { value: await xtream(c, action, params, signal) };
+    const response = await request(xtreamUrl(c, action, params), {
+      allowedPrivateHosts: privateHosts(c.config.url), signal, headers: gzip ? { "Accept-Encoding": "gzip" } : {},
+    });
     if (response.statusCode < 200 || response.statusCode >= 300) {
       response.resume();
       throw providerError(
@@ -311,12 +318,12 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         response.statusCode === 401 || response.statusCode === 403 ? 400 : 502,
       );
     }
-    return readSlabs(response, LISTING_MAX_BYTES, () => providerError("The provider response is too large.", 502), Number(response.headers?.["content-length"]) || 0);
+    return { stream: response, maxBytes: LISTING_MAX_BYTES, ...(response.headers?.["content-encoding"] ? { plain: () => xtreamListing(c, action, params, signal, false) } : {}) };
   }
-  async function readPlaylist(c) {
+  async function readPlaylist(c, signal) {
     return parseM3U(
       c.config.content || (await fetchData(c.config.url, {
-        text: true,
+        text: true, gzip: true, ...(signal ? { signal } : {}),
         allowedPrivateHosts: privateHosts(c.config.url),
         maxBytes: 32 * 1024 * 1024,
       })),
@@ -332,24 +339,24 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   const iptvOnDemand = dependencies.iptvOnDemand ?? process.env.IPTV_ON_DEMAND === '1';
   const IPTV_KINDS = iptvOnDemand ? ['live', 'movie', 'series'] : ['live'];
   const iptvOnDemandOff = () => providerError('IPTV movies and series are not available.', 404);
-  /** The prepared list of one kind of title; see catalog-index.js. Made once, then read from memory. */
-  function xtreamIndex(c, kind, force = false) {
-    const action = xtreamActions[kind];
-    const selected = c.config.loadedCategories;
-    if (!Array.isArray(selected))
-      return catalogIndex(c, kind, [{ name: action, load: () => xtreamListing(c, action) }], { force });
-    const ids = [...new Set(selected.filter(id => id.startsWith(`${kind}:`)))];
-    return catalogIndex(c, kind, ids.map(id => ({
-      name: `${action}:${id}`, load: () => xtreamListing(c, action, { category_id: id.split(':')[1] }),
-    })), { selected, force });
+  /** The provider lists one kind of title is made of: all of them in one, or one per chosen category. */
+  function xtreamLists(c, kind) {
+    const action = xtreamActions[kind], selected = c.config.loadedCategories;
+    if (!Array.isArray(selected)) return [{ name: action, load: (signal) => xtreamListing(c, action, {}, signal) }];
+    return [...new Set(selected.filter(id => id.startsWith(`${kind}:`)))].map(id => ({
+      name: `${action}:${id}`, load: (signal) => xtreamListing(c, action, { category_id: id.split(':')[1] }, signal),
+    }));
   }
+  /** The prepared list of one kind of title; see catalog-index.js. Made once, then read from memory. */
+  const xtreamIndex = (c, kind, force = false) =>
+    catalogIndex(c, kind, xtreamLists(c, kind), { selected: Array.isArray(c.config.loadedCategories) ? c.config.loadedCategories : null, force });
+  const categoryActions = { movie: 'get_vod_categories', series: 'get_series_categories', live: 'get_live_categories' };
   async function iptvCategories(c, kinds, force = false, draft = false) {
     const read = (resource, get) => draft ? get() : catalogCached(c, resource, get, force);
     if (c.type === 'm3u') return [...new Set((await (draft ? readPlaylist(c) : playlist(c, force))).map(x => x.category || '__ungrouped__'))]
       .map(id => ({ id, name: id === '__ungrouped__' ? 'Uncategorized' : id, kind: 'live' }));
     return (await Promise.all(kinds.map(async kind => {
-      const raw = await read(`categories:${kind}`, () => xtream(c,
-        { movie: 'get_vod_categories', series: 'get_series_categories', live: 'get_live_categories' }[kind]));
+      const raw = await read(`categories:${kind}`, () => xtream(c, categoryActions[kind]));
       return array(raw).filter(x => x?.category_id != null).map(x => ({
         id: `${kind}:${x.category_id}`, name: cleanText(x.category_name), kind,
       }));
@@ -399,12 +406,28 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     if(category===undefined) throw providerError('This title is not available.',404);
     const value={type:kind,category};ensure(req,c,value);return value;
   }
+  // Lists are fetched again by themselves once they are this old (catalog-refresh.js); 0 leaves that to Refresh.
+  const refreshHours = Math.max(0, Number(ctx.catalogRefreshHours ?? (process.env.CATALOG_REFRESH_HOURS || 12)) || 0);
+  // Episodes of a series someone opens: new ones come out daily, so these are fetched again sooner,
+  // behind the list that is shown. After a failure the provider is left alone for a while.
+  const EPISODES_MS = Math.min(3, refreshHours) * 3600000, episodesTried = new Map(), renewing = new Map();
+  function renewEpisodes(c, resource, ask) {
+    const at = refreshHours ? cachedAt(c, resource) : undefined, key = `${c.id}:${resource}`, now = Date.now();
+    if (at === undefined || now - at < EPISODES_MS || now - (episodesTried.get(key) ?? 0) < 10 * 60_000) return;
+    episodesTried.set(key, now);
+    if (episodesTried.size > 500) episodesTried.delete(episodesTried.keys().next().value);
+    const episodes = (data) => Object.values(data?.episodes || {}).flatMap(array).length;
+    renewing.set(key, catalogCached(c, resource, ask, true, (next, earlier) => plausible(episodes(next), episodes(earlier))).catch(() => {}).finally(() => renewing.delete(key)));
+  }
+  /** Added to an answer with episodes while newer ones are being fetched: the app then asks once more, for those. */
+  const renewingNote = (c, seriesId) => (renewing.has(`${c.id}:series:${seriesId}`) ? { renewing: true } : {});
   async function xtreamEpisodes(req, c, seriesId, force = false) {
     const access=await ensureXtream(req,c,"series",seriesId);
-    const data = await catalogCached(
-      c, `series:${numeric(seriesId)}`,
-      () => xtream(c, "get_series_info", { series_id: numeric(seriesId) }), force,
-    );
+    const resource = `series:${numeric(seriesId)}`;
+    if (req.query.renewed === "1") await renewing.get(`${c.id}:${resource}`);
+    const ask = () => xtream(c, "get_series_info", { series_id: numeric(seriesId) });
+    const data = await catalogCached(c, resource, ask, force);
+    if (!force) renewEpisodes(c, resource, ask);
     return parseXtreamEpisodes({ ...data, series_id: seriesId }, c.id).map(
       (item) => ({
         ...item,
@@ -414,6 +437,52 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       }),
     );
   }
+  const guide = createProgramGuide({ store: ctx, ask: async (c, streamId, limit) =>
+    epgPrograms(await xtream(c, "get_short_epg", { stream_id: streamId, limit: String(limit) })) });
+
+  // When a library was last looked at: only libraries in use are kept current, and never while
+  // someone is looking through one.
+  const USED_DAYS = 14, used = new Map();
+  let browsedAt = 0;
+  function noteUse(c) {
+    const now = Date.now();
+    browsedAt = now;
+    // A pasted playlist has nowhere to be fetched from.
+    if (now - (used.get(c.id) ?? 0) < 3600000 || c.type === 'm3u' && c.config.content) return;
+    used.set(c.id, now);
+    try { ctx.markCatalogUsed?.(c.id, now); } catch { /* It is noted next time. */ }
+  }
+  /** Every stored list of the libraries in use, for catalog-refresh.js. */
+  function storedLists() {
+    return (ctx.usedIptvConnections?.(Date.now() - USED_DAYS * 86400000) ?? []).flatMap((c) => {
+      const answer = (resource, group, get, count) => ({
+        id: `${c.id}\n${resource}`, provider: c.id, group, storedAt: cachedAt(c, resource), join: async () => {},
+        async renew(signal, believe) {
+          let outcome = "kept";
+          await catalogCached(c, resource, () => get(signal), true, (next, earlier) => {
+            const fits = plausible(count(next), count(earlier)) || believe(count(next), count(earlier));
+            if (fits) outcome = "replaced";
+            return fits;
+          });
+          return outcome;
+        },
+      });
+      if (c.type === 'm3u') return [answer('playlist', `${c.id}\nplaylist`, (signal) => readPlaylist(c, signal), (entries) => entries.length)];
+      const times = listTimes(c);
+      return IPTV_KINDS.flatMap((kind) => [
+        answer(`categories:${kind}`, `${c.id}\ncategories`, (signal) => xtream(c, categoryActions[kind], {}, signal), (raw) => array(raw).filter((x) => x?.category_id != null).length),
+        ...xtreamLists(c, kind).map(({ name, load }) => ({
+          id: `${c.id}\n${name}`, provider: c.id, group: `${c.id}\n${kind}`, storedAt: times.get(name),
+          renew: (signal, believe) => renewList(c, kind, name, () => load(signal), { believe }), join: () => renewIndex(c, kind),
+        })),
+      ]);
+    }).filter((list) => list.storedAt !== undefined);
+  }
+  const watching = () => !!media.watching?.();
+  ctx.catalogRefresh = createCatalogRefresh({
+    lists: storedLists, hours: refreshHours, stop: watching, busy: () => watching() || Date.now() - browsedAt < 30_000,
+    tidy: async () => { for (const c of ctx.usedIptvConnections?.(0) ?? []) await tidy(c); },
+  });
   const youtubeSignInLimit = rateLimit({ windowMs: 60000, limit: 6, keyGenerator: (req) => req.user.id, standardHeaders: "draft-8", legacyHeaders: false, message: { error: "Too many Google sign-in attempts. Try again in a minute." } });
   if (innertube) registerInnertubeRoutes(app, { connection, route, art, service: innertube, limiter: youtubeSignInLimit,
     favorites: ctx.favoriteChannels });
@@ -526,6 +595,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     "/api/catalog",
     route(async (req, res) => {
       const c = connection(req, req.query.connectionId);
+      noteUse(c);
       const p = pageData(req.query);
       const kind = String(req.query.kind || "all");
       const parent = String(req.query.parentId || "");
@@ -536,7 +606,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         if (parent) {
           const items = await xtreamEpisodes(req, c, parent, force);
           return res.json({
-            ...paginate(items, req.query),
+            ...paginate(items, req.query), ...renewingNote(c, parent),
             categories: [...new Set(items.map((item) => item.category))].map(
               (name) => ({ id: name, name }),
             ),
@@ -553,35 +623,13 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         // Access is decided once per category, then titles are read from the prepared lists.
         const sources = await Promise.all(kinds.map(async (k) => {
           const index = await xtreamIndex(c, k, force);
+          if (p.q) await index.prepareSearch(pacer());
           return { index, mask: Uint8Array.from(index.catIds, (id) => ((!category || id === category) && permitted(req, c, { type: k, category: id }) ? 1 : 0)) };
         }));
-        // Home previews should show the most recent titles whose provider supplied
-        // valid artwork. Keep the complete catalog and an empty-artwork fallback.
-        const { hits, hasMore } = queryIndexes(sources, {
-          q: p.q, page: p.page, limit: p.limit, sortRecent: req.query.sort === "recent",
-          preferArtwork: req.query.artwork === 'prefer' && kinds.every(k => k !== 'live'),
-        });
-        const paged = { items: hits.map(({ source, position }) => {
-          const item = itemBase(c, source.index.item(position));
-          return {
-            ...item,
-            poster: art(req, c, item.poster),
-            ...(item.backdrop ? { backdrop: art(req, c, item.backdrop) } : {}),
-          };
-        }), hasMore };
         const categories = (
           await Promise.all(
             kinds.map(async (k) => {
-              const raw = await catalogCached(c, `categories:${k}`, () =>
-                xtream(
-                  c,
-                  {
-                    movie: "get_vod_categories",
-                    series: "get_series_categories",
-                    live: "get_live_categories",
-                  }[k],
-                ), force,
-              ).catch(() => []);
+              const raw = await catalogCached(c, `categories:${k}`, () => xtream(c, categoryActions[k]), force).catch(() => []);
               return array(raw)
                 .filter((x) => x?.category_id != null)
                 .map((x) => ({
@@ -595,6 +643,22 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         const categoryLabels = new Map(
           categories.map((entry) => [entry.id, entry.label]),
         );
+        // Some providers write 4K in the category instead of the title.
+        for (const source of sources) source.heavy = Uint8Array.from(source.index.catIds, (id) => (marksHeavy(categoryLabels.get(id)) ? 1 : 0));
+        // Home previews should show the most recent titles whose provider supplied
+        // valid artwork, each film once. Keep the complete catalog and an empty-artwork fallback.
+        const preview = req.query.artwork === 'prefer' && kinds.every(k => k !== 'live'), sortRecent = req.query.sort === "recent";
+        const { hits, hasMore } = queryIndexes(sources, {
+          q: p.q, page: p.page, limit: p.limit, sortRecent, preferArtwork: preview, onePerFilm: preview && sortRecent,
+        });
+        const paged = { items: hits.map(({ source, position }) => {
+          const item = itemBase(c, source.index.item(position));
+          return {
+            ...item,
+            poster: art(req, c, item.poster),
+            ...(item.backdrop ? { backdrop: art(req, c, item.backdrop) } : {}),
+          };
+        }), hasMore };
         paged.items = paged.items.map((item) => ({
           ...item,
           categoryLabel:
@@ -641,18 +705,18 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
 
   async function seriesEpisodes(req, c, id, kind) {
     if (c.type === "xtream") {
-      if (!IPTV_KINDS.includes('series')) return [];
+      if (!IPTV_KINDS.includes('series')) return { items: [] };
       const seriesId = kind === 'series' ? numeric(id) : /^(\d+):\d+:[a-zA-Z0-9]{1,8}$/.exec(id)?.[1];
       if (!seriesId) throw providerError("Invalid series or episode.");
-      return xtreamEpisodes(req, c, seriesId);
+      return { items: await xtreamEpisodes(req, c, seriesId), ...renewingNote(c, seriesId) };
     }
-    return [];
+    return { items: [] };
   }
   app.get('/api/episodes', route(async (req, res) => {
     const c = connection(req, req.query.connectionId), id = String(req.query.itemId || '');
-    const items = await seriesEpisodes(req, c, id, String(req.query.kind || 'episode'));
+    const { items, ...note } = await seriesEpisodes(req, c, id, String(req.query.kind || 'episode'));
     const index = items.findIndex(item => item.id === id || c.type === 'xtream' && item.id.split(':').slice(0,2).join(':') === id.split(':').slice(0,2).join(':'));
-    res.json({items, next: index >= 0 ? items[index + 1] || null : null, previous: index > 0 ? items[index - 1] : null});
+    res.json({items, ...note, next: index >= 0 ? items[index + 1] || null : null, previous: index > 0 ? items[index - 1] : null});
   }));
 
   app.get(
@@ -790,31 +854,15 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     route(async (req, res) => {
       const c = connection(req, req.query.connectionId, "xtream");
       await ensureXtream(req,c,"live",req.query.itemId);
-      res.json({ programs: await shortEpg(c, numeric(req.query.itemId), 30) });
+      const id = numeric(req.query.itemId), index = await xtreamIndex(c, "live").catch(() => null);
+      res.json({ programs: await guide.programs(c, id, index?.guideOf(id), 30) });
     }),
   );
 
   // The guide view asks for the channels on screen, a few dozen at most. Each schedule is
   // kept for a while so scrolling back, changing page or reopening Live TV costs the
-  // provider nothing, and only a few provider requests run at once.
-  const EPG_FRESH_MS = 15 * 60_000, EPG_ENTRIES = 5000, EPG_PARALLEL = 6, EPG_BATCH = 40;
-  const epgCache = new Map();
-  function shortEpg(c, streamId, limit = 12) {
-    const key = `${c.id}:${streamId}:${limit}`, now = Date.now(), hit = epgCache.get(key);
-    // A cached schedule that has run out (its last program ended) is fetched again early.
-    if (hit && now - hit.at < EPG_FRESH_MS && !(hit.lastEnd && hit.lastEnd < now)) return hit.programs;
-    const entry = { at: now, lastEnd: 0, programs: null };
-    entry.programs = xtream(c, "get_short_epg", { stream_id: streamId, limit: String(limit) })
-      .then((data) => {
-        const programs = epgPrograms(data);
-        entry.lastEnd = programs.length ? Date.parse(programs.at(-1).end) : 0;
-        return programs;
-      })
-      .catch((error) => { if (epgCache.get(key) === entry) epgCache.delete(key); throw error; });
-    epgCache.delete(key); epgCache.set(key, entry);
-    while (epgCache.size > EPG_ENTRIES) epgCache.delete(epgCache.keys().next().value);
-    return entry.programs;
-  }
+  // provider nothing, and only a few provider requests run at once (program-guide.js).
+  const EPG_BATCH = 40;
   app.get(
     "/api/epg/guide",
     route(async (req, res) => {
@@ -822,16 +870,12 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       const ids = [...new Set(String(req.query.ids || "").split(",").filter(Boolean))];
       if (!ids.length || ids.length > EPG_BATCH || ids.some((id) => !/^\d{1,20}$/.test(id)))
         throw providerError(`Ask for 1 to ${EPG_BATCH} channel numbers.`);
-      const guides = {}, failed = [];
-      let next = 0;
-      const worker = async () => {
-        while (next < ids.length) {
-          const id = ids[next++];
-          try { await ensureXtream(req, c, "live", id); guides[id] = await shortEpg(c, id); }
-          catch { failed.push(id); }
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(EPG_PARALLEL, ids.length) }, worker));
+      noteUse(c);
+      const guides = {}, failed = [], index = await xtreamIndex(c, "live").catch(() => null);
+      await Promise.all(ids.map(async (id) => {
+        try { await ensureXtream(req, c, "live", id); guides[id] = await guide.programs(c, id, index?.guideOf(id), 12); }
+        catch { failed.push(id); }
+      }));
       res.json({ guides, failed });
     }),
   );
