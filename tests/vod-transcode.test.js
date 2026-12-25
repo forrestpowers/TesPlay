@@ -52,6 +52,9 @@ test("only titles the browser cannot decode are converted", () => {
   assert.equal(titleNeedsConversion({ video: { codec: "h264" }, audio: { codec: "aac" } }), false);
   assert.equal(titleNeedsConversion({ video: { codec: "h264" }, audio: null }), false);
   assert.equal(titleNeedsConversion({ video: null, audio: { codec: "aac" } }), false, "nothing to convert without video");
+  // A browser that decodes Dolby sound itself.
+  for (const [codec, needed] of [["ac3", false], ["eac3", false], ["aac", false], ["dts", true], ["truehd", true]]) assert.equal(titleNeedsConversion({ video: { codec: "h264" }, audio: { codec } }, { dolby: true }), needed, codec);
+  assert.equal(titleNeedsConversion({ video: { codec: "hevc" }, audio: { codec: "eac3" } }, { dolby: true }), true);
 });
 
 test("car mode converts any movie to its size; otherwise only what the car cannot decode", () => {

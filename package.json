@@ -20,6 +20,7 @@
   "dependencies": {
     "@canvas-stream-player/contracts": "0.0.0",
     "@canvas-stream-player/player": "0.1.0",
+    "@mediabunny/ac3": "1.60.0",
     "cookie-parser": "^1.4.7",
     "express": "^5.1.0",
     "express-rate-limit": "^8.1.0",

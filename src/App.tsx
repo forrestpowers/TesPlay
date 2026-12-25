@@ -132,6 +132,8 @@ export default function App() {
     [kind, setKind] = useState("all");
   // Connections of a type TesPlay no longer supports are listed in Settings only, to be removed.
   const connections = useMemo(() => allConnections.filter(c => !isRetiredService(c.type)), [allConnections]);
+  const hasIptv = useRef(false);
+  hasIptv.current = connections.some(c => c.type === 'xtream' || c.type === 'm3u');
   const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE_SIZE);
   const [search, setSearch] = useState(""),
     [query, setQuery] = useState(""),
@@ -164,7 +166,8 @@ export default function App() {
     // first tap on a title does not also wait for the player code to download.
     const idle=(window as Window&{requestIdleCallback?:(callback:()=>void,options?:{timeout:number})=>number}).requestIdleCallback;
     // The phone remote (with "Pair phone") and connection setup follow, so they open without a wait too.
-    const load=()=>{void loadPlayer().catch(()=>{});void loadRemote().catch(()=>{});void loadConnections().catch(()=>{});};
+    // Half of an IPTV provider's films need the Dolby sound decoder (about 225 KB) as well.
+    const load=()=>{void loadPlayer().then(async()=>{if(hasIptv.current)(await import('./dolby-decoder')).fetchDolbyDecoder();}).catch(()=>{});void loadRemote().catch(()=>{});void loadConnections().catch(()=>{});};
     const timer=window.setTimeout(()=>idle?idle(load,{timeout:5000}):load(),1500);
     return ()=>window.clearTimeout(timer);
   },[auth?.user,remoteMode]);

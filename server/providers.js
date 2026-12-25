@@ -40,12 +40,13 @@ const pageData = (query) => ({
 /**
  * Whether a probed IPTV movie or episode needs converting for the browser:
  * video other than H.264 (most IPTV films are H.265), or audio WebCodecs and
- * TesPlay's own decoders cannot play (AC-3, E-AC-3, DTS and the like).
+ * TesPlay's own decoders cannot play (DTS, TrueHD and the like). AC-3 and
+ * E-AC-3 play in a browser that says it decodes them itself (`dolby`).
  */
-export function titleNeedsConversion(probe) {
+export function titleNeedsConversion(probe, { dolby = false } = {}) {
   if (!probe?.video) return false;
   if (probe.video.codec !== "h264") return true;
-  return !!probe.audio && !["aac", "mp3", "mp2", "opus", "flac", "vorbis"].includes(probe.audio.codec);
+  return !!probe.audio && !["aac", "mp3", "mp2", "opus", "flac", "vorbis", ...(dolby ? ["ac3", "eac3"] : [])].includes(probe.audio.codec);
 }
 
 /**
@@ -59,10 +60,10 @@ export function titleNeedsConversion(probe) {
  * its picture passed through (`copyVideo`), or plays directly (`direct`) when
  * its sound is fine too. HDR titles have their colours converted (`hdr`).
  */
-export function planTitleConversion(probe, carHeight = null) {
+export function planTitleConversion(probe, carHeight = null, { dolby = false } = {}) {
   const video = probe?.video;
   if (!video) return null;
-  const needed = titleNeedsConversion(probe);
+  const needed = titleNeedsConversion(probe, { dolby });
   const converting = { ...(video.fps > 31 ? { fps: 30 } : {}), ...(video.hdr ? { hdr: video.hdr } : {}) };
   if (!carHeight) {
     if (!needed) return null;
@@ -709,7 +710,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         // are converted to H.264 by the transcoder, from the requested position.
         if (kind !== "live" && media.carModeAvailable) {
           const probe = await probeTitle(c, `${kind}:${streamId}`, u.toString());
-          const plan = planTitleConversion(probe, titleCarHeight);
+          const plan = planTitleConversion(probe, titleCarHeight, { dolby: req.query.sound === "dolby" });
           // Already light enough for car mode, sound included: it plays as it is.
           if (plan?.direct) titleDirect = { carModeHeight: plan.carModeHeight, carModeDirect: true };
           else if (plan) {

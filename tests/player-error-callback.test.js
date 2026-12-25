@@ -44,6 +44,7 @@ async function mount() {
       async api(path, body) { calls.push({ path, body }); return {}; },
     },
     './playback-selection': { async resolvePlayback() { return { url: '/api/media/fixture', type: 'video' }; } },
+    './dolby-decoder': { decodesDolby: () => false },
     './TesPlayer': { default: TesPlayerStub },
     './EpisodeSelector': { default: () => null },
     './remote-state': { idleRemotePlayback: {} },

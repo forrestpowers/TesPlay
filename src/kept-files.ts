@@ -2,6 +2,7 @@ import { Input } from 'mediabunny';
 import { tesPlayFetch } from './api';
 import { fragmentIndex } from './fragment-index';
 import { interleaved } from './interleaved';
+import { readClustersInParts } from './matroska-clusters';
 
 /*
  * Opening a film means reading its index: where every picture and sound sits in the file, about 5 MB
@@ -306,10 +307,11 @@ export function keepFiles(ask: typeof fetch = tesPlayFetch) {
     },
     /**
      * Opens the film for the engine. It asks at what second the film begins before it goes to any
-     * place in it, for which the demuxer reads a whole cluster of a Matroska file.
+     * place in it, for which the demuxer reads the first cluster of a Matroska file.
      */
     createInput(options: ConstructorParameters<typeof Input>[0]) {
       const input = new Input(options), read = input.getFirstTimestamp.bind(input);
+      readClustersInParts(input);
       input.getFirstTimestamp = async tracks => {
         const starts = [...files.values()].find(file => file.starts)?.starts, known = (starts && tracks?.map(track => starts[track.id])) || [];
         return known.length && known.every(Number.isFinite) ? Math.min(...known) : read(tracks);

@@ -17,6 +17,6 @@ The interface self-hosts DM Sans (weights 400, 500, 600 and 700) and Manrope (we
 
 ## TesPlayer engine
 
-The user-owned canvas-stream-player source is pinned and retained in `vendor/tesplayer`. Player dependency notices and licenses are shipped in [public/licenses](../public/licenses), including Mediabunny (MPL-2.0), the MPEG audio decoder wrapper (MIT), embedded mpg123 (LGPL-2.1), web-worker (Apache-2.0) and puff (zlib). MPEG audio decoder code is emitted as an independent browser module. See [integration notes](tesplayer.md).
+The user-owned canvas-stream-player source is pinned and retained in `vendor/tesplayer`. Player dependency notices and licenses are shipped in [public/licenses](../public/licenses), including Mediabunny (MPL-2.0), the MPEG audio decoder wrapper (MIT), embedded mpg123 (LGPL-2.1), the AC-3 and E-AC-3 decoder [@mediabunny/ac3](https://github.com/Vanilagy/mediabunny/tree/main/packages/ac3) (MPL-2.0) with embedded FFmpeg libavcodec code (LGPL-2.1-or-later, built without FFmpeg's GPL parts), web-worker (Apache-2.0) and puff (zlib). MPEG audio decoder code and the AC-3 decoder are each emitted as an independent browser file. See [integration notes](tesplayer.md).
 
 TesPlayer's controls use SVG artwork adapted from Mux's [Sutro theme](https://player.style/themes/sutro), distributed under the [MIT license](../vendor/sutro/LICENSE). The canvas playback engine remains canvas-stream-player.

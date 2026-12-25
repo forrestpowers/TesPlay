@@ -13,7 +13,7 @@ function moduleUrl(path, replacements = {}) {
 }
 const indexUrl = moduleUrl('../src/fragment-index.ts');
 const { fragmentIndex } = await import(indexUrl);
-const { keepFiles } = await import(moduleUrl('../src/kept-files.ts', { './interleaved': moduleUrl('../src/interleaved.ts'), mediabunny: import.meta.resolve('mediabunny'), './api': moduleUrl('../src/api.ts'), './fragment-index': indexUrl }));
+const { keepFiles } = await import(moduleUrl('../src/kept-files.ts', { './interleaved': moduleUrl('../src/interleaved.ts'), './matroska-clusters': moduleUrl('../src/matroska-clusters.ts'), mediabunny: import.meta.resolve('mediabunny'), './api': moduleUrl('../src/api.ts'), './fragment-index': indexUrl }));
 globalThis.location ??= { origin: 'https://tesplay.test', href: 'https://tesplay.test/' };
 const url = 'https://tesplay.test/api/media/sound';
 const file = new Uint8Array(readFileSync(new URL('./fixtures/fragments.m4a', import.meta.url)));

@@ -68,10 +68,11 @@ export default function MediaDetails({ item, onClose, onPlay, onFavorite, saved 
     return startDetailsDiscovery(async signal => {
       const preferences = api<PlayerPreferences>('/player/preferences',undefined,undefined,signal).catch(() => { signal.throwIfAborted(); return defaultPlayerPreferences; });
       const available = async (): Promise<PlaybackOptions> => {
-        const [{ resolvePlayback }, { createTesPlayAdapter }] = await Promise.all([import('./playback-selection'), import('./tesplayer-adapter')]);
+        const [{ resolvePlayback }, { createTesPlayAdapter }, { decodesDolby }] = await Promise.all([import('./playback-selection'), import('./tesplayer-adapter'), import('./dolby-decoder')]);
         signal.throwIfAborted();
-        const playback = await resolvePlayback(selected, {}, signal, defaultPlayerPreferences);
-        const adapter = await createTesPlayAdapter(playback, selected, signal);
+        const dolby = decodesDolby(selected);
+        const playback = await resolvePlayback(selected, { dolby }, signal, defaultPlayerPreferences);
+        const adapter = await createTesPlayAdapter(playback, selected, signal, { dolby });
         return {
           audio: adapter.session.tracks.filter(track => track.kind === 'audio').map(track => ({ id: track.id, label: track.label || track.language || 'Audio', language: track.language || undefined })),
           subtitles: adapter.session.subtitles.map(track => ({ id: track.id, label: track.label, language: track.language || undefined })),

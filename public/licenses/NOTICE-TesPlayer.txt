@@ -2,6 +2,8 @@ TesPlayer engine and contracts are vendored from https://github.com/rdvnit/TesPl
 
 mediabunny 1.60.0: MPL-2.0. Copyright Vanilagy. Full license accompanies this notice. Source: https://github.com/Vanilagy/mediabunny (npm package mediabunny@1.60.0).
 
+@mediabunny/ac3 1.60.0 (AC-3 and E-AC-3 decoder): MPL-2.0. Copyright Vanilagy. Same license text as mediabunny, LICENSE-mediabunny.txt. Source and build instructions: https://github.com/Vanilagy/mediabunny/tree/main/packages/ac3 (npm package @mediabunny/ac3@1.60.0). It embeds the AC-3 and E-AC-3 coders of FFmpeg's libavcodec and libavutil, compiled with Emscripten without FFmpeg's GPL parts: LGPL-2.1-or-later, copyright the FFmpeg developers, source: https://github.com/FFmpeg/FFmpeg . LICENSE-mpg123.txt contains the text of the LGPL 2.1. The decoder is emitted as the independent dolby-worker JavaScript file; replacing/rebuilding that file does not require changing the rest of TesPlay.
+
 mpg123-decoder 1.0.3 and @wasm-audio-decoders/common 9.0.7: original wrapper source is MIT, author Ethan Halsall. Source and build instructions: https://github.com/eshaz/wasm-audio-decoders . Embedded mpg123 decoding code has separate LGPL-2.1 terms: https://github.com/madebr/mpg123 . LICENSE-mpg123.txt preserves those terms. The decoder is emitted as the independent mpeg-audio-decoder JavaScript module; replacing/rebuilding that module does not require changing TesPlay's host UI. Preserve library sources, build scripts and notices when distributing modifications.
 
 @eshaz/web-worker 1.2.2: Apache-2.0; accompanying license retained.
