@@ -58,6 +58,8 @@ async function readMp4Index(file) {
     const head = await file.bytes(position, Math.min(16, file.total - position));
     let size = head.readUInt32BE(0);
     const type = head.toString("latin1", 4, 8);
+    // Another kind of file, like an AVI: these bytes mean something else, and lead nowhere.
+    if (!/^[\w \xa9]{4}$/.test(type)) return false;
     if (size === 1 && head.length === 16) size = Number(head.readBigUInt64BE(8));
     if (size < 8 || position + size > file.total) return false;
     if (type === "moov") {

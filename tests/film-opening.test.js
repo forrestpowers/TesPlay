@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import express from 'express';
 import { createMediaService, parseRange } from '../server/media.js';
@@ -101,6 +102,10 @@ test('what is not a film, is cut short, is too large or changes on the way is le
     assert.equal(large.rest, null); assert.equal(large.file.open, 0);
     assert.ok(large.file.read < MB, 'its size is known before it is read');
   }
+  // An AVI: read as an MP4, its first bytes would say that something follows 1.4 GB further on. It is not looked for there.
+  const avi = Buffer.concat([Buffer.from('RIFF'), number(0x12345678), Buffer.from('AVI LIST'), noise(MB)]), opened = [];
+  await readFilmOpening(async (from) => { opened.push(from); return { total: 3 * 1024 * MB, identity: 'same', close() {}, body: (async function* () { yield avi; })() }; }, () => {});
+  assert.deepEqual(opened, [0]);
   for (const change of [{ total: 5 }, { identity: 'other' }]) await assert.rejects(read(mp4({ indexAt: 'end' }), { change }), /changed/);
   await assert.rejects(readFilmOpening(async () => { throw new Error('refused'); }, () => {}), /refused/);
 });
@@ -115,7 +120,7 @@ async function relay(t, bytes, options = {}) {
     const uncount = () => { state.open--; };
     // Or let the newest one end those before it.
     if (state.newest) { for (const other of state.running) other.destroy(); state.running = [res]; }
-    res.once('close', () => { if (state.lag) setTimeout(uncount, state.lag); else uncount(); drained(); }).on('drain', () => drained());
+    res.once('close', () => { if (state.lag) setTimeout(uncount, state.lag).unref(); else uncount(); drained(); }).on('drain', () => drained());
     if (state.open > (state.limit ?? Infinity)) { state.refused++; res.writeHead(state.refusal ?? 403); return res.end('Too many connections'); }
     const range = state.partial && parseRange(req.headers.range, state.bytes.length);
     res.writeHead(range ? 206 : 200, { 'Content-Type': 'video/mp4', ETag: state.etag, ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${state.bytes.length}` } : {}) });
@@ -161,6 +166,13 @@ async function opening(url, { have = '', encoding = 'br, gzip', viewer } = {}) {
     pieces.push({ position, bytes: body.subarray(at + 12, at + 12 + size) }); at += 12 + size;
   }
   return { response, about, pieces, end: pieces.length ? pieces.at(-1).position + pieces.at(-1).bytes.length : 0 };
+}
+
+/** What the pieces hold and where; the network cuts them differently each time. In few letters: a difference between long buffers takes gigabytes to describe. */
+function content({ pieces }) {
+  const parts = [];
+  for (const { position, bytes } of pieces) { if (parts.at(-1)?.end === position) { parts.at(-1).hash.update(bytes); parts.at(-1).end += bytes.length; } else parts.push({ position, end: position + bytes.length, hash: createHash('sha256').update(bytes) }); }
+  return parts.map(({ position, end, hash }) => `${position}-${end} ${hash.digest('hex')}`);
 }
 
 test('the player gets the index compressed, then plays on over the same provider connection', async t => {
@@ -352,7 +364,7 @@ test('the index at the end is read as well while the provider still counts the c
   assert.equal(await quiet(), 0);
   state.limit = 1; state.lag = 300; state.ranges.length = 0;
   const again = await opening(await play(4000));
-  assert.deepEqual(again.pieces, whole.pieces);
+  assert.deepEqual(content(again), content(whole));
   assert.ok(state.refused >= 1); assert.equal(state.ranges.length, 2 + state.refused, 'the front, and the end as often as it takes');
   assert.equal(await quiet(), 0);
   // The front was read, so the file is the right one, whatever became of the index.
