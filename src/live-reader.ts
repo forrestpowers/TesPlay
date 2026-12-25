@@ -190,8 +190,9 @@ export class LiveReader {
       previous = segment; added += entry.seconds * 1000;
     }
     if (added) {
-      // It was not there at the look before this one. When that is long ago, count on from the one before it.
-      this.newAt = Math.max(this.known ? Math.min(at, this.newAt + added) : at, this.readAt);
+      // It was not there at the look before this one. When that is long ago, count on from the one before it: a look
+      // that came just too early must not leave the next one as early.
+      this.newAt = Math.max(this.known && at - this.readAt > 2 * this.times.look ? Math.min(at, this.newAt + added) : at, this.readAt);
       this.known ||= !!last && at - this.readAt <= 3000;
     }
     this.readAt = at;

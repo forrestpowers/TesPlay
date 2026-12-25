@@ -170,6 +170,20 @@ test('while the segment it needs is refused, those after it are not asked for ov
   assert.deepEqual(state.segments().map((ask) => ask.url).sort(), [url(2), url(3)]);
 });
 
+test('a look at the list that came too early is not repeated for every segment', (t) => {
+  // One segment every six seconds, on a clock of its own.
+  for (const [length, look] of [[6000, 1000], [2000, 1000], [10000, 1000]]) {
+    let at = 1000, looks = 0, late = 0; const state = channel({ seconds: length / 1000, target: length / 1000, list: [1, 2, 3] }), published = () => 3 + Math.floor((at + length * 0.6) / length);
+    const reader = LiveReader.open({ url: LIST, text: state.text(), at, network: state.network, times: { ...TIMES, look }, now: () => at }); t.after(() => reader.close());
+    for (let seen = 3; seen < 103;) {
+      at = Math.max(at, reader.dueAt); looks++;
+      const newest = published(); if (newest > seen) { late += (at + length * 0.6) % length; seen = newest; }
+      state.list = [newest - 2, newest - 1, newest]; reader.accept(parseLiveList(state.text(), LIST), at);
+    }
+    assert.ok(looks < 150, `${looks} looks for 100 segments of ${length} ms`); assert.ok(late / 100 < 600, `found ${late / 100} ms after they appear`);
+  }
+});
+
 test('a list that stands still is asked for less and less often', async (t) => {
   const state = channel(), reader = opened(t, state);
   await bytes(await reader.fetch(url(1))); await until(() => state.segments().length === 2 && !state.open);
