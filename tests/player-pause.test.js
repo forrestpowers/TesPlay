@@ -104,6 +104,44 @@ test('a title paused in its last moment ends when it is played on', async () => 
   } finally { await f.player.destroy(); }
 });
 
+test('a sound device on its way back needs a moment, not a tap', async () => {
+  for (const act of [
+    async (f) => { await f.do('seek', { positionSeconds: 40 }); await f.do('play'); },
+    async (f) => { await Promise.allSettled([f.do('seek', { positionSeconds: 40 }), f.do('play')]); },
+    async (f) => { await f.player.closeStill(f.player.operation); await f.do('play'); },
+  ]) {
+    const f = await playing({ context: device(80) });
+    try {
+      await f.do('pause'); await act(f);
+      assert.deepEqual([f.phase(), f.context.state], ['playing', 'running']); assert.equal(f.events.some((event) => event.type === 'audio-unlock-required'), false);
+    } finally { await f.player.destroy(); }
+  }
+  // The next title has a player of its own, and the same device.
+  const f = await playing({ context: device(80) });
+  await f.do('pause'); void f.player.destroy();
+  const next = await playing({ context: f.context });
+  try { assert.equal(next.events.some((event) => event.type === 'audio-unlock-required'), false); } finally { await next.player.destroy(); }
+});
+
+test('a pause that interrupts a jump ends where the jump was going', async () => {
+  const jump = (f) => f.do('seek', { positionSeconds: 40 });
+  for (const act of [
+    (f) => [jump(f), f.do('pause')],
+    (f) => [jump(f), f.do('play'), f.do('pause')],
+    // The jump is reading already.
+    async (f) => { f.slow = true; const going = jump(f); await wait(30); assert.equal(f.phase(), 'seeking'); f.slow = false; await f.do('pause'); await going.catch(() => {}); },
+    async (f) => { await f.do('pause'); await Promise.allSettled([jump(f), f.do('pause')]); },
+  ]) {
+    const f = await playing(), open = f.player.dependencies.openPipeline;
+    f.player.dependencies.openPipeline = async () => { if (f.slow) await wait(100); return open(); };
+    try {
+      const doing = act(f); await (Array.isArray(doing) ? Promise.allSettled(doing) : doing); await wait(60);
+      assert.equal(f.phase(), 'paused'); assert.ok(Math.abs(f.place() - 40) < 0.05, `${f.place()}`);
+      await f.do('play'); assert.equal(f.phase(), 'playing'); assert.ok(Math.abs(f.place() - 40) < 0.2, `${f.place()}`);
+    } finally { await f.player.destroy(); }
+  }
+});
+
 test('jumping, another setting and closing the player give the sound device back', async () => {
   for (const act of [(f) => f.do('seek', { positionSeconds: 40 }), (f) => f.do('set-av-offset', { signedAvOffsetMs: 80 }), (f) => f.do('stop'), (f) => f.player.destroy()]) {
     const f = await playing(), { operation } = f.player;

@@ -118,6 +118,7 @@ async function relay(t, bytes, options = {}) {
     const end = range ? range.end + 1 : state.bytes.length;
     for (let at = range ? range.start : 0; at < end && !res.destroyed; at += 64 * KB) {
       if (state.stopAt && at >= state.stopAt) return;
+      if (state.cut && at >= range.start + 128 * KB) return res.destroy();
       if (!res.write(state.bytes.subarray(at, Math.min(end, at + 64 * KB)))) await new Promise(resolve => { drained = resolve; });
     }
     res.end();
@@ -306,6 +307,19 @@ test('at an account that allows one connection, reading in two places takes turn
   // So does the next film of the same account, but nobody else's.
   assert.equal(told(await fetch(`${await play(4000)}?opening=`)), '1');
   assert.equal(told(await fetch(`${other}?opening=`)), null);
+});
+
+test('a film that the provider cuts off time after time is left alone for longer', async t => {
+  const { state, play } = await relay(t, long);
+  // One viewer of an account whose only connection somebody else takes back each time.
+  const url = await play(4000); await opening(url);
+  const broken = async () => { const at = performance.now(), response = await fetch(url, { headers: { Range: `bytes=${5 * MB}-` } }), asked = performance.now() - at; await assert.rejects(response.arrayBuffer()); return asked; };
+  state.cut = true; const waits = []; for (let i = 0; i < 5; i++) waits.push(await broken());
+  assert.ok(waits[0] < 150 && waits[1] < 150, `at once: ${waits.map(Math.round)} ms`);
+  assert.ok(waits[2] > 350 && waits[3] > 850 && waits[4] > 1800 && waits[4] < 2600, `then later and later: ${waits.map(Math.round)} ms`);
+  // The viewer's own line breaking is not that.
+  state.cut = false; const other = await play(4000, 'two'); await opening(other);
+  for (let i = 0; i < 5; i++) { const leave = new AbortController(), at = performance.now(), response = await fetch(other, { headers: { Range: `bytes=${5 * MB}-` }, signal: leave.signal }); await response.body.getReader().read(); assert.ok(performance.now() - at < 150); leave.abort(); await delay(20); }
 });
 
 test('a refusal is passed on when it is not about a second connection', async t => {

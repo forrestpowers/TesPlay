@@ -15,6 +15,8 @@ import { filmExcerpt, filmMap, keyframeAt, packMap, readCues, unpackMap } from "
 
 /** How long to wait for a file's header, and for the rest of its index, before asking the transcoder instead. */
 const READ_MS = 10_000;
+/** Where one connection at a time is allowed, one that has just been closed may count for a moment longer. */
+const REFUSED_MS = 500;
 const OFF = Symbol("no transcoder");
 const KEEP_MS = 14 * 86400_000, KEEP_TITLES = 200;
 
@@ -75,9 +77,10 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
   /**
    * Decides how a title plays. `plan(probe)` says what is to be done with a file like that: null or
    * `{ direct }` to play it as it is. Resolves `{ probe, plan, opening }`; `opening` is the reading of the
-   * index that a film played as it is goes on with (see openFilm).
+   * index that a film played as it is goes on with (see openFilm). `again` says that a conversion has
+   * just been ended for this one: the provider may still have counted it, and refused another connection.
    */
-  async function decide(title, plan, { fromStart, answer }) {
+  async function decide(title, plan, { fromStart, answer, again = false }) {
     let facts = recall(title), reading = readings.get(title.key), own = null;
     const direct = (chosen) => {
       title.direct = true;
@@ -90,6 +93,12 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
       facts = await Promise.race([within(reading?.header), state.then(({ up }) => up === false ? OFF : new Promise(() => {}))]);
       // Without the transcoder there is nothing to choose, so no need to wait for the header either.
       if (facts === OFF) { facts = null; return direct(null); }
+      if (!facts && again && reading) {
+        await reading.opening.close();
+        await delay(REFUSED_MS);
+        reading = own = read(title, { fromStart, answer });
+        facts = await within(reading?.header);
+      }
     }
     let chosen = facts && plan(facts.probe);
     if (facts && (!chosen || chosen.direct)) return direct(chosen);
@@ -109,7 +118,7 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
    * Where and from what a conversion starts: `{ start, input }`. A passed-through picture can only
    * begin on a keyframe, so `start` is one; the timeline then shows where playback really is.
    * `input` is the film's own header for that place, for a transcoder that can use it (see
-   * film-excerpt.js). `again` says that another conversion of this title has just been ended.
+   * film-excerpt.js). `again` as above.
    */
   async function place(title, plan, start, { answer, again = false }) {
     const { excerpts } = await media.transcoderState();
@@ -117,9 +126,8 @@ export function createTitleFiles({ media, store = {}, now = Date.now, waitMs = R
     if (start > 0 && facts?.map && !facts.searched && (excerpts || plan.copyVideo)) {
       facts = await within((reading ??= read(title, { answer }))?.whole);
       if (!facts?.searched && again) {
-        // The provider may still have counted the conversion that has just ended.
         await reading?.opening.close();
-        await delay(500);
+        await delay(REFUSED_MS);
         facts = await within((reading = read(title, { answer }))?.whole);
       }
     }

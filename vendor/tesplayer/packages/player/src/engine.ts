@@ -318,6 +318,22 @@ function normalizedUrl(value: string | URL | Request): string {
   return url.href;
 }
 
+/**
+ * TesPlay patch: sound devices on their way back after a pause (see holdStill). That takes a moment,
+ * and the title that needs the device next may belong to another player.
+ */
+const returningSound = new WeakMap<AudioContext, Promise<void>>();
+
+function returnSound(context: AudioContext): void {
+  const returned = context
+    .resume()
+    .catch(() => undefined)
+    .then(() => {
+      if (returningSound.get(context) === returned) returningSound.delete(context);
+    });
+  returningSound.set(context, returned);
+}
+
 function isAudioContextRunning(context: AudioContext | null): context is AudioContext {
   return context?.state === 'running';
 }
@@ -903,6 +919,12 @@ export class CanvasPlayerEngine implements PlayerEngine {
       this.applyPipelineMetadata(local, metadata);
     }
     const pipeline = operation.pipeline;
+    // TesPlay patch: a sound device that comes back from a pause needs a moment, not a tap.
+    const returning = this.audioContext ? returningSound.get(this.audioContext) : undefined;
+    if (returning) {
+      await this.withCleanupDeadline(returning);
+      this.ensureInvocationCurrent(invocation);
+    }
     this.state.audioUnlocked = isAudioContextRunning(this.audioContext);
     this.state.diagnostics.audioContextState = audioContextState(this.audioContext);
     // Playback needs a local gesture before audio output and decoder work begin.
@@ -981,6 +1003,11 @@ export class CanvasPlayerEngine implements PlayerEngine {
 
   private async pause(invocation: InvocationAuthority): Promise<void> {
     this.ensureInvocationCurrent(invocation);
+    // TesPlay patch: a jump that this pause interrupts ends where it was going. It used to stay "seeking" for good.
+    if (this.state.phase === 'seeking') {
+      this.clock.seek(this.state.positionSeconds, this.services.now());
+      return this.closeAtPosition(invocation);
+    }
     if (
       !this.still &&
       this.state.phase !== 'playing' &&
@@ -1147,6 +1174,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
       (this.state.phase === 'playing' || this.state.phase === 'stalled');
     const from = this.state.positionSeconds;
     let target = this.clampToSeekWindow(positionSeconds);
+    // TesPlay patch: said at once, so that a pause that interrupts the jump knows where it was going.
+    this.state.positionSeconds = target;
     this.state.phase = 'seeking';
     this.emitState();
     this.ensureInvocationCurrent(invocation);
@@ -2077,6 +2106,9 @@ export class CanvasPlayerEngine implements PlayerEngine {
           onTerminal: (error) => {
             queue.close(error);
             wakeProducer?.();
+            // TesPlay patch: nobody looks at the pictures during a pause, so it has to be said then.
+            if (this.still?.operation === operation)
+              void this.handlePlaybackFailure(error, 'decode', operation).catch(() => undefined);
           },
         });
         videoController = controller;
@@ -3402,7 +3434,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
     // TesPlay patch: the sound device was only stopped for a pause (see holdStill).
     if (this.still?.operation === operation) {
       this.endStill();
-      void this.audioContext?.resume().catch(() => undefined);
+      if (this.audioContext) returnSound(this.audioContext);
     }
     if (operation === this.operation) {
       this.state.diagnostics.videoQueueDepth = 0;

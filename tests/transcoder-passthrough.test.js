@@ -122,6 +122,20 @@ test("a file conversion falls back when passing through or colour conversion fai
   assert.equal(relay.open, 0, "relay addresses are released");
 });
 
+test("a film that could not be read to its end does not end like one", async (t) => {
+  const packets = 40, transcoder = { encoder: "software", active: 0, limit: 3, start: () => { const output = Readable.from(Array.from({ length: packets }, () => packet)); return { output, stop() {}, exit: new Promise((resolve) => output.once("end", () => resolve({ code: 0, stderr: "" }))) }; } };
+  let broken = false;
+  const relay = { register: async () => ({ url: "http://127.0.0.1:1/film", replaced: false, refused: null, get broken() { return broken; }, release() {} }) };
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, relay, log: {} }));
+  const read = async () => {
+    const response = await fetch(`${base}/transcode`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ mode: "vod", url: "http://203.0.113.9/movie/u/p/1.mkv" }) });
+    let size = 0; try { for await (const chunk of response.body) size += chunk.length; } catch { return { size, whole: false }; }
+    return { size, whole: true };
+  };
+  assert.deepEqual(await read(), { size: packets * 188, whole: true });
+  broken = true; assert.deepEqual(await read(), { size: packets * 188, whole: false }, "all there is arrives, and then the connection breaks");
+});
+
 test("a live channel is inspected first: light pictures pass through, others are converted", async (t) => {
   const started = [];
   let received = 0;

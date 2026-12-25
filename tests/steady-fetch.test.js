@@ -70,6 +70,12 @@ test('while there is no connection it goes on trying, and what has not begun is 
   await assert.rejects(read(never.network), /interrupted/); assert.ok(performance.now() - began < 1500);
 });
 
+test('a provider that is very slow to begin gets more time when it is asked again', async () => {
+  // It begins anew each time it is asked.
+  const { asked, network } = server(() => wait(300));
+  same(await all(await read(network)), 1000); assert.equal(asked.length, 2); assert.ok(asked[0].signal.aborted);
+});
+
 test('a refusal, another version of the file and an expired sign-in are not asked for again', async () => {
   for (const [fault, version] of [[(n) => n > 1 ? new Response(null, { status: 404 }) : { after: 20_000, then: 'break' }], [(n) => n === 1 ? { after: 20_000, then: 'break' } : undefined, (n) => `v${n}`], [(n) => { if (n > 1) throw new AccessSessionExpiredError(); return { after: 20_000, then: 'break' }; }]]) {
     const { asked, network } = server(fault, { version });
@@ -84,6 +90,37 @@ test('answers that are not a part of a file pass as they are', async () => {
   for (const response of [new Response('{}', { status: 404 }), new Response('whole', { status: 200 })]) assert.equal(await read(async () => response), response);
   const plain = new Response('list'), seen = [];
   assert.equal(await steadyFetch(async (...asked) => { seen.push(asked); return plain; }, undefined, TIMES)('https://tesplay.test/api/media/m_list'), plain); assert.equal(seen[0][1], undefined);
+});
+
+test('a place in a file from which nothing arrives is given up in time', async () => {
+  for (const then of ['silence', 'break', 'end']) {
+    const { asked, network } = server((n, from) => from >= 51_000 ? { after: 0, then } : { after: 50_000, then }), began = performance.now();
+    await assert.rejects(all(await read(network)), /Nothing more arrives/, then);
+    const took = performance.now() - began; assert.ok(took > 400 && took < 1500, `${took} ms`); assert.ok(asked.length > 4 && asked.length < 60, `${asked.length} requests`);
+  }
+  // One that is only slow to begin again is not.
+  const slow = server((n, from) => n === 1 ? { after: 50_000, then: 'break' } : n < 6 ? { after: 0, then: 'silence' } : undefined);
+  same(await all(await read(slow.network)), 1000);
+});
+
+test('a place that is refused is given up however often the player begins to read before it', async () => {
+  // The engine waits for less long than this takes, and then reads its piece again from the front.
+  const X = 151_000, { asked, network } = server((n, from) => from >= X - 2000 ? new Response(null, { status: 502 }) : { after: X - from - (n % 3) * 1000, then: 'break' });
+  const steady = steadyFetch(network, undefined, TIMES), began = performance.now(), begin = async (from) => {
+    const own = new AbortController(), response = await steady('https://tesplay.test/api/media/m_film', { headers: { Range: `bytes=${from}-` }, signal: own.signal });
+    const timer = setTimeout(() => own.abort(), 250); try { await all(response); } catch (error) { if (!own.signal.aborted) return error.message; } finally { clearTimeout(timer); }
+  };
+  let told; while (!told && performance.now() - began < 3000) told = await begin(100_000);
+  const took = performance.now() - began; assert.match(told, /HTTP 502/); assert.ok(took > 400 && took < 2500, `${took} ms`); assert.ok(asked.length < 60, `${asked.length} requests`);
+  // Another file of the same title, and another place in this one, have nothing to do with it.
+  const other = server((n) => n === 1 ? { after: 10_000, then: 'break' } : n < 5 ? new Response(null, { status: 502 }) : undefined);
+  same(await all(await steadyFetch(other.network, undefined, TIMES)('https://tesplay.test/api/media/m_sound', { headers: { Range: 'bytes=0-' }, signal: new AbortController().signal })), 0);
+});
+
+test('a file that gets on slowly is not given up', async () => {
+  // Refused for a moment after each piece, for longer altogether than a single place may be refused.
+  let refused = 0; const { asked, network } = server(() => refused++ % 4 ? new Response(null, { status: 502 }) : { after: 20_000, then: 'break' }), began = performance.now();
+  same(await all(await read(network, 0)), 0); assert.ok(performance.now() - began > TIMES.giveUp, `${performance.now() - began} ms`); assert.equal(asked.length, 57);
 });
 
 test('closing the player or leaving a read ends it at once', async () => {
@@ -128,33 +165,46 @@ function conversion(stream, faults = []) {
   const rest = async (from, signal) => { asked.push(from); signal.throwIfAborted(); const what = faults[asked.length]; if (typeof what === 'function') return what(); return answer(from, signal, what); };
   return { asked, first: () => answer(0, undefined, faults[0]), rest };
 }
-const convert = (c, signal = new AbortController().signal, limit) => readAhead(c.first(), signal, c.rest, TIMES, limit);
+const convert = (c, signal = new AbortController().signal, whole) => readAhead(c.first(), signal, c.rest, whole, TIMES);
 
 test('a conversion goes on at the byte where the connection broke or went silent', async () => {
+  let whole = 0;
   const stream = pictures(40), c = conversion(stream, [{ after: 6000, then: 'break' }, () => { throw new TypeError('Failed to fetch'); }, { after: 3000, then: 'silence' }, () => new Response(null, { status: 502 })]);
-  assert.ok(Buffer.from(await all(convert(c))).equals(stream));
-  assert.deepEqual(c.asked, [6000, 6000, 9000, 9000]);
+  assert.ok(Buffer.from(await all(convert(c, undefined, () => { whole++; }))).equals(stream));
+  assert.deepEqual(c.asked, [6000, 6000, 9000, 9000]); assert.equal(whole, 1, 'the server ended it');
 });
 
 test('a conversion that is over ends with its last whole picture, and one that stays away is given up', async () => {
-  const stream = pictures(40), whole = (bytes) => bytes - (bytes - 188) % 564;
+  const stream = pictures(40), whole = (bytes) => bytes - (bytes - 188) % 564, ended = () => assert.fail('the server did not end it');
   const over = conversion(stream, [{ after: 6300, then: 'break' }, () => new Response(null, { status: 410 })]);
-  assert.ok(Buffer.from(await all(convert(over))).equals(stream.subarray(0, whole(6300)))); assert.equal(over.asked.length, 1);
+  assert.ok(Buffer.from(await all(convert(over, undefined, ended))).equals(stream.subarray(0, whole(6300)))); assert.equal(over.asked.length, 1);
   const away = conversion(stream, [{ after: 6300, then: 'break' }, ...Array(200).fill(() => { throw new TypeError('Failed to fetch'); })]), began = performance.now();
-  assert.equal((await all(convert(away))).length, whole(6300));
+  assert.equal((await all(convert(away, undefined, ended))).length, whole(6300));
   const took = performance.now() - began; assert.ok(took > 200 && took < 1200, `${took} ms`);
   const { length } = away.asked; await wait(80); assert.equal(away.asked.length, length, 'and not asked for any more');
+});
+
+test('a read that is left while there is no connection asks for nothing more', async () => {
+  const { asked, network } = server((n) => { if (n > 1) throw new TypeError('Failed to fetch'); return { after: 10_000, then: 'break' }; }), reader = (await read(network)).body.getReader();
+  await reader.read(); const waiting = reader.read(); await wait(40); assert.ok(asked.length > 1);
+  await reader.cancel(); assert.equal((await waiting).done, true);
+  const { length } = asked; await wait(150); assert.equal(asked.length, length);
+});
+
+test('a conversion that can be asked for but brings nothing is not asked for without a rest', async () => {
+  const c = conversion(pictures(40), [{ after: 6000, then: 'break' }, ...Array(500).fill({ after: 0, then: 'break' })]);
+  await all(convert(c)); assert.ok(c.asked.length > 4 && c.asked.length < 40, `${c.asked.length} requests`);
 });
 
 test('a conversion is read ahead up to a limit, and one that never begins is for the engine to judge', async () => {
   const stream = pictures(400); let sent = 0;
   const c = conversion(stream), first = c.first(), counted = new Response(first.body.pipeThrough(new TransformStream({ transform(chunk, controller) { sent += chunk.length; controller.enqueue(chunk); } })), { headers: first.headers });
-  const response = readAhead(counted, new AbortController().signal, c.rest, TIMES, 20_000); await wait(120);
+  const response = readAhead(counted, new AbortController().signal, c.rest, undefined, TIMES, 20_000); await wait(120);
   assert.ok(sent >= 20_000 && sent < 25_000, `${sent} bytes`);
   assert.ok(Buffer.from(await all(response)).equals(stream)); assert.equal(c.asked.length, 0, 'waiting for the player is not a silence');
   const broken = new Response(new ReadableStream({ pull(controller) { controller.error(new TypeError('network error')); } }));
-  await assert.rejects(all(readAhead(broken, new AbortController().signal, c.rest, TIMES)), /network error/);
-  const refused = new Response('{}', { status: 502 }); assert.equal(readAhead(refused, new AbortController().signal, c.rest, TIMES), refused);
+  await assert.rejects(all(readAhead(broken, new AbortController().signal, c.rest, undefined, TIMES)), /network error/);
+  const refused = new Response('{}', { status: 502 }); assert.equal(readAhead(refused, new AbortController().signal, c.rest, undefined, TIMES), refused);
 });
 
 test('closing the player ends a conversion, also while it is asked for again', async () => {
@@ -164,9 +214,20 @@ test('closing the player ends a conversion, also while it is asked for again', a
 });
 
 test('a conversion that ends before the film does is not the end of the film', () => {
-  assert.equal(conversionEnd({ at: 7195, from: 0, duration: 7200 }), 'over'); assert.equal(conversionEnd({ at: 7060, from: 0, duration: 7200 }), 'over', 'the length in the header is often a little too long');
-  assert.equal(conversionEnd({ at: 1200, from: 0, duration: 7200 }), 'go-on'); assert.equal(conversionEnd({ at: 1203, from: 1200, duration: 7200 }), 'stopped', 'one that brings nothing is not followed by another at once');
-  assert.equal(conversionEnd({ at: 40, from: 0, duration: null }), 'over'); assert.equal(conversionEnd({ at: 57, from: 0, duration: 60 }), 'over');
+  // Ended by the server.
+  const ended = (at, duration, endedAt = null, from = 0) => conversionEnd({ at, from, duration, whole: true, endedAt });
+  assert.deepEqual([ended(7195, 7200), ended(7060, 7200), ended(57, 60), ended(40, null)], ['over', 'over', 'over', 'over'], 'the length in the header is often a little too long');
+  assert.equal(ended(1200, 7200), 'go-on'); assert.equal(ended(1203, 7200, null, 1200), 'go-on', 'another one tells');
+  // The header says much more than there is, or the file is cut short: two conversions end at the same place.
+  assert.deepEqual([ended(45, 60, 45, 45), ended(44.8, 60, 45, 44)], ['over', 'over']);
+  // The picture that is passed through begins at the keyframe before, so it brings something each time.
+  assert.equal(ended(71.6, 600, 71.6, 71), 'over');
+  // Always further, or not at once again.
+  assert.deepEqual([ended(1500, 7200, 1200, 1200), ended(1100, 7200, 1200, 1090)], ['go-on', 'stopped']);
+  // Given up, as there was no connection for too long.
+  const gone = (at, duration, from = 0) => conversionEnd({ at, from, duration, whole: false, endedAt: null });
+  assert.deepEqual([gone(1200, 7200), gone(7060, 7200), gone(720, null)], ['go-on', 'go-on', 'go-on'], 'the rest is still to come');
+  assert.equal(gone(1203, 7200, 1200), 'stopped', 'one that brings nothing is not followed by another at once'); assert.equal(gone(7199.5, 7200), 'over');
   assert.deepEqual([mayFollow({ at: 1203, from: 1200 }), mayFollow({ at: 1211, from: 1200 })], [false, true]);
 });
 

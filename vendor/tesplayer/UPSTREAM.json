@@ -30,7 +30,7 @@
     "packages/player/src/cea608.ts": "f3d4bffd37b6f0b74568034f776413fc0b90c6e82a8f81558e0b379535acef9a",
     "packages/player/src/clock.ts": "cc690ab425f03d9278d9e06e2c5301bfcbfc504e2b15cbade3ed644fa5ce3cd9",
     "packages/player/src/decoder-controller.ts": "09466ca599ae84c1545f399d9227f2d9450be7aa0579ffd5cf539feca5be1abc",
-    "packages/player/src/engine.ts": "902774f01e93290f3c7b8ca7de5321e9eff459c4dede3cd2155b2c37af22839a",
+    "packages/player/src/engine.ts": "0aa619bdbe54ed6dc8a8350bfe654a1a554cdf17a33cc1f658634f371a9ac9ea",
     "packages/player/src/errors.ts": "1c2f35840da0a11401c0a0c69b73a61e4ebd46202c31b079faee0f21e6202f70",
     "packages/player/src/geometry.ts": "c53a9253df8acba1e319fd7fce306c7e43a25bf95383134a436bf34b6647ba73",
     "packages/player/src/hls-resources.ts": "ac101a2bc610c2b4fa9c448761af17944f9bc74b8f7724a86f9508a941c89658",

@@ -3,7 +3,7 @@ import {playbackBufferLimits} from './playback-buffer-limits';
 import { api, clearMediaError, recentMediaError } from './api';
 import SutroIcon from "./SutroIcon";
 import LiveIndicator from "./LiveIndicator";
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import PlaybackStats from './PlaybackStats';
 import { carModeChannel, carModeChosenByViewer, HALF_FRAME_RATE_KEY, PLAYBACK_STATS_KEY, readDevicePreference, writeCarModeOverride, writeDevicePreference, type CarModeHeight } from './device-preferences';
 import { readYouTubeHeight, writeYouTubeAutoHeight, writeYouTubeHeight, youtubeAutoDefault } from './playback-selection';
@@ -14,7 +14,7 @@ import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Captions, Languages, Sk
 import { createTesPlayerEngine, probeMediaCapabilities } from '@canvas-stream-player/player';
 import { DEFAULT_PLAYER_POLICY } from '@canvas-stream-player/contracts';
 import type { PlayerEngine, PlayerSnapshot, PlayerCommand } from '@canvas-stream-player/contracts';
-import type { MediaItem, Playback, PlayerPreferences, YouTubeQuality } from './types';
+import { itemKey, type MediaItem, type Playback, type PlayerPreferences, type YouTubeQuality } from './types';
 import { defaultPlayerPreferences, preferredSubtitleTrack } from './player-preferences';
 import { createTesPlayAdapter, TesPlaySourceError } from './tesplayer-adapter';
 import { captionChannel, captionRows, captionsToSwitchOn, readCaptionChannel, subtitleLabel, writeCaptionChannel } from './closed-captions';
@@ -48,8 +48,15 @@ let adaptNotice: { text: string; until: number } | null = null;
 const SMALLEST_AUTO_HEIGHT = 360;
 /** 1080p60, 720p, 480p… */
 const sizeLabel = (size: Pick<YouTubeQuality, 'fps'> & { height: number | null }) => `${size.height}p${size.fps > 31 ? '60' : ''}`;
-export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
-  playback: Playback; item: MediaItem; resume: number; onRetry:()=>void;
+/**
+ * What stays with a title that is opened again, by itself or because a converted film was jumped in: the
+ * sound as the viewer set it, and where a conversion of it ended (see conversion-end.ts).
+ */
+export type Kept = { item: string; volume: number; muted: boolean; audioTrackId: string | null; endedAt: number | null };
+export default function TesPlayer({ playback, item, resume, kept, fullscreen = false, immersive = false, onFullscreen, onRetry, onVodSeek, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
+  playback: Playback; item: MediaItem; resume: number; kept: RefObject<Kept | null>; onRetry:()=>void;
+  /** Full screen belongs to the page around the player; `immersive` is the page's own, for browsers without it. */
+  fullscreen?: boolean; immersive?: boolean; onFullscreen: () => void;
   /** Restart a converted movie or episode at this position in the title. */
   onVodSeek?:(seconds:number)=>void;
   getAudioContext: () => AudioContext | undefined; autoStart: boolean;
@@ -88,6 +95,8 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   // later videos, and this one reopens at the same place (a live broadcast at its live edge).
   const youtubeSizes = playback.provider === 'youtube' ? playback.youtubeQualities || [] : [];
   const chooseYouTubeHeight = (height: number | null) => { if (height === (playback.youtubeHeight ?? null) && !(height === null && playback.youtubeAutoHeight)) return; writeYouTubeAutoHeight(null); writeYouTubeHeight(height); setSettings(false); freshRetry.current(); };
+  // The engine takes the frame rate when it is made, and a media link belongs to one engine: this title opens again as well.
+  const chooseHalfFrameRate = () => { const value = !halfFrameRate; writeDevicePreference(HALF_FRAME_RATE_KEY, value); setHalfFrameRate(value); setSettings(false); if (isLive) freshRetry.current(); else vodSeek.current?.(range(now()).position); };
   // A stream that keeps stalling or dropping frames moves to a lighter one on its own: a smaller
   // YouTube size on Auto, or car mode for a live channel. Choices made in the player are kept.
   const [notice, setNotice] = useState(() => adaptNotice && adaptNotice.until > Date.now() ? adaptNotice.text : '');
@@ -116,7 +125,6 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     writeCarModeOverride(channel, next, true);
     reopen(carModeHeight ? `Car mode ${next}p to keep this channel smooth` : 'Car mode on to keep this channel smooth');
   };
-  const restartAt = useRef<number | null>(null);
   const getEngineSnapshot = useCallback(() => engine.current?.getSnapshot() ?? null, []);
   const [message, setMessage] = useState(INITIAL_MESSAGE);
   const [busy, setBusy] = useState(true);
@@ -142,26 +150,19 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     observer.observe(bar);
     return () => observer.disconnect();
   }, [remoteOnly]);
-  const [fullscreen,setFullscreen]=useState(false),[immersive,setImmersive]=useState(false),[settings,setSettings]=useState(false);
+  const [settings,setSettings]=useState(false);
   const [controlsVisible,setControlsVisible]=useState(true),[seekFeedback,setSeekFeedback]=useState<{side:'left'|'right';seconds:number;key:number}|null>(null);
   const hideTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),feedbackTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),lastTap=useRef<{time:number;side:string}>({time:0,side:''}),lastTouchSeek=useRef(0);
   const reveal=()=>{if(!seekBarShown.current&&latest.current)draw(latest.current);setControlsVisible(true);clearTimeout(hideTimer.current);hideTimer.current=setTimeout(()=>setControlsVisible(false),2500);};
-  useEffect(()=>{const changed=()=>setFullscreen(document.fullscreenElement===surface.current);document.addEventListener('fullscreenchange',changed);return()=>{document.removeEventListener('fullscreenchange',changed);clearTimeout(hideTimer.current);clearTimeout(feedbackTimer.current);};},[]);
+  useEffect(()=>()=>{clearTimeout(hideTimer.current);clearTimeout(feedbackTimer.current);},[]);
   useEffect(()=>{registerAacMainRelabelDecoder();registerDolbyDecoder();},[]);
   useEffect(()=>{if(snapshot?.phase==='playing')reveal();},[snapshot?.phase]);
-  const toggleFullscreen=()=>{
-    if(remoteOnly)return;
-    if(immersive){setImmersive(false);return;}
-    if(document.fullscreenElement){void document.exitFullscreen().catch(()=>setImmersive(false));return;}
-    if(surface.current?.requestFullscreen)void surface.current.requestFullscreen().catch(()=>setImmersive(true));
-    else setImmersive(true);
-    reveal();
-  };
-  useEffect(()=>{const remote=(e:Event)=>{if((e as CustomEvent).detail.command==='fullscreen')toggleFullscreen();};window.addEventListener('aperture:remote',remote);return()=>window.removeEventListener('aperture:remote',remote);},[immersive,remoteOnly]);
+  const toggleFullscreen=()=>{if(remoteOnly)return;onFullscreen();reveal();};
+  useEffect(()=>{const remote=(e:Event)=>{if((e as CustomEvent).detail.command==='fullscreen')toggleFullscreen();};window.addEventListener('aperture:remote',remote);return()=>window.removeEventListener('aperture:remote',remote);},[onFullscreen,remoteOnly]);
   const remoteReporter = useRef(onRemoteState); remoteReporter.current = onRemoteState;
   const reportRemote = useRef(() => {});
-  reportRemote.current = () => { const state=remotePlayback(now(), remoteOnly || fullscreen || immersive, remoteOnly);remoteReporter.current?.(failed?{...state,phase:"error"}:state); };
-  useEffect(()=>reportRemote.current(),[snapshot,fullscreen,immersive,remoteOnly,failed]);
+  reportRemote.current = () => { const state=remotePlayback(now(), remoteOnly || fullscreen, remoteOnly);remoteReporter.current?.(failed?{...state,phase:"error"}:state); };
+  useEffect(()=>reportRemote.current(),[snapshot,fullscreen,remoteOnly,failed]);
   useEffect(()=>{
     const remote=(event:Event)=>{
       if ((event as CustomEvent).detail.command !== 'captions') return;
@@ -216,9 +217,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
       progress.current(completed && duration ? duration : state.positionSeconds, duration, completed||stopped?'stopped':state.phase==='ended'||state.phase==='error'?'stopped':state.phase==='paused'?'paused':'playing');
       if (completed) didComplete = true;
     };
-    // Changing the frame-rate setting rebuilds the engine at the current place.
-    const resumeAt = restartAt.current ?? options.current.resume;
-    restartAt.current = null;
+    const resumeAt = options.current.resume;
     let captionsWanted = false, captionsSeenAt: number | undefined;
     // Dolby sound that cannot be decoded here after all: the title opens again where it is, converted by the server as it always was.
     const withoutDolby = () => {
@@ -228,12 +227,16 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
       if (options.current.item.type === 'live') freshRetry.current();
       else vodSeek.current?.(didPlay && active ? timeline(active.getSnapshot()).positionSeconds : resumeAt);
     };
+    if (kept.current?.item !== itemKey(options.current.item)) kept.current = null;
+    const before = kept.current;
+    // Where this conversion was asked for. A picture that is passed through begins at a keyframe before that.
+    const asked = Math.max(vodOffset, resumeAt);
     // Goes on with a new conversion from the place on screen, unless this one has hardly begun: one that
     // keeps failing there would be followed by another without end. After a pause it is the viewer who asks.
     let rested = false;
     const elsewhere = () => {
       const at = active ? timeline(active.getSnapshot()).positionSeconds : 0;
-      if (!vodSeek.current || !rested && !mayFollow({ at, from: vodOffset })) return false;
+      if (!vodSeek.current || !rested && !mayFollow({ at, from: asked })) return false;
       vodSeek.current(at);
       return true;
     };
@@ -243,7 +246,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
       try {
         const dolby = decodesDolby(options.current.item);
         // The stream is looked up (a round trip to the server or more) while this browser's decoders are probed, not after.
-        const adapterReady = createTesPlayAdapter(playback, options.current.item, controller.signal, { dolby, withoutDolby, elsewhere });
+        const adapterReady = createTesPlayAdapter(before?.audioTrackId ? { ...playback, settings: { ...playback.settings, audioTrackId: before.audioTrackId } } : playback, options.current.item, controller.signal, { dolby, withoutDolby, elsewhere });
         adapterReady.catch(() => { /* Reported below, after the checks that come first. */ });
         const [capabilities,preferences] = await Promise.all([browserCapabilities(),playback.defaults || api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).catch(()=>subtitlePreferences.current)]);
         subtitlePreferences.current=preferences;
@@ -276,20 +279,29 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
             if(state.phase==='error')return;
             setBusy(['loading', 'seeking', 'stalled'].includes(state.phase));
             if (state.phase === 'playing') { didPlay = true; setFailed(false); if (lastSavedPhase !== 'playing') {didComplete=false;playing.current();save();} reportError.current(''); }
-            if (state.phase === 'playing' || state.phase === 'paused') rested = state.phase === 'paused';
+            if (state.phase === 'playing' || state.phase === 'paused') {
+              rested = state.phase === 'paused';
+              kept.current = { item: itemKey(options.current.item), volume: state.volume, muted: state.muted, audioTrackId: state.selectedAudioTrackId, endedAt: kept.current?.endedAt ?? null };
+            }
             if (state.phase === 'paused' && lastSavedPhase !== 'paused') save();
             lastSavedPhase = state.phase;
             setMessage(state.phase === 'stalled' ? 'Reconnecting to your stream' : state.phase === 'seeking' ? 'Finding your place' : state.phase === 'loading' ? 'Getting your stream ready' : state.phase === 'ended' ? 'Finished' : state.phase === 'paused' ? 'Paused' : INITIAL_MESSAGE);
           }
           if (event.type === 'error') error(event.error);
           if (event.type === 'ended') {
-            const at = timeline(active!.getSnapshot()).positionSeconds, end = vod ? conversionEnd({ at, from: vodOffset, duration: vodDuration }) : 'over';
+            const at = timeline(active!.getSnapshot()).positionSeconds, whole = adapter.conversionWhole;
+            const end = vod ? conversionEnd({ at, from: asked, duration: vodDuration, whole, endedAt: kept.current?.endedAt ?? null }) : 'over';
+            if (whole && kept.current) kept.current.endedAt = at;
             if (end === 'over') { save(true); ended.current(); }
             else if (end === 'go-on') vodSeek.current?.(at);
             else error(new TesPlaySourceError('This title stopped before its end. Check the connection, then try again.'));
           }
           if (event.type === 'audio-unlock-required') { setMessage('Press play to enable sound'); setBusy(false); }
         });
+        if (before) {
+          await active.dispatch({ type: 'set-volume', volume: before.volume }); await active.dispatch({ type: 'set-muted', muted: before.muted });
+          if (controller.signal.aborted) return;
+        }
         // A live channel always joins at its live edge: a position saved earlier means nothing in a new live stream.
         await active.load({ session: adapter.session, resumePositionSeconds: adapter.session.isLive || vod ? null : resumeAt || null, autoplay: autoStart, startAtLiveEdge: adapter.session.isLive, preferredQualityId: adapter.session.selectedQualityId ?? null, preferredAudioTrackId: adapter.session.selectedAudioTrackId ?? null, preferredSubtitleTrackId: playback.settings?.subtitleTrackId && playback.settings.subtitleTrackId !== 'default' ? playback.settings.subtitleTrackId==='off'?null:adapter.session.subtitles.find(t=>t.id===playback.settings?.subtitleTrackId)?.id||null : preferredSubtitleTrack(adapter.session.subtitles,preferences)?.id || null, signedAvOffsetMs: 0 }, controller.signal);
         if (!controller.signal.aborted) { setBusy(false); if(active.getSnapshot().phase!=='playing')setMessage(INITIAL_MESSAGE); }
@@ -340,7 +352,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
       // Serialize resource destruction before a new item can create another engine.
       setupQueue.current = task.catch(() => {}).then(async () => { await active?.destroy(); }).catch(() => {});
     };
-  }, [playback, halfFrameRate]);
+  }, [playback]);
   const dispatch = async (command: PlayerCommand) => { try { await engine.current?.dispatch(command); } catch (reason) { error(reason); } };
   const toggle = async () => {
     const player = engine.current;
@@ -375,17 +387,19 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   const chooseSubtitle=async(trackId:string|null)=>{
     const track=snapshot?.subtitleTracks.find(s=>s.id===trackId);setSubtitleMenu(false);subtitlesChosen.current=true;
     const channel=captionChannel(trackId);if(channel)writeCaptionChannel(channel);
-    try{await engine.current?.dispatch({type:'select-subtitle-track',trackId});const value={subtitleLanguage:track?.language||subtitlePreferences.current.subtitleLanguage,subtitlesEnabled:!!trackId};subtitlePreferences.current=await api<PlayerPreferences>('/player/preferences',value,'PATCH');}catch(reason){error(reason);}
+    try{await engine.current?.dispatch({type:'select-subtitle-track',trackId});}catch(reason){error(reason);return;}
+    // Kept on the server for the next title. When that fails for want of a connection, this one plays on.
+    const value={subtitleLanguage:track?.language||subtitlePreferences.current.subtitleLanguage,subtitlesEnabled:!!trackId};
+    try{subtitlePreferences.current=await api<PlayerPreferences>('/player/preferences',value,'PATCH');}catch{subtitlePreferences.current={...subtitlePreferences.current,...value};}
   };
   const subtitleToggle=()=>{setSubtitleMenu(open=>!open);setAudioMenu(false);setSettings(false);};
   const audioUnlockRequired = !!snapshot && snapshot.audioTracks.length > 0 && !snapshot.audioUnlocked;
   const showControls=controlsVisible || snapshot?.phase!=='playing' || audioUnlockRequired || busy || settings || subtitleMenu || audioMenu;
   seekBarShown.current=showControls&&!remoteOnly;
   const captions = snapshot?.activeSubtitleCues || [];
-  return <div ref={surface} className={`tesplayer sutro-player ${immersive?'immersive':''} ${!remoteOnly&&showControls?'controls-visible':''}`} aria-label="TesPlayer" onPointerMove={remoteOnly?undefined:reveal} onKeyDownCapture={event=>{if(remoteOnly)return;reveal();if(event.key==='Escape' && immersive){event.preventDefault();event.stopPropagation();setImmersive(false);}}} onKeyDown={(event) => {
+  return <div ref={surface} className={`tesplayer sutro-player ${!remoteOnly&&showControls?'controls-visible':''}`} aria-label="TesPlayer" onPointerMove={remoteOnly?undefined:reveal} onKeyDownCapture={event=>{if(remoteOnly)return;reveal();if(event.key==='Escape' && immersive){event.preventDefault();event.stopPropagation();onFullscreen();}}} onKeyDown={(event) => {
     if(remoteOnly)return;
     if (!(event.target instanceof HTMLElement) || event.target.closest('input, select, button')) return;
-    if(event.key==='Escape' && immersive){event.stopPropagation();setImmersive(false);return;}
     if(event.key.toLowerCase()==='f'){event.preventDefault();toggleFullscreen();}
     if (event.code === 'Space' || event.key.toLowerCase() === 'k') { event.preventDefault(); void toggle(); }
     const {start,end,position}=range(now());
@@ -429,7 +443,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
           <button className={`icon-button ${snapshot?.selectedSubtitleTrackId?'active':''}`} aria-label="Choose subtitles" aria-expanded={subtitleMenu} disabled={!snapshot} onClick={subtitleToggle}><Captions size={22}/></button>
           <button className={`icon-button ${audioMenu?'active':''}`} aria-label="Choose audio track" aria-expanded={audioMenu} disabled={!snapshot} onClick={()=>{setAudioMenu(open=>!open);setSubtitleMenu(false);setSettings(false);}}><Languages size={22}/></button>
           <button className="icon-button" aria-label="Player settings" aria-expanded={settings} onClick={()=>{setSettings(value=>!value);setSubtitleMenu(false);setAudioMenu(false);}}><SutroIcon name="settings"/></button>
-          <button className="icon-button" aria-label={fullscreen||immersive?'Exit fullscreen':'Fullscreen video'} aria-pressed={fullscreen||immersive} onClick={toggleFullscreen}><SutroIcon name={fullscreen||immersive?'exitFullscreen':'fullscreen'}/></button>
+          <button className="icon-button" aria-label={fullscreen?'Exit fullscreen':'Fullscreen video'} aria-pressed={fullscreen} onClick={toggleFullscreen}><SutroIcon name={fullscreen?'exitFullscreen':'fullscreen'}/></button>
         </div>
       </div>
       <div className="tesplayer-meta"><span><i /> TESPLAYER</span><span>{snapshot?.phase === 'playing' ? 'Playing' : snapshot?.phase === 'paused' ? 'Paused' : snapshot?.phase === 'ended' ? 'Finished' : snapshot?.isLive ? 'Live stream' : 'Ready to watch'}</span></div>
@@ -440,7 +454,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
           }
           {(snapshot?.audioTracks.length||0)>1&&<div className="player-setting-row"><span>Audio</span><div className="player-track-choices">{snapshot?.audioTracks.map(track=><button className="player-choice" aria-pressed={snapshot.selectedAudioTrackId===track.id} key={track.id} disabled={busy} onClick={()=>void dispatch({type:'select-audio-track',trackId:track.id})}><Languages size={16}/>{track.label}</button>)}</div></div>}
           {(playback.carMode || carModeHeight)&&<div className="player-setting-row" title="The server converts this channel or title to a smaller size at 30 fps or less: smoother on a car screen and lighter on mobile data (720p about 3 Mbps, 480p about 1.3 Mbps)."><span>Car mode</span><div className="player-track-choices" role="group" aria-label="Car mode">{([[null,'Native'],[720,'720p'],[480,'480p']] as [CarModeHeight|null,string][]).map(([height,label])=><button key={label} className="player-choice" aria-pressed={carModeHeight===height} aria-label={height?`Car mode ${label}`:'Native stream, no car mode'} disabled={busy} onClick={()=>chooseCarMode(height)}>{label}</button>)}</div></div>}
-          <div className="player-setting-row"><span>Limit to 30 fps</span><button className={`player-mode-toggle ${halfFrameRate?'enabled':''}`} role="switch" aria-checked={halfFrameRate} aria-label="Limit 60 fps video to 30 fps" title="Shows every other frame of 50/60 fps video. Can look smoother on slower screens." disabled={busy} onClick={()=>{const value=!halfFrameRate;writeDevicePreference(HALF_FRAME_RATE_KEY,value);if(vod&&view)vodSeek.current?.(range(now()).position);else if(!isLive&&latest.current)restartAt.current=latest.current.positionSeconds;setHalfFrameRate(value);}}><span className="toggle-track"><i/></span><span>{halfFrameRate?'On':'Off'}</span></button></div>
+          <div className="player-setting-row"><span>Limit to 30 fps</span><button className={`player-mode-toggle ${halfFrameRate?'enabled':''}`} role="switch" aria-checked={halfFrameRate} aria-label="Limit 60 fps video to 30 fps" title="Shows every other frame of 50/60 fps video. Can look smoother on slower screens." disabled={busy} onClick={chooseHalfFrameRate}><span className="toggle-track"><i/></span><span>{halfFrameRate?'On':'Off'}</span></button></div>
           <div className="player-setting-row"><span>Playback stats</span><button className={`player-mode-toggle ${showStats?'enabled':''}`} role="switch" aria-checked={showStats} aria-label="Show playback stats" onClick={()=>{const value=!showStats;writeDevicePreference(PLAYBACK_STATS_KEY,value);setShowStats(value);}}><span className="toggle-track"><i/></span><span>{showStats?'On':'Off'}</span></button></div>
           <button className="text-button" disabled={!snapshot} onClick={()=>void dispatch({type:'set-aspect-mode',mode:snapshot?.aspectMode==='fill'?'fit':'fill'})}>{snapshot?.aspectMode==='fill'?'Fit picture':'Fill picture'}</button>
 

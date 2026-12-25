@@ -463,6 +463,28 @@ function heldPicture(req) {
 /** Which version of a file a player is reading: its ticket, address, length and the provider's validators. */
 const representationId = (token, item, total, headers) => 'mr1_' + createHash('sha256').update(`tesplay-proxy-v1\0${token}\0${item.url}\0${total}\0${headers.etag || ''}\0${headers['last-modified'] || ''}`).digest('base64url');
 
+/** A YouTube address that has worked and is refused for longer than this has expired; before that it may have been a whim. */
+const REFUSED_FOR_MS = 3000;
+
+/**
+ * A provider may give an account's only connection to whoever asks last. Two viewers would take it from each
+ * other several times a second. A film that the provider cuts off time after time, each time soon after it
+ * began to send, is left alone for a moment that grows; meanwhile the other one can read ahead.
+ */
+const CUT_SOON_MS = 5000, LONGEST_PAUSE_MS = 2000;
+const cutOff = (film, began) => { film.cuts = Date.now() - began < CUT_SOON_MS ? (film.cuts || 0) + 1 : 1; film.cutAt = Date.now(); };
+const pauseAfterCuts = (film, signal) => {
+  const pause = film?.cuts > 1 ? film.cutAt + Math.min(LONGEST_PAUSE_MS, 250 * 2 ** (film.cuts - 1)) - Date.now() : 0;
+  return pause > 0 ? delay(pause, undefined, { signal }) : null;
+};
+
+/** Resolves when `res` takes more, and also when its viewer has left: whoever waits here has something to close. */
+const room = (res) => new Promise((resolve) => {
+  if (res.destroyed) return resolve();
+  const done = () => { res.off("drain", done); res.off("close", done); resolve(); };
+  res.on("drain", done).on("close", done);
+});
+
 /** Adds a read to those of its film until the provider's answer to it is closed, and returns the ones open before it. */
 function readsBefore(film, res, answer) {
   film.reads ??= new Set();
@@ -542,9 +564,6 @@ export function createMediaService(ctx) {
     // descriptor survives a server restart without writing credentials in those items.
     if (resource.kind === "artwork" && ctx.sealMedia)
       return artworkAddress(`a_${ctx.sealMedia({ ...record, expires: null })}`, resource.url);
-    // Something else is opened in the same browser: a conversion that waits for its player gives its connection back.
-    for (const [relay, { session, connectionId }] of relays)
-      if (!relay.attached && session === req.session?.id && connectionId === connection?.id) relay.end();
     // Keep playback tickets separate from the reserved a_ artwork descriptors.
     const id = `m_${randomBytes(24).toString("base64url")}`;
     resources.set(id, record);
@@ -800,6 +819,7 @@ export function createMediaService(ctx) {
       // refused a second one, each read waits until those before it are closed.
       const before = item.film ? readsBefore(item.film, res, () => upstream) : [];
       if (oneAtATime.has(item.connectionId)) await Promise.all(before);
+      await pauseAfterCuts(item.film, controller.signal);
       upstream = await ask();
       if (before.length && upstream.statusCode >= 400 && ![404, 410, 416].includes(upstream.statusCode)) {
         upstream.resume();
@@ -974,8 +994,13 @@ export function createMediaService(ctx) {
         upstream.destroy();
         return res.end();
       }
+      const began = Date.now();
       res.once("close", () => upstream.destroy());
-      upstream.once("error", () => res.destroy());
+      upstream.once("error", () => {
+        // Its viewer is still there, so it was the provider that broke off.
+        if (item.film && !res.destroyed && !controller.signal.aborted) cutOff(item.film, began);
+        res.destroy();
+      });
       // Runs before the first bytes, and the headers with them, are passed on.
       if (item.kind === "artwork") upstream.once("data", (chunk) => {
         if (!startsLikePicture(chunk)) return artworkMissing(req.params.token);
@@ -1000,7 +1025,7 @@ export function createMediaService(ctx) {
     try {
       for await (const chunk of item.live.session.read(item.live.track, controller.signal)) {
         started = true;
-        if (!res.write(chunk)) await new Promise(resolve => res.once("drain", resolve));
+        if (!res.write(chunk)) await room(res);
         if (res.destroyed) return;
       }
       res.end();
@@ -1032,7 +1057,7 @@ export function createMediaService(ctx) {
     if (req.method === "HEAD") return res.end();
     try {
       for await (const chunk of spool.read(controller.signal, start, end)) {
-        if (!res.write(chunk)) await new Promise(resolve => res.once("drain", resolve));
+        if (!res.write(chunk)) await room(res);
         if (res.destroyed) return;
       }
       res.end();
@@ -1195,9 +1220,9 @@ export function createMediaService(ctx) {
       (async () => {
         try {
           for await (const chunk of chunks) {
-            const room = head.limit - head.size;
-            chunk.copy(head.buffer, head.size, 0, Math.min(chunk.length, room));
-            head.size += Math.min(chunk.length, room);
+            const taken = Math.min(chunk.length, head.limit - head.size);
+            chunk.copy(head.buffer, head.size, 0, taken);
+            head.size += taken;
             notify();
           }
         } catch { /* Readers fetch whatever the head did not get. */ }
@@ -1242,7 +1267,7 @@ export function createMediaService(ctx) {
       while (position <= stop && position < head.limit && !controller.signal.aborted) {
         if (head.size > position) {
           const last = Math.min(stop, head.size - 1);
-          if (!res.write(head.buffer.subarray(position, last + 1))) await new Promise(resolve => res.once("drain", resolve));
+          if (!res.write(head.buffer.subarray(position, last + 1))) await room(res);
           if (res.destroyed) return;
           position = last + 1;
           continue;
@@ -1268,11 +1293,16 @@ export function createMediaService(ctx) {
       const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(upstream.headers["content-range"] || ""));
       if (upstream.statusCode !== 206 || !match || !chunks) {
         upstream.resume();
-        if (upstream.statusCode === 403) item.onRefused?.();
+        const refused = upstream.statusCode === 403 && item.onRefused;
+        if (refused) { item.onRefused(); item.refusedAt ??= Date.now(); }
         if (written) { res.destroy(); return; }
         if (upstream.statusCode === 416) return res.status(416).set("Content-Range", `bytes */${total || "*"}`).end();
-        return res.status(502).json({ error: `Media provider returned HTTP ${upstream.statusCode}.` });
+        // An address that worked and is now refused again and again has expired. Told so, the player opens the
+        // video with a new one instead of asking for this one until it gives up.
+        const expired = refused && item.size !== undefined && Date.now() - item.refusedAt > REFUSED_FOR_MS;
+        return res.status(expired ? 410 : 502).json({ error: `Media provider returned HTTP ${upstream.statusCode}.` });
       }
+      item.refusedAt = undefined;
       total = Number(match[3]);
       item.size = total;
       const chunkEnd = Number(match[2]);
@@ -1288,7 +1318,7 @@ export function createMediaService(ctx) {
       controller.signal.addEventListener("abort", onAbort, { once: true });
       try {
         for await (const chunk of chunks) {
-          if (!res.write(chunk)) await new Promise(resolve => res.once("drain", resolve));
+          if (!res.write(chunk)) await room(res);
           if (res.destroyed) return;
         }
       } catch (error) {
@@ -1384,6 +1414,17 @@ export function createMediaService(ctx) {
       },
     };
   }
+  /**
+   * Something is opened in this browser: a conversion that waits for its player there is not wanted any
+   * more, and gives its connection back before the provider is asked for anything else. Says whether
+   * there was one.
+   */
+  function endWaiting(req, connection) {
+    let ended = false;
+    for (const [relay, { session, connectionId }] of relays)
+      if (!relay.attached && session === req.session?.id && connectionId === connection.id) { relay.end(); ended = true; }
+    return ended;
+  }
   /** Ends the conversion this viewer watches of this title, as another one follows. Says whether there was one. */
   function endConversion(viewer) {
     const item = viewing.get(viewer), running = [...item?.controllers ?? []];
@@ -1448,5 +1489,5 @@ export function createMediaService(ctx) {
   /** Whether someone is watching: something is being relayed, or was a moment ago (a channel comes in pieces). */
   const watching = (withinMs = 60_000) => relaying > 0 || Date.now() - relayedAt < withinMs;
   const liveStart = (req, res, playback) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS);
-  return { register, handler, release, releaseHandler, liveStart, openFilm, endConversion, transcoderState, probeTitle, keyframeBefore, watching, carModeAvailable: !!transcoder };
+  return { register, handler, release, releaseHandler, liveStart, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, carModeAvailable: !!transcoder };
 }

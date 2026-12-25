@@ -245,8 +245,8 @@ export class LiveReader {
     const afresh = this.dropped || !!this.bad || asked - this.askedAt < length * 0.9;
     this.askedAt = asked; this.dropped = false;
     if (this.bad) this.leaveOut(this.bad);
+    const refusedTooLong = () => this.playlistError instanceof Refusal && this.now() - this.playlistFailedSince > this.times.giveUp;
     if (!afresh || asked - this.readAt > length * 1.5) {
-      const refusedTooLong = () => this.playlistError instanceof Refusal && this.now() - this.playlistFailedSince > this.times.giveUp;
       this.asking++;
       try {
         // Told there is nothing new, it would not ask again for a whole segment length.
@@ -259,9 +259,10 @@ export class LiveReader {
         }
       } finally { this.asking--; }
       if (this.aside) return this.network(this.url, { signal });
-      // Refused all along, not merely out of reach: that is for the engine, and the viewer, to know.
-      if (refusedTooLong()) return (this.playlistError as Refusal).response();
     }
+    // Refused all along, not merely out of reach: that is for the engine, and the viewer, to know. The
+    // engine believes it after asking a few times more, at once, which is not opening the channel afresh.
+    if (refusedTooLong()) return (this.playlistError as Refusal).response();
     this.given = this.segments.at(-1)!.number;
     return new Response(this.text, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } });
   }

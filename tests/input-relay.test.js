@@ -12,7 +12,7 @@ for (let i = 0; i < bytes.length; i += 4) bytes.writeUInt32LE(i, i);
 
 /** A provider that allows `limit` connections and counts them, and the relay in front of it. */
 async function fixture(t, { body = bytes, limit = Infinity } = {}) {
-  const state = { ranges: [], open: 0, most: 0, refused: 0, body, limit, cutAfter: Infinity, status: 206 };
+  const state = { ranges: [], open: 0, most: 0, refused: 0, body, limit, cutAfter: Infinity, stopAt: Infinity, status: 206 };
   const provider = http.createServer(async (req, res) => {
     state.ranges.push(req.headers.range); state.open++; state.most = Math.max(state.most, state.open);
     let drained = () => {};
@@ -21,7 +21,7 @@ async function fixture(t, { body = bytes, limit = Infinity } = {}) {
     const start = Number(/bytes=(\d+)-$/.exec(req.headers.range)[1]);
     res.writeHead(206, { 'Content-Type': 'video/x-matroska', 'Content-Range': `bytes ${start}-${state.body.length - 1}/${state.body.length}`, 'Content-Length': state.body.length - start });
     for (let at = start, sent = 0; at < state.body.length && !res.destroyed; at += 65536, sent += 65536) {
-      if (sent >= state.cutAfter) return res.destroy();
+      if (sent >= state.cutAfter || at >= state.stopAt) return res.destroy();
       if (!res.write(state.body.subarray(at, at + 65536))) await new Promise((resolve) => { drained = resolve; });
     }
     res.end();
@@ -87,6 +87,21 @@ test('a provider that still counts the connection before is asked again; one tha
     assert.equal(state.refused, times); assert.equal(job.refused, status);
     await job.release();
   }
+});
+
+test('a film that cannot be read to its end is told from one that has ended', async (t) => {
+  const { state, relay } = await fixture(t), size = bytes.length, whole = async (url, start) => Buffer.from(await (await fetch(url, { headers: { Range: `bytes=${start}-` } })).arrayBuffer());
+  let job = await relay.register(FILM);
+  // Looking at the end of the file fails, the film itself is read to its end.
+  state.stopAt = 23 * MB; await assert.rejects(whole(job.url, size - 6 * MB)); assert.equal(job.broken, true);
+  state.stopAt = Infinity; assert.ok((await whole(job.url, 0)).equals(bytes)); assert.equal(job.broken, false);
+  assert.equal((await fetch(job.url, { headers: { Range: `bytes=${size}-` } })).status, 416); assert.equal(job.broken, false);
+  await job.release();
+  // The provider hangs up at the same place each time.
+  job = await relay.register(FILM); state.stopAt = 12 * MB;
+  const { got, leave } = await read(job.url, 0, 11 * MB); assert.ok(got.equals(bytes.subarray(0, 11 * MB))); leave(); assert.equal(job.broken, false, 'FFmpeg left');
+  await assert.rejects(whole(job.url, 0)); assert.equal(job.broken, true); assert.equal((await fetch(job.url, { headers: { Range: `bytes=${size}-` } })).status, 416); assert.equal(job.broken, true);
+  await job.release();
 });
 
 test('an excerpt is asked for at once, and is one file for FFmpeg; a film that has changed is noticed', async (t) => {

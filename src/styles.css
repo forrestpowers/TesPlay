@@ -1930,9 +1930,14 @@ form {
 .sutro-player .tesplayer-timeline { min-height:22px; }
 .sutro-player .tesplayer-settings select { width:100%; max-width:none; background:#ffffff08; color:white; }
 .tesplayer-settings .text-button { color:white; text-align:left; padding:7px 0; font-size:12px; }
-.sutro-player:fullscreen,.sutro-player.immersive { width:100%; height:100%; background:#000; }
-.sutro-player.immersive { position:fixed; inset:0; z-index:1000; height:100dvh; width:100vw; }
-.sutro-player:fullscreen .tesplayer-picture,.sutro-player.immersive .tesplayer-picture { width:100%; height:100%; max-height:none; min-height:0; aspect-ratio:auto; }
+/* In full screen only the picture is left of the player's page, or in its place what is wrong. */
+.player-shell:fullscreen,.player-shell.immersive { width:100%; height:100%; min-height:0; background:#000; }
+.player-shell.immersive { position:fixed; inset:0; z-index:1000; height:100dvh; width:100vw; }
+.player-shell:is(:fullscreen,.immersive) > :not(.video-stage,.player-error) { display:none; }
+.player-shell:is(:fullscreen,.immersive) > .player-error { position:absolute; inset:50% auto auto 50%; transform:translate(-50%,-50%); width:max-content; max-width:80%; margin:0; z-index:6; }
+.player-shell:is(:fullscreen,.immersive) .video-stage { flex:1; min-height:0; max-height:none; aspect-ratio:auto; }
+.player-shell:is(:fullscreen,.immersive) .sutro-player { width:100%; height:100%; background:#000; }
+.player-shell:is(:fullscreen,.immersive) .sutro-player .tesplayer-picture { width:100%; height:100%; max-height:none; min-height:0; aspect-ratio:auto; }
 .seek-feedback { position:absolute; top:0; bottom:0; width:38%; z-index:4; display:flex; align-items:center; justify-content:center; color:white; background:#ffffff17; pointer-events:none; animation:seek-ripple .85s ease-out; }
 .seek-feedback.left { left:0; border-radius:0 50% 50% 0; }
 .seek-feedback.right { right:0; border-radius:50% 0 0 50%; }

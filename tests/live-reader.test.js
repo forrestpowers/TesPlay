@@ -161,6 +161,10 @@ test('a list the provider goes on refusing is reported', async (t) => {
   // The engine asks once per segment length; for a while it is only told there is nothing new.
   while (answer.ok && times++ < 20) { await wait(200); answer = await reader.fetch(LIST); }
   assert.equal(answer.status, 502); assert.equal(await answer.text(), '{"error":"no"}');
+  // It asks a few times more before it believes that, and at once: this is not opening the channel afresh.
+  for (let i = 0; i < 3; i++) { await wait(10); assert.equal((await reader.fetch(LIST)).status, 502); }
+  // When the provider has it again, so has the player.
+  state.fault = null; await wait(250); assert.equal((await reader.fetch(LIST)).status, 200);
 });
 
 test('opening the channel again is answered from what is kept', async (t) => {

@@ -52,13 +52,17 @@ async function mount(item = { id: 'fixture', type: 'video', title: 'Playback reg
     './device-preferences': { effectiveCarMode: () => null, writeCarModeOverride() {}, clearCarMode() {}, carModeChannel: item => `${item.connectionId || ''}:${item.type}:${item.id}` },
   };
   const exports = {};
+  class Clock extends Date { static now() { return clock.now; } }
   vm.runInNewContext(code, {
-    exports, crypto: webcrypto, AbortController,
+    exports, crypto: webcrypto, AbortController, Date: Clock,
     require(name) { if (name.endsWith('.css')) return {}; assert.ok(modules[name], `Unexpected dependency ${name}`); return modules[name]; },
     EventSource: class { constructor(url) { this.url = url; this.closed = false; events.push(this); } close() { this.closed = true; } },
+    document: { get fullscreenElement() { return page.shown; }, exitFullscreen: async () => { page.shown = null; page.changed?.(); }, addEventListener(name, run) { if (name === 'fullscreenchange') page.changed = run; }, removeEventListener() { page.changed = null; } },
     window: { addEventListener(name, run) { listeners.set(name, run); }, removeEventListener(name, run) { if (listeners.get(name) === run) listeners.delete(name); }, setInterval: () => 1, clearInterval() {}, setTimeout: (run, ms) => timers.push({ run, ms }), clearTimeout(id) { if (id) timers[id - 1].cancelled = true; } },
   });
-  const props = { item, onClose() {} };
+  const props = { item, onClose() {} }, clock = { now: 1_000_000 };
+  /** Which element the browser shows in full screen, and whom it tells. */
+  const page = { shown: null, changed: null };
   let tree;
   function render() {
     cursor = 0; pending = []; tree = exports.default(props);
@@ -76,7 +80,7 @@ async function mount(item = { id: 'fixture', type: 'video', title: 'Playback reg
   render();
   const player = () => find(tree, node => node.type === TesPlayerStub);
   assert.ok(player(), 'Resolved playback mounts TesPlayer');
-  return { player, calls, events, timers, resolved, looks, asked, listeners, network, props, render, alert: () => find(tree, node => node.props?.role === 'alert') };
+  return { player, calls, events, timers, resolved, looks, asked, listeners, network, props, clock, page, render, find: predicate => find(tree, predicate), alert: () => find(tree, node => node.props?.role === 'alert') };
 }
 
 test('the playing error-clear callback retains the resolved video', async () => {
@@ -115,10 +119,49 @@ test('what was playing is asked for again by itself, less and less often', async
   }
 });
 
-test('what never played keeps its message', async () => {
+const text = value => value == null || typeof value === 'boolean' ? '' : typeof value !== 'object' ? String(value) : Array.isArray(value) ? value.map(text).join('') : text(value.props?.children);
+
+test('what never played keeps its message, unless it was the connection that was missing', async () => {
   const quiet = await mount(channel);
   quiet.player().props.onError('This channel is off the air.'); quiet.render(); await settle(quiet);
-  assert.equal(quiet.timers.length, 0); assert.equal(quiet.looks.length, 0);
+  assert.equal(quiet.timers.length, 0); assert.equal(quiet.looks.length, 1); assert.doesNotMatch(text(quiet.alert()), /keeps trying/);
+  // The next episode begins by itself in a tunnel.
+  quiet.props.item = { ...channel, id: '8' }; quiet.network.there = false; quiet.render(); await settle(quiet);
+  quiet.player().props.onError('There is no connection to your server.'); quiet.render(); await settle(quiet); quiet.render();
+  assert.match(text(quiet.alert()), /TesPlay keeps trying/); assert.equal(quiet.timers.at(-1).ms, 1500);
+  quiet.network.there = true; quiet.timers.at(-1).run(); await settle(quiet); quiet.timers.at(-1).run(); quiet.render(); await settle(quiet);
+  assert.equal(quiet.resolved.length, 3); assert.ok(quiet.player());
+  // Now it is there and the channel is not.
+  quiet.player().props.onError('This channel is off the air.'); quiet.render(); await settle(quiet); quiet.render();
+  assert.equal(quiet.timers.length, 2); assert.doesNotMatch(text(quiet.alert()), /keeps trying/);
+});
+
+test('a server that stays away is looked for less often after a while, and not for ever', async () => {
+  const lost = async () => { const f = await mount({ ...channel, type: 'movie' }); f.player().props.onPlaying(); f.network.there = false; f.player().props.onError('There is no connection to your server.'); f.render(); await settle(f); return f; };
+  const look = async f => { const timer = f.timers.at(-1); if (timer.used) return null; timer.used = true; timer.run(); await settle(f); f.render(); return timer.ms; };
+  const f = await lost(), waits = [];
+  // A car that sleeps for hours in between has not used up its looks.
+  for (let i = 0; i < 700; i++) { if (i === 100) f.clock.now += 8 * 3600_000; waits.push(await look(f)); }
+  assert.deepEqual([waits.filter(ms => ms === 1500).length, waits.filter(ms => ms === 30_000).length], [599, 101]); assert.match(text(f.alert()), /TesPlay keeps trying/);
+  f.network.there = true; assert.equal(await look(f), 30_000); assert.equal(await look(f), 0); await settle(f);
+  assert.equal(f.resolved.length, 2); assert.ok(f.player());
+  // Nobody expects it to begin by itself the next morning, and it does not say so either.
+  const g = await lost(); let looks = 0; while (await look(g) !== null) looks++;
+  assert.equal(looks, 799); assert.equal(g.resolved.length, 1); assert.doesNotMatch(text(g.alert()), /keeps trying/);
+  g.network.there = true; g.listeners.get('online')(); g.render(); await settle(g); assert.ok(g.player(), 'the device says that it is online again');
+});
+
+test('a film that fails at the same place each time is given up, however long it takes to', async () => {
+  const f = await mount({ ...channel, type: 'movie' }), fail = async place => {
+    f.player().props.onPlaying(); f.render(); f.clock.now += 61_000; f.player().props.onProgress(place, 5400, 'playing');
+    f.player().props.onError('The connection was lost.'); f.render(); await settle(f);
+    const timer = f.timers.at(-1); if (timer.used) return null;
+    timer.used = true; timer.run(); f.render(); await settle(f); return timer.ms / 1000;
+  };
+  // Trouble at one place after another is new each time.
+  for (const place of [600, 700, 800]) assert.equal(await fail(place), 3);
+  const waits = []; for (let i = 0; i < 12; i++) { const ms = await fail(801); if (ms === null) break; waits.push(ms); }
+  assert.deepEqual(waits, [5, 10, 20, 30, 30, 60, 60]); assert.doesNotMatch(text(f.alert()), /keeps trying/);
 });
 
 test('without a connection the server is looked for, and asked at once when it is back', async () => {
@@ -146,6 +189,39 @@ test('a film goes on where it stopped, not where the last jump went', async () =
   f.player().props.onError('The connection was lost.'); f.render(); await settle(f);
   f.timers.at(-1).run(); f.render(); await settle(f);
   assert.equal(f.asked[2].vodStart, 745); assert.equal(f.player().props.resume, 745);
+});
+
+test('the next title does not begin where a jump in the one before should have gone', async () => {
+  const f = await mount({ ...channel, type: 'movie' });
+  f.player().props.onPlaying(); f.player().props.onVodSeek(2600); f.render(); await settle(f);
+  f.player().props.onError('The transcoder is off.'); f.render(); await settle(f);
+  f.props.item = { ...channel, type: 'movie', id: '8' }; f.render(); await settle(f);
+  assert.equal(f.asked.at(-1).vodStart, 0); assert.equal(f.player().props.resume, 0);
+});
+
+test('full screen stays while a title is opened again, and for the next one', async () => {
+  const f = await mount({ ...channel, type: 'movie' }), shell = () => f.find(node => /^player-shell/.test(node.props?.className || ''));
+  const element = { requestFullscreen: async () => { f.page.shown = element; f.page.changed(); } }; shell().props.ref.current = element;
+  assert.equal(f.player().props.fullscreen, false);
+  f.player().props.onFullscreen(); f.render(); await settle(f); assert.equal(f.player().props.fullscreen, true); assert.equal(f.player().props.immersive, false);
+  f.player().props.onVodSeek(600); f.render(); await settle(f); assert.equal(f.player().props.fullscreen, true); assert.equal(f.page.shown, element);
+  f.props.item = { ...channel, type: 'movie', id: '8' }; f.render(); await settle(f); assert.equal(f.player().props.fullscreen, true);
+  f.player().props.onFullscreen(); f.render(); await settle(f); assert.equal(f.player().props.fullscreen, false); assert.equal(f.page.shown, null);
+  // A browser that has no full screen, or refuses it to a phone's command: the page fills the window instead.
+  element.requestFullscreen = async () => { throw new Error('refused'); };
+  f.player().props.onFullscreen(); await settle(f); f.render(); assert.match(shell().props.className, /immersive/); assert.equal(f.player().props.fullscreen, true);
+  f.player().props.onVodSeek(700); f.render(); await settle(f); assert.match(shell().props.className, /immersive/); assert.equal(f.player().props.immersive, true);
+  // The Escape key leaves it before it closes the player.
+  let closed = 0; f.props.onClose = () => { closed++; }; f.render(); const dialog = () => f.find(node => node.type === 'dialog');
+  dialog().props.onCancel({ preventDefault() {} }); f.render(); assert.equal(closed, 0); assert.doesNotMatch(shell().props.className, /immersive/);
+  dialog().props.onCancel({ preventDefault() { assert.fail('closes'); } }); assert.equal(closed, 1);
+});
+
+test('a title that is opened again keeps what the player remembers of it', async () => {
+  const f = await mount({ ...channel, type: 'movie' }), { kept } = f.player().props;
+  kept.current = { item: 'c:movie:7', muted: true };
+  f.player().props.onPlaying(); f.player().props.onVodSeek(600); f.render(); await settle(f);
+  assert.equal(f.resolved.length, 2); assert.equal(f.player().props.kept.current.muted, true);
 });
 
 test('choosing another channel never opens the old stream once more', async () => {

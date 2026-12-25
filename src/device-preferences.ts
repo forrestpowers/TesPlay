@@ -33,9 +33,12 @@ export function effectiveCarMode(channel: string, accountDefault?: CarModeDefaul
 export function carModeChannel(item: { connectionId?: string; type: string; id: string }): string {
   return `${item.connectionId || ''}:${item.type}:${item.id}`;
 }
+/** Chosen since the page was opened. A browser may store nothing (private browsing). */
+const chosen = new Map<string, boolean>();
 export function readDevicePreference(key: string): boolean {
-  try { return localStorage.getItem(key) === '1'; } catch { return false; }
+  try { return chosen.get(key) ?? localStorage.getItem(key) === '1'; } catch { return false; }
 }
 export function writeDevicePreference(key: string, value: boolean): void {
-  try { if (value) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch { /* Private browsing: keep the in-memory value. */ }
+  chosen.set(key, value);
+  try { if (value) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch { /* Private browsing. */ }
 }

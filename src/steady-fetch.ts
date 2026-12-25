@@ -15,11 +15,15 @@ export const STEADY_TIMES = {
   retry: [300, 700, 1500, 2000],
   /** Nothing arriving for this long, while it is waited for: ask again from there. */
   silence: 6000,
-  /** How long the first answer may take. A provider can be slow to begin. */
-  answer: 20000,
+  /** How long the first answer may take. A provider can be slow to begin: the second time it gets twice as long. */
+  answer: 18000,
   /** After a break it is the connection: a request made during a gap may wait much longer than the gap lasts. */
   again: [5000, 5000, 5000, 10000, 20000],
-  /** The engine gives up on a request after a minute; it is told before that. So long a server may go on refusing, too. */
+  /**
+   * The engine gives up on a request after a minute; it is told before that. So long a server may go
+   * on refusing, too, or answering without a byte of the file: some files have a place where the
+   * provider sends nothing, or closes.
+   */
   giveUp: 45000,
   /** A conversion is given up after this long with nothing left to hand to the engine, which would otherwise read it from its beginning again. */
   starved: 25000,
@@ -43,23 +47,38 @@ function moment(ms: number, signal: AbortSignal) {
 /** Which version of which file an answer is from. */
 const versionOf = (response: Response, total: string) => [total, response.headers.get('x-csp-representation-id'), response.headers.get('etag')].join('\n');
 
+/** A read that stops up to this many bytes before another one stops at the same place: what was under way is lost with a connection. */
+const NEAR = 1024 * 1024;
+
 /** A fetch for parts of files on the TesPlay server. `closing` ends whatever is still being read. */
 export function steadyFetch(network: typeof fetch = tesPlayFetch, closing?: AbortSignal, times = STEADY_TIMES, now: () => number = () => performance.now()): typeof fetch {
+  /**
+   * For each file, the place where the server answers without bringing a read any further, by refusing or
+   * without a byte; since when, and how often. It outlives the read: a player that has waited for too long
+   * begins a new one, and that comes to the same place.
+   */
+  const stuck = new Map<string, { at: number; since: number; answers: number }>();
   return async (input, init) => {
     const headers = new Headers(init?.headers), range = RANGE.exec(headers.get('range') || '');
     if (!range || input instanceof Request || (init?.method && init.method !== 'GET')) return network(input, init);
-    const signals = [closing, init?.signal].filter((item): item is AbortSignal => !!item), signal = AbortSignal.any(signals);
+    /** Ends with the player, with the request, and when what it brings is not read any more. */
+    const left = new AbortController(), signal = AbortSignal.any([left.signal, closing, init?.signal].filter((item): item is AbortSignal => !!item));
     // Under this name the server knows which transfer a new request takes over from: that one may not
     // have noticed yet that its connection is gone, and many providers allow one at a time.
     headers.set('X-TesPlay-Read', crypto.randomUUID());
     /** Failures in a row, and whether it is clear by now that the connection is to blame. */
-    let failures = 0, broken = false, refusedSince = 0;
+    let failures = 0, broken = false;
+    const file = String(input), answered = (at: number) => {
+      let place = stuck.get(file);
+      if (!place || at > place.at || at < place.at - NEAR) stuck.set(file, place = { at, since: now(), answers: 0 });
+      return ++place.answers > 3 && now() - place.since >= times.giveUp;
+    };
 
     const ask = async (at: number) => {
       const own = new AbortController(), silent = new Silence();
-      const timer = setTimeout(() => own.abort(silent), broken ? times.again[Math.min(Math.max(failures, 1), times.again.length) - 1] : times.answer);
+      const timer = setTimeout(() => own.abort(silent), broken ? times.again[Math.min(Math.max(failures, 1), times.again.length) - 1] : times.answer * (failures + 1));
       headers.set('Range', `bytes=${at}-${range[2]}`);
-      try { return { own, response: await network(input, { ...init, headers: new Headers(headers), signal: AbortSignal.any([...signals, own.signal]) }) }; }
+      try { return { own, response: await network(input, { ...init, headers: new Headers(headers), signal: AbortSignal.any([signal, own.signal]) }) }; }
       catch (error) { throw own.signal.aborted && !signal.aborted ? silent : error; }
       finally { clearTimeout(timer); }
     };
@@ -92,13 +111,14 @@ export function steadyFetch(network: typeof fetch = tesPlayFetch, closing?: Abor
       const next = await ask(at), rest = next.response, from = CONTENT_RANGE.exec(rest.headers.get('content-range') || '');
       const drop = () => { next.own.abort(); void rest.body?.cancel().catch(() => {}); };
       if (!rest.ok) {
-        drop(); refusedSince ||= now();
+        drop();
         // Not there any more, or refused all along: that is for the engine, and the viewer, to know.
-        if (rest.status < 500 && ![408, 425, 429].includes(rest.status) || now() - refusedSince >= times.giveUp) throw new Final(`The server answered HTTP ${rest.status}.`);
+        if (rest.status < 500 && ![408, 425, 429].includes(rest.status) || answered(at)) throw new Final(`The server answered HTTP ${rest.status}.`);
         throw interrupted();
       }
+      if (answered(at)) { drop(); throw new Final('Nothing more arrives from this place of the file.'); }
       if (rest.status !== 206 || Number(from?.[1]) !== at || versionOf(rest, from![3]) !== version || !rest.body) { drop(); throw new Final('The file changed while it was being read.'); }
-      refusedSince = 0; own = next.own;
+      own = next.own;
       return rest.body.getReader();
     };
     const body = new ReadableStream<Uint8Array>({
@@ -112,6 +132,7 @@ export function steadyFetch(network: typeof fetch = tesPlayFetch, closing?: Abor
             if (done && at <= last) throw interrupted();
             if (done) return controller.close();
             at += value.length; failures = 0; broken = false;
+            if (at > (stuck.get(file)?.at ?? Infinity) && Number(range[1]) <= stuck.get(file)!.at) stuck.delete(file);
             return controller.enqueue(value);
           } catch (error) {
             // Everything is here; only the end of the answer is missing.
@@ -123,7 +144,7 @@ export function steadyFetch(network: typeof fetch = tesPlayFetch, closing?: Abor
           } finally { clearTimeout(timer); }
         }
       },
-      cancel(reason) { own.abort(reason); return reader?.cancel(reason).catch(() => {}); },
+      cancel(reason) { left.abort(reason); return reader?.cancel(reason).catch(() => {}); },
       // Read only what the reader takes: this must not run ahead of it.
     }, { highWaterMark: 0 });
     const steady = new Response(body, { status: 206, headers: response.headers });
@@ -173,12 +194,13 @@ export type Rest = (from: number, signal: AbortSignal) => Promise<Response>;
  * connection breaks or goes silent the server keeps the conversion for a while, and it is read on from
  * the byte where it stopped. When that is not possible the stream ends as if it were over, after all
  * that has arrived, and the player goes on with a new conversion from there (see conversion-end.ts).
+ * `whole` is called when it was the server that ended it.
  */
-export function readAhead(response: Response, signal: AbortSignal, rest: Rest, times = STEADY_TIMES, limit = AHEAD_BYTES): Response {
+export function readAhead(response: Response, signal: AbortSignal, rest: Rest, whole = () => {}, times = STEADY_TIMES, limit = AHEAD_BYTES): Response {
   if (!response.ok || !response.body) return response;
   const pieces = wholePieces(), held: Uint8Array[] = [], own = new AbortController(), either = AbortSignal.any([signal, own.signal]);
   let source: ReadableStreamDefaultReader<Uint8Array> | null = response.body.getReader();
-  let at = 0, size = 0, over = false, error: unknown;
+  let at = 0, size = 0, over = false, error: unknown, fruitless = 0;
   const waiting = new Set<() => void>();
   const changed = () => { const all = [...waiting]; waiting.clear(); for (const wake of all) wake(); };
   /** Resolves when something was read or taken; false when nothing was for `ms`. */
@@ -197,8 +219,8 @@ export function readAhead(response: Response, signal: AbortSignal, rest: Rest, t
     finally { clearTimeout(timer); }
   };
   /** A reader for the rest, as soon as there is a connection; null when the conversion is over. */
-  const goOn = async () => {
-    for (let failures = 0; !over; failures++) {
+  const goOn = async (failures: number) => {
+    for (; !over; failures++) {
       if (failures) await moment(times.retry[Math.min(failures, times.retry.length) - 1], either);
       const patience = new AbortController(), timer = setTimeout(() => patience.abort(), times.again[Math.min(failures, times.again.length - 1)]);
       try {
@@ -216,13 +238,13 @@ export function readAhead(response: Response, signal: AbortSignal, rest: Rest, t
       if (size >= limit) { await change(); continue; }
       try {
         const { value, done } = await read();
-        if (done) { if (!over) hold(pieces.rest()); break; }
-        at += value.length; hold(pieces.take(value)); changed();
+        if (done) { if (!over) { hold(pieces.rest()); whole(); } break; }
+        at += value.length; fruitless = 0; hold(pieces.take(value)); changed();
       } catch (reason) {
         // Nothing has come yet: that is for the engine to know.
         if (!at) { error = reason; break; }
         void source.cancel().catch(() => {});
-        source = await goOn();
+        source = await goOn(fruitless++);
       }
     }
     over = true; signal.removeEventListener('abort', stop); changed();

@@ -58,6 +58,8 @@ class Feed {
     this.reader = 0; this.turn = 0; this.opening = 0; this.failures = 0; this.closed = false; this.replaced = false;
     /** Why the provider's file cannot be read, once that is certain: its HTTP status, or 0 when it cannot be reached. */
     this.refused = null;
+    /** Whether FFmpeg's latest read broke off before its end. FFmpeg takes that for the end of the film. */
+    this.broken = false;
     if (!excerpt) return;
     this.kept.push(new Run(0)); this.kept[0].add(excerpt.head);
     this.reader = excerpt.head.length;
@@ -145,6 +147,7 @@ class Feed {
     let position = start, chunk = await this.read(position, turn, false);
     if (turn !== this.turn || res.destroyed) return void res.destroy();
     if (!chunk) return void (this.total !== null && start >= this.total ? res.writeHead(416, { "content-range": `bytes */${this.total}` }) : res.writeHead(this.refused >= 400 ? this.refused : 502)).end();
+    this.broken = false;
     const { total } = this, length = this.current?.whole && this.current.response.headers["content-length"], last = Math.min(range?.[2] ? Number(range[2]) : Infinity, (total ?? Infinity) - 1);
     if (total === null) res.writeHead(200, { "content-type": this.type, ...(length ? { "content-length": length } : {}) });
     else res.writeHead(range ? 206 : 200, { "content-type": this.type, "accept-ranges": "bytes", "content-length": last - start + 1, ...(range ? { "content-range": `bytes ${start}-${last}/${total}` } : {}) });
@@ -158,16 +161,19 @@ class Feed {
       chunk = await this.read(position, turn, memory);
     }
     // Only a file of unknown length may simply end here.
-    if (total === null) res.end(); else res.destroy();
+    if (total === null) return void res.end();
+    this.broken = turn === this.turn && !res.destroyed;
+    res.destroy();
   }
   close() { this.closed = true; this.tell(); this.kept = []; return this.drop(); }
 }
 
 /**
- * The relay. `register(url, { excerpt })` resolves `{ url, replaced, refused, release }`: the address
- * for FFmpeg; whether the provider's file turned out not to be the one the excerpt was made of; the
- * provider's answer (0 for none) when it does not let the file be read, otherwise null; and
- * `release()`, which resolves when the job's provider connection is closed.
+ * The relay. `register(url, { excerpt })` resolves `{ url, replaced, refused, broken, release }`: the
+ * address for FFmpeg; whether the provider's file turned out not to be the one the excerpt was made of;
+ * the provider's answer (0 for none) when it does not let the file be read, otherwise null; whether
+ * FFmpeg could not read on to the end of the file; and `release()`, which resolves when the job's
+ * provider connection is closed.
  */
 export function createInputRelay({ request = requestRemote, allowedPrivateHosts = [] } = {}) {
   const jobs = new Map();
@@ -182,7 +188,7 @@ export function createInputRelay({ request = requestRemote, allowedPrivateHosts 
       await ready;
       const id = randomBytes(18).toString("base64url"), feed = new Feed({ url, excerpt, request, allowedPrivateHosts });
       jobs.set(id, feed);
-      return { url: `http://127.0.0.1:${server.address().port}/${id}`, get replaced() { return feed.replaced; }, get refused() { return feed.refused; }, release: () => { jobs.delete(id); return feed.close(); } };
+      return { url: `http://127.0.0.1:${server.address().port}/${id}`, get replaced() { return feed.replaced; }, get refused() { return feed.refused; }, get broken() { return feed.broken; }, release: () => { jobs.delete(id); return feed.close(); } };
     },
     get open() { return jobs.size; },
     close() { for (const feed of jobs.values()) void feed.close(); jobs.clear(); server.close(); server.closeAllConnections(); },

@@ -12,13 +12,17 @@ import EpisodeSelector from "./EpisodeSelector";
 import {resolvePlayback} from "./playback-selection";
 import {decodesDolby} from "./dolby-decoder";
 import { carModeChannel as channelOf, clearCarMode, effectiveCarMode, writeCarModeOverride, type CarModeDefault } from "./device-preferences";
-import TesPlayer from "./TesPlayer";
+import TesPlayer, { type Kept } from "./TesPlayer";
 import { idleRemotePlayback, type RemotePlayback } from "./remote-state";
 /** Seconds until what stopped is asked for again: on the road the connection is often gone for a few minutes. */
 const RETRY_SECONDS = [3, 5, 10, 20, 30, 30, 60, 60];
-/** While the server cannot be reached, how often it is looked for, and for how long. */
-const LOOK_MS = 1500, LOOK_FOR_MS = 15 * 60_000;
-/** After playing this long the next trouble is a new one. */
+/**
+ * While the server cannot be reached it is looked for this often, after a quarter of an hour less often, and
+ * after two hours no more: nobody expects a film to begin by itself the next morning. Looks are counted, not
+ * hours, so that a car that slept goes on where it stopped.
+ */
+const LOOK_MS = 1500, OFTEN_LOOKS = 600, LOOK_SELDOM_MS = 30_000, LOOKS = 800;
+/** After playing this long, and getting this much further, the next trouble is a new one. */
 const WELL_AGAIN_MS = 60_000;
 export default function Player({
   item,
@@ -65,8 +69,9 @@ export default function Player({
     [countdown, setCountdown] = useState<number | null>(null),
     [autoplayCancelled, setAutoplayCancelled] = useState(false),
     [resolveAttempt,setResolveAttempt]=useState(0);
-  // A converted IPTV movie or episode seeks by restarting its conversion at a new position.
-  const [vodStart, setVodStart] = useState<number | null>(null);
+  // A converted IPTV movie or episode seeks by restarting its conversion at a new position. The next title does not begin there.
+  const [jump, setJump] = useState<{ item: string; at: number } | null>(null), jumped = jump?.item === itemId ? jump.at : null;
+  const kept = useRef<Kept | null>(null);
   const convertible = item.providerType === 'xtream' && (item.type === 'movie' || item.type === 'episode');
   // Car mode covers live IPTV channels and Xtream movies and episodes.
   const carModeItem = convertible || (item.type === 'live' && ['xtream','m3u'].includes(item.providerType || ''));
@@ -77,8 +82,18 @@ export default function Player({
     nextCallback = useRef(onNext),
     progressCallback = useRef(onProgress),
     resumeRef = useRef(resume), resumeLoaded=useRef(false);
+  // Full screen is asked for the page around the picture: that stays while a title is opened again, and for the
+  // next episode, and a page may not go back to full screen by itself. Without it the page fills the window.
+  const shell=useRef<HTMLDivElement>(null),[fullscreen,setFullscreen]=useState(false),[immersive,setImmersive]=useState(false),filled=fullscreen||immersive;
+  useEffect(()=>{const changed=()=>setFullscreen(!!shell.current&&document.fullscreenElement===shell.current);document.addEventListener('fullscreenchange',changed);return()=>document.removeEventListener('fullscreenchange',changed);},[]);
+  const toggleFullscreen=()=>{
+    if(immersive)setImmersive(false);
+    else if(document.fullscreenElement)void document.exitFullscreen().catch(()=>{});
+    else if(shell.current?.requestFullscreen)void shell.current.requestFullscreen().catch(()=>setImmersive(true));
+    else setImmersive(true);
+  };
   const remoteReporter=useRef(onRemoteState);remoteReporter.current=onRemoteState;
-  useEffect(()=>{if(loading||error)remoteReporter.current?.({...idleRemotePlayback,phase:error?'error':'loading',fullscreen:remoteOnly,fullscreenLocked:remoteOnly});},[loading,error,remoteOnly]);
+  useEffect(()=>{if(loading||error)remoteReporter.current?.({...idleRemotePlayback,phase:error?'error':'loading',fullscreen:remoteOnly||filled,fullscreenLocked:remoteOnly});},[loading,error,remoteOnly,filled]);
   useEffect(()=>{
     if(remoteOnly && ended && (!next || !autoPlayNext))onClose();
   },[remoteOnly,ended,next,autoPlayNext,onClose]);
@@ -119,7 +134,7 @@ export default function Player({
     const d = dialog.current!;
     return retainPlayerDialog(d);
   }, []);
-  useEffect(()=>{resumeRef.current=settings.startOver?0:resume;resumeLoaded.current=false;setVodStart(null);},[item.id,item.connectionId,item.type,settings.startOver]);
+  useEffect(()=>{resumeRef.current=settings.startOver?0:resume;resumeLoaded.current=false;},[item.id,item.connectionId,item.type,settings.startOver]);
   useEffect(() => {
     const controller = new AbortController();
     let dead = false;
@@ -133,7 +148,7 @@ export default function Player({
       try {
         // Car mode is a per-device choice for live IPTV; the server ignores it without a transcoder.
         const carMode = carModeItem ? effectiveCarMode(carModeChannel, defaultCarMode) : null;
-        const p = await resolvePlayback(item,{...settings,...(carMode?{carMode}:{}),...(convertible?{vodStart:vodStart ?? resumeRef.current ?? 0,dolby:decodesDolby(item)}:{})},controller.signal);
+        const p = await resolvePlayback(item,{...settings,...(carMode?{carMode}:{}),...(convertible?{vodStart:jumped ?? resumeRef.current ?? 0,dolby:decodesDolby(item)}:{})},controller.signal);
         if (!dead&&!resumeLoaded.current) {
           if (settings.startOver) resumeRef.current=0;
           resumeLoaded.current=true;
@@ -152,25 +167,31 @@ export default function Player({
   }, [item.id, item.connectionId, item.playbackUrl, resolveAttempt, settings.audioTrackId, settings.qualityId, settings.subtitleTrackId]);
   // What was playing comes back by itself once the connection does: a channel as it is by then, a film where it stopped.
   // "Try again" stays there for the impatient.
-  const played = useRef<{ item: string; at: number; retries: number } | null>(null);
-  const stopped = !!error && !playback && played.current?.item === itemId;
-  const wellAgain = () => !!played.current?.at && Date.now() - played.current.at > WELL_AGAIN_MS;
-  const keepsTrying = stopped && (wellAgain() || played.current!.retries < RETRY_SECONDS.length);
+  const played = useRef<{ item: string; at: number; retries: number; failedAt?: number } | null>(null);
+  const stopped = !!error && !playback, playing = played.current?.item === itemId ? played.current : null;
+  // A film that fails at the same place each time has not got over it, however long that took.
+  const wellAgain = () => !!playing?.at && Date.now() - playing.at > WELL_AGAIN_MS &&
+    (item.type === 'live' || playing.failedAt === undefined || Math.abs(resumeRef.current - playing.failedAt) * 1000 > WELL_AGAIN_MS);
+  // Whether it goes on trying, once the first look has told: without a connection also what never played.
+  const [trying, setTrying] = useState<{ attempt: number; on: boolean } | null>(null);
+  const keepsTrying = stopped && (trying?.attempt === resolveAttempt ? trying.on : !!playing && (wellAgain() || playing.retries < RETRY_SECONDS.length));
   useEffect(() => {
-    const state = played.current;
-    if (!stopped || !state) return;
-    if (wellAgain()) state.retries = 0;
-    state.at = 0;
-    if (state.retries >= RETRY_SECONDS.length) return;
-    const since = Date.now();
-    let timer = 0, over = false;
-    const again = () => { over = true; state.retries++; setResolveAttempt(n => n + 1); };
+    if (!stopped) return;
+    if (playing) {
+      if (wellAgain()) playing.retries = 0;
+      playing.at = 0; playing.failedAt = resumeRef.current;
+    }
+    let timer = 0, over = false, looks = 0;
+    const again = () => { over = true; if (playing) playing.retries++; setResolveAttempt(n => n + 1); };
     // Without a connection there is nothing to ask for, and once it is back no reason to wait.
     const look = async (gone = false) => {
       const there = await reachable();
       if (over) return;
-      if (there) timer = window.setTimeout(again, gone ? 0 : RETRY_SECONDS[state.retries] * 1000);
-      else if (Date.now() - since < LOOK_FOR_MS) timer = window.setTimeout(() => void look(true), LOOK_MS);
+      const on = there ? gone || !!playing && playing.retries < RETRY_SECONDS.length : ++looks < LOOKS;
+      setTrying(last => last?.attempt === resolveAttempt && last.on === on ? last : { attempt: resolveAttempt, on });
+      if (!on) return;
+      if (there) timer = window.setTimeout(again, gone ? 0 : RETRY_SECONDS[playing!.retries] * 1000);
+      else timer = window.setTimeout(() => void look(true), looks < OFTEN_LOOKS ? LOOK_MS : LOOK_SELDOM_MS);
     };
     void look();
     window.addEventListener('online', again, { once: true });
@@ -181,9 +202,9 @@ export default function Player({
       ref={dialog}
       className={`player-modal ${remoteOnly?"rear-player":""}`}
       aria-label={`Playing ${item.title}`}
-      onCancel={event=>{if(remoteOnly)event.preventDefault();else onClose();}}
+      onCancel={event=>{if(remoteOnly||filled)event.preventDefault();if(filled)toggleFullscreen();else if(!remoteOnly)onClose();}}
     >
-      <div className="player-shell">
+      <div ref={shell} className={`player-shell ${immersive?"immersive":""}`}>
         {!remoteOnly && <header className="player-header">
           <div>
             <span className="small-caps">{item.source}</span>
@@ -210,11 +231,13 @@ export default function Player({
               key={itemId}
               playback={playback}
               item={item}
-              resume={vodStart ?? resumeRef.current}
+              resume={jumped ?? resumeRef.current}
+              kept={kept}
+              fullscreen={filled} immersive={immersive} onFullscreen={toggleFullscreen}
               getAudioContext={getAudioContext}
               autoStart={true}
               onRetry={()=>setResolveAttempt(n=>n+1)}
-              onVodSeek={seconds=>{const at=Math.max(0,seconds);setVodStart(at);resumeRef.current=at;setResolveAttempt(n=>n+1);}}
+              onVodSeek={seconds=>{const at=Math.max(0,seconds);setJump({item:itemId,at});resumeRef.current=at;setResolveAttempt(n=>n+1);}}
               previous={previous} next={next} onNavigate={onNext}
               onProgress={(seconds, duration, state) => {
                 resumeRef.current=seconds;
@@ -223,7 +246,7 @@ export default function Player({
               onPlaying={() => {
                 setEnded(false);
                 // From here on the place to go on from is the one on screen, not where the last jump went.
-                setVodStart(null);
+                setJump(null);
                 if (played.current?.item !== itemId) played.current = { item: itemId, at: 0, retries: 0 };
                 played.current.at ||= Date.now();
               }}

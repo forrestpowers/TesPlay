@@ -23,6 +23,7 @@ const until = async (condition, what) => { for (let i = 0; i < 400; i++) { if (c
 async function fixture(t, { openingWaitMs, conversionWaitMs } = {}) {
   const state = { log: [], open: 0, most: 0, converting: 0, health: { ok: true, excerpts: true }, status: 200, sends: 188 * 40 };
   const provider = await listen(t, async (req, res) => {
+    if (state.refuse > 0) { state.refuse--; return res.writeHead(403).end(); }
     const bytes = FILMS[/(\d+)\.mkv$/.exec(req.url)?.[1]], start = Number(/\d+/.exec(req.headers.range)?.[0]);
     state.most = Math.max(state.most, ++state.open); state.log.push('provider');
     let drained = () => {};
@@ -123,9 +124,16 @@ test('a player whose connection broke goes on with the same conversion, at the b
 });
 
 test('a conversion that waits for its player gives way to whatever the same browser opens next', async (t) => {
-  const { state, base, play } = await fixture(t);
-  const { url } = await play(2, '&start=60'); await (await take(await fetch(base + url), 188)).cancel(); await delay(50);
+  const { state, base, play, conversions } = await fixture(t);
+  const leave = async ({ url }) => { await (await take(await fetch(base + url), 188)).cancel(); await delay(50); assert.equal(state.converting, 1, 'it waits'); };
+  await leave(await play(2, '&start=60'));
   await play(1, '&start=0', { 'x-session': 'two' }); await delay(50); assert.equal(state.converting, 1, 'another browser is another viewer');
+  // The provider goes on counting that connection for a moment. The next film is converted all the same.
+  state.refuse = 1;
+  const next = await play(3, '&start=0');
+  assert.equal(next.streamKind, 'continuous-ts'); assert.equal(state.refuse, 0);
+  await until(() => conversions().length === 2, 'the next conversion'); assert.equal(conversions()[1].converting, 0, 'the one before is over by then');
+  await leave(next);
   await play(1, '&start=0'); await until(() => state.converting === 0, 'the connection is needed');
 });
 

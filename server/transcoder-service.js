@@ -310,6 +310,8 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       clearTimeout(watchdog);
       release();
       if (controller.signal.aborted || res.writableFinished) return;
+      // A film that could not be read to its end does not end like one: TesPlay opens it again from there.
+      if (sent && entry?.broken && res.socket) return res.socket.destroySoon();
       if (sent) return res.end();
       // FFmpeg only sees pipes, so its messages name no provider address or credential.
       log.warn?.(`Car-mode conversion ended (exit ${code ?? error?.code ?? "?"}): ${String(stderr || "").trim().slice(0, 500)}`);

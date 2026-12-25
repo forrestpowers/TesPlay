@@ -96,6 +96,16 @@ test('a conversion that breaks off does not look like the end of the film', asyn
   relay.end(); await until(() => state.closed === 1, 'closed');
 });
 
+test('what is here of a conversion that broke off still reaches its player', async (t) => {
+  const { source, state, ask } = await fixture(t), bytes = film(60);
+  source.write(bytes); await delay(10); source.destroy(new Error('the transcoder is gone')); await until(() => state.read === 1, 'broken off');
+  for (const left of [1000, 5 * PIECE, bytes.length]) {
+    const player = await ask(bytes.length - left), parts = [];
+    const reading = (async () => { for (;;) { const part = await player.take(1); if (!part.length) return; parts.push(part); } })();
+    await assert.rejects(reading, 'not the end of the film'); assert.ok(Buffer.concat(parts).equals(bytes.subarray(bytes.length - left)), `${Buffer.concat(parts).length} of ${left} bytes`);
+  }
+});
+
 test('ending it closes the connection of its player', async (t) => {
   const { source, relay, state, ask } = await fixture(t);
   source.write(film(1));

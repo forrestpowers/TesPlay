@@ -13,6 +13,7 @@ async function upstream(size, limit = 1024 * 1024) {
   const server = http.createServer((req, res) => {
     const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
     log.push(req.headers.range || '(none)');
+    if (log.refuse) { res.writeHead(403).end(); return; }
     if (!match || match[2] === '' || Number(match[2]) - Number(match[1]) + 1 > limit) { res.writeHead(403).end(); return; }
     const start = Number(match[1]);
     if (start >= size) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end(); return; }
@@ -108,4 +109,31 @@ test('a refused link reports itself so remembered stream URLs are dropped', asyn
   const p = await proxy(t, remote, { prefetchBytes: 128 * 1024, onRefused: () => { refused++; } });
   assert.equal((await p.fetch('bytes=0-')).status, 502);
   assert.equal(refused, 2, 'both the prefetch and the read saw HTTP 403');
+});
+
+test('an address that has worked and is refused from then on is reported as gone, a passing refusal is not', async t => {
+  const remote = await upstream(512 * 1024), p = await proxy(t, remote, { onRefused() {} }), ask = async () => (await p.fetch('bytes=1000-1999')).status;
+  t.after(remote.close);
+  let later = 0; const { now } = Date; t.mock.method(Date, 'now', () => now() + later);
+  // Never served before: the player asks as often as it does for any other trouble.
+  remote.log.refuse = true; assert.equal(await ask(), 502); later += 5000; assert.equal(await ask(), 502);
+  remote.log.refuse = false; assert.equal(await ask(), 206);
+  remote.log.refuse = true; assert.equal(await ask(), 502); later += 2000; assert.equal(await ask(), 502);
+  remote.log.refuse = false; assert.equal(await ask(), 206);
+  remote.log.refuse = true; later += 5000; assert.equal(await ask(), 502); later += 3500; assert.equal(await ask(), 410);
+});
+
+test('a viewer who leaves while the answer waits for them leaves nothing running', async t => {
+  const remote = await upstream(24 * 1024 * 1024), running = new Set(), { setInterval: start, clearInterval: stop } = globalThis;
+  t.after(remote.close);
+  t.mock.method(globalThis, 'setInterval', (...asked) => { const timer = start(...asked); running.add(timer); return timer; });
+  t.mock.method(globalThis, 'clearInterval', timer => { running.delete(timer); stop(timer); });
+  const p = await proxy(t, remote);
+  const until = async (count) => { for (let i = 0; i < 300 && running.size !== count; i++) await new Promise(resolve => setTimeout(resolve, 10)); assert.equal(running.size, count); };
+  for (let i = 0; i < 3; i++) {
+    const reader = (await p.fetch('bytes=0-')).body.getReader();
+    await reader.read(); let asked; do { asked = remote.log.length; await new Promise(resolve => setTimeout(resolve, 100)); } while (remote.log.length > asked);
+    assert.ok(asked < 24, 'the answer waits'); await until(1);
+    await reader.cancel(); await until(0); remote.log.length = 0;
+  }
 });

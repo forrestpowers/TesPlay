@@ -244,14 +244,14 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     },
   };
   const replaying = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; }, files.fetch);
-  let converting = false;
+  let converting = false, conversionWhole = false;
   const fetchForEngine: typeof fetch = async (input, init) => {
     if (live?.answers(input, init)) return live.fetch(input, init);
     if (playback.compatibility !== 'vod') return replaying(input, init);
     // After a failure the engine would read the whole conversion again, from its beginning.
     if (converting && elsewhere?.()) return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
-    converting = true;
-    return readAhead(await replaying(input, init), signal, (from, signal) => tesPlayFetch(input, { credentials: 'same-origin', headers: { 'X-TesPlay-From': String(from) }, signal }));
+    converting = true; conversionWhole = false;
+    return readAhead(await replaying(input, init), signal, (from, signal) => tesPlayFetch(input, { credentials: 'same-origin', headers: { 'X-TesPlay-From': String(from) }, signal }), () => { conversionWhole = true; });
   };
-  return { session: current, services, fetch: fetchForEngine, createInput: files.createInput, readsAtOnce: files.readsAtOnce, get compatibilityFailure() { return compatibilityFailure; } };
+  return { session: current, services, fetch: fetchForEngine, createInput: files.createInput, readsAtOnce: files.readsAtOnce, get compatibilityFailure() { return compatibilityFailure; }, get conversionWhole() { return conversionWhole; } };
 }

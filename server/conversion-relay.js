@@ -12,6 +12,7 @@ const KEEP_BYTES = 24 * 1024 * 1024;
 const AHEAD_BYTES = 2 * 1024 * 1024;
 /** How long it waits for a player that is gone. Meanwhile it holds a connection to the provider. */
 const WAIT_MS = 60_000;
+const BREAK_MS = 500;
 
 /**
  * Relays `source`. `attach(from, res)` gives `res` the conversion from byte `from` on, in place of the
@@ -40,8 +41,12 @@ export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES
     while (res && sent < last && !res.writableNeedDrain) { const chunk = at(sent); sent += chunk.length; res.write(chunk); }
     while (chunks.length && first + chunks[0].length <= sent - keep) first += chunks.shift().length;
     if (!over && source.isPaused() && last - sent <= ahead / 2) source.resume();
-    // Broken off, it must not look like the end of the film.
-    if (res && over && sent === last) { if (broken) res.destroy(); else res.end(); }
+    if (!res || !over || sent < last) return;
+    if (!broken) return res.end();
+    // Broken off, it must not look like the end of the film. When a connection breaks, a browser forgets what has
+    // arrived and was not read yet: the break comes a moment after the last bytes.
+    const open = res;
+    open.write("", () => setTimeout(() => open.destroy(), BREAK_MS).unref());
   };
   const finish = (failed) => {
     if (over || gone) return;
