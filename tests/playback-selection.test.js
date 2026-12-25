@@ -117,6 +117,34 @@ test('sound that nothing here decodes is not chosen; Dolby sound is when this br
   await assert.rejects(request(plain,lifetime.signal),/live IPTV channels only/);
 });
 
+test('subtitles that come separately are fetched once, kept for every skip, and their refusal is not taken for the video\'s',async t=>{
+  const {recentMediaError}=await import(apiUrl),oldFetch=globalThis.fetch,oldLocation=globalThis.location,asked=[],released=[];let refused=true;
+  globalThis.location={origin:'https://tesplay.test',href:'https://tesplay.test/'};
+  t.after(()=>{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;});
+  globalThis.fetch=async(input,init)=>{
+    const {pathname,search}=new URL(String(input),location.href);
+    if(init?.method==='DELETE'){released.push(pathname);return Response.json({ok:true});}
+    asked.push(pathname+search);
+    return search==='?track=2'&&refused?Response.json({error:'YouTube did not send these subtitles.'},{status:502}):Response.json({text:`WEBVTT for ${search}`});
+  };
+  const lifetime=new AbortController();t.after(()=>lifetime.abort());
+  const track=(id,language,automatic)=>({id,language,label:id,...(automatic?{automatic}:{})}),tracks=[track('Arabic','ar'),track('English by machine','en',true),track('Dutch','nl'),track('English','en')];
+  const playback={type:'video',url:'/api/media/picture',audioUrl:'/api/media/sound',streamKind:'dual-input',subtitles:{url:'/api/media/subs',tracks},defaults:{audioLanguage:null,subtitleLanguage:'nl',subtitlesEnabled:true,qualityId:'auto'}};
+  const adapter=await createTesPlayAdapter(playback,{id:'abcdefghijk',type:'video',source:'YouTube'},lifetime.signal),{subtitles}=adapter.session;
+  assert.deepEqual(subtitles.map(({id})=>id).slice(0,1),['Dutch'],'the viewer\'s own language first');assert.deepEqual(new Set(subtitles.map(({id})=>id)),new Set(tracks.map(({id})=>id)));
+  assert.deepEqual(asked,[],'nothing is asked for before subtitles are chosen');
+  assert.deepEqual(['Dutch','another',null].map(id=>adapter.comesSeparately(id)),[true,false,false]);
+  // As the engine reads them, at the start and at each skip.
+  const read=id=>adapter.fetch(new URL(subtitles.find(track=>track.id===id).url,location.href).href,{signal:lifetime.signal}).then(answer=>answer.text());
+  await adapter.readSubtitles('English');
+  assert.deepEqual(await Promise.all([read('English'),read('English')]),['WEBVTT for ?track=3','WEBVTT for ?track=3']);assert.deepEqual(asked,['/api/media/subs?track=3']);
+  await assert.rejects(adapter.readSubtitles('Dutch'),/YouTube did not send these subtitles/);
+  assert.equal(recentMediaError(),null,'the video itself is well');
+  refused=false;await adapter.readSubtitles('Dutch');assert.equal(await read('Dutch'),'WEBVTT for ?track=2');assert.equal(asked.length,3,'asked again after the refusal');
+  lifetime.abort();await new Promise(resolve=>setTimeout(resolve));
+  assert.deepEqual(released.sort(),['/api/media/picture','/api/media/sound','/api/media/subs'],'one release for all subtitles');
+});
+
 test('the engine\'s first read of a live playlist is answered from the read the adapter just made, once',async t=>{
   const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
   globalThis.location={origin:'https://tesplay.test',href:'https://tesplay.test/'};

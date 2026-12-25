@@ -1,5 +1,6 @@
 import { plainText, mediaDate } from "./text.js";
 import { createYouTubeResolver } from "./youtube.js";
+import { readSubtitles } from "./youtube-subtitles.js";
 import { createInnertubeService, registerInnertubeRoutes, youtubeHeight, YOUTUBE_HEIGHTS } from "./youtube-innertube.js";
 import { createSabrBridge } from "./youtube-sabr.js";
 import { createProviderCache, pacer, plausible } from "./provider-cache.js";
@@ -541,7 +542,13 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         // The opening bytes are fetched right away, while this answer travels to the player.
         ...(resolved.via && !resource.hls ? { chunkBytes: 4 * 1024 * 1024, prefetchBytes, onRefused: () => innertube?.forget?.(c, videoId) } : {}),
       });
+    // One link for all of a video's subtitles; YouTube is asked for those the viewer chooses.
+    const subtitles = resolved.subtitles?.length ? { subtitles: {
+      url: media.register(req, c, { kind: "subtitles", subtitles: resolved.subtitles.map((track) => ({ read: () => (dependencies.readSubtitles || readSubtitles)(track) })) }),
+      tracks: resolved.subtitles.map(({ id, label, language, automatic }) => ({ id, label, language, ...(automatic ? { automatic } : {}) })),
+    } } : {};
     return {
+      youtubeId: videoId, ...subtitles,
       url: register(resolved.video, 2 * 1024 * 1024),
       ...(resolved.audio ? { audioUrl: register(resolved.audio, 512 * 1024) } : {}),
       type: resolved.video.hls ? "hls" : "video",

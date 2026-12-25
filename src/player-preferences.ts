@@ -21,6 +21,18 @@ export function preferredSubtitleTrack<T extends LanguageChoice>(tracks: T[], pr
   return preferences.subtitleLanguage ? preferredLanguageTrack(tracks, preferences.subtitleLanguage) : tracks.find(track => track.default) || tracks[0];
 }
 
+/**
+ * A video can have a hundred subtitle tracks. First come the languages somebody reads, then the one
+ * that is spoken, then the rest by name; of a language, the uploader's own before the automatic ones.
+ */
+export function arrangeSubtitles<T extends { label: string; language: string; automatic?: boolean }>(tracks: T[], languages: readonly (string | null | undefined)[]): T[] {
+  const spoken = tracks.find(track => track.automatic)?.language;
+  const order = [...languages, spoken].map(language => normalizeLanguage(language) || null);
+  const place = (track: T) => { const at = order.indexOf(normalizeLanguage(track.language)); return at < 0 ? order.length : at; };
+  const other = (track: T) => Number(!languages.includes(track.language)), made = (track: T) => Number(!!track.automatic);
+  return [...tracks].sort((a, b) => place(a) - place(b) || made(a) - made(b) || other(a) - other(b) || a.label.localeCompare(b.label));
+}
+
 export function preferredQuality(choices: { id: string; label?: string | null; height?: number | null }[], preferred: PlayerPreferences['qualityId']) {
   if (preferred === 'auto') return 'auto';
   const exact = choices.find(choice => choice.id === preferred);

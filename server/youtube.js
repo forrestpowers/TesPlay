@@ -1,10 +1,13 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { providerError, validateRemoteUrl } from './media.js';
+import { subtitleTracks } from './youtube-subtitles.js';
 const execute = promisify(execFile);
 // Full metadata can include millions of fragment entries for long videos. Print
 // only the selected stream fields, retaining all inputs used by validation below.
-const streamTemplate = '{"info":%(.{id,is_live,live_status,has_drm,url,vcodec,acodec,protocol,http_headers})j,"formats":%(requested_formats.:.{url,vcodec,acodec,protocol,http_headers,has_drm})j}';
+const streamTemplate = '{"info":%(.{id,is_live,live_status,has_drm,url,vcodec,acodec,protocol,http_headers})j,"formats":%(requested_formats.:.{url,vcodec,acodec,protocol,http_headers,has_drm})j,"subtitles":%(subtitles|null)j,"automatic":%(automatic_captions|null)j}';
+/** yt-dlp lists every track in each of seven formats, and the automatic one in every language YouTube translates to. */
+const listedSubtitles = ({ subtitles, automatic }) => [subtitles, automatic].flatMap(tracks => Object.values(tracks || {})).map(formats => formats?.[0]);
 
 export function validateYouTubeId(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(value)) throw providerError('Enter a valid YouTube video ID.', 400);
@@ -23,7 +26,8 @@ export function normalizeYouTube(info, expectedId) {
   const video = selected.find((format) => format.vcodec && format.vcodec !== 'none');
   if (!video) throw providerError('YouTube did not return a playable video stream.', 422);
   const sound = selected.find((format) => format !== video && format.vcodec === 'none' && (format.acodec !== 'none'));
-  return { video: endpoint(video), audio: sound ? endpoint(sound) : null, isLive: info.is_live === true };
+  const isLive = info.is_live === true;
+  return { video: endpoint(video), audio: sound ? endpoint(sound) : null, isLive, subtitles: isLive ? [] : subtitleTracks(info.subtitles) };
 }
 
 /** Resolve metadata and stream URLs only; no video files or account cookies are downloaded. */
@@ -43,7 +47,7 @@ export function createYouTubeResolver({ binary = process.env.YT_DLP_PATH || 'yt-
         if (!response.ok) throw providerError(response.status === 429 ? 'YouTube is preparing another video. Try again in a moment.' : 'YouTube could not prepare this video. Try another video or update the resolver.', response.status === 429 ? 429 : 502);
         const resolved = await response.json();
         // Revalidate the internal resolver response before issuing any media proxy URLs.
-        return normalizeYouTube({ id, is_live: resolved.isLive, requested_formats: [
+        return normalizeYouTube({ id, is_live: resolved.isLive, subtitles: resolved.subtitles?.map?.(track => ({ url: track?.url, name: track?.label })), requested_formats: [
           { ...resolved.video, http_headers: resolved.video?.headers, protocol: resolved.video?.hls ? 'm3u8_native' : 'https', vcodec: 'avc1', acodec: resolved.audio ? 'none' : 'mp4a' },
           ...(resolved.audio ? [{ ...resolved.audio, http_headers: resolved.audio.headers, acodec: 'mp4a', vcodec: 'none' }] : []),
         ] }, id);
@@ -64,7 +68,7 @@ export function createYouTubeResolver({ binary = process.env.YT_DLP_PATH || 'yt-
         '--', `https://www.youtube.com/watch?v=${id}`,
       ], { timeout: 90000, maxBuffer: 8 * 1024 * 1024, signal, windowsHide: true });
       const compact = JSON.parse(stdout);
-      return normalizeYouTube({ ...compact.info, requested_formats: compact.formats }, id);
+      return normalizeYouTube({ ...compact.info, requested_formats: compact.formats, subtitles: listedSubtitles(compact) }, id);
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       if (error.status) throw error;

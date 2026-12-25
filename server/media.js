@@ -683,6 +683,12 @@ export function createMediaService(ctx) {
     if(connection && item.access && ctx.assertAccess) ctx.assertAccess(req,connection,item.access);
     return {item, connection};
   }
+  /** One of a video's subtitles, read once for as long as its viewer has the video open. */
+  const subtitleText = (item, index) => {
+    const track = item.subtitles[/^\d{1,3}$/.test(index) ? Number(index) : -1];
+    if (!track) throw providerError("These subtitles are not available.", 404);
+    return track.text ??= track.read().catch((error) => { track.text = null; throw error; });
+  };
   async function handler(req, res, next) {
     const controller = new AbortController();
     let item, held;
@@ -726,6 +732,7 @@ export function createMediaService(ctx) {
       if (item.manifest && item.manifest.expires > Date.now())
         return res.type("application/vnd.apple.mpegurl").send(item.manifest.text);
       const currentHeaders = item.headers;
+      if (item.subtitles) return res.json({ text: await subtitleText(item, req.query.track) });
       if (item.spool) return spoolProxy(req, res, item, controller);
       if (item.live) return liveProxy(req, res, item, controller);
       // Somebody else has the account's stream by now: asking for this one again would end theirs.

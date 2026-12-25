@@ -105,6 +105,10 @@ export type Playback = {
   audioUrl?: string;
   isLive?: boolean;
   settings?: PlaybackSettings;
+  /** Subtitles that come separately from the video, one link for all of them. */
+  subtitles?: { url: string; tracks: { id: string; label: string; language: string; automatic?: boolean }[] };
+  /** YouTube: the video, unless it is live. */
+  youtubeId?: string;
   /** YouTube: the H.264 sizes this video offers (`upTo` when the server could not list them). */
   youtubeQualities?: YouTubeQuality[];
   /** YouTube: the size asked for; absent for the automatic choice. */

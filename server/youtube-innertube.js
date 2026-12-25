@@ -12,6 +12,7 @@ import { providerError, validateRemoteUrl } from './media.js';
 import { plainText } from './text.js';
 import { createLiveSession } from './youtube-live.js';
 import { createAnswerCache, gather, interleave, newestFirst } from './youtube-pages.js';
+import { needsToken, subtitleTracks } from './youtube-subtitles.js';
 import { allowLargeResponseHeaders } from './fetch-limits.js';
 
 // Google's documented endpoints for a client you create yourself ("TVs and Limited Input devices").
@@ -844,8 +845,13 @@ export function createInnertubeService({
     });
     // A failed start reaches the player through the spooled files, as before.
     const selection = await session.selection?.catch(() => null);
-    return { sabr: session, video: { spool: session.video }, audio: { spool: session.audio }, isLive: false, via: 'innertube-sabr', title: text(info.basic_info?.title),
+    return { sabr: session, video: { spool: session.video }, audio: { spool: session.audio }, isLive: false, via: 'innertube-sabr', title: text(info.basic_info?.title), subtitles: subtitlesOf(yt, info, videoId),
       ...(selection?.selected?.video ? { picture: describe(selection.selected.video) } : {}), qualities: selection?.qualities || [] };
+  }
+  /** The subtitles that came with a video's streams. One that needs a proof-of-origin token takes it once it is chosen. */
+  function subtitlesOf(yt, info, videoId) {
+    return subtitleTracks((info.captions?.caption_tracks || []).map(track => ({ url: track.base_url, name: text(track.name) })))
+      .map(track => needsToken(track) ? { ...track, token: async () => ({ pot: await poToken(videoId), potc: '1', c: yt.session?.context?.client?.clientName }) } : track);
   }
   /** A live session over the H.264 and AAC segment URLs of a live player response, or null without them. */
   async function liveStreams(yt, info, videoId, height) {
@@ -950,7 +956,7 @@ export function createInnertubeService({
         // signed-in TV client's URLs serve any range; checking them only delays the first frame.
         const usable = attempt.client === 'TV' || (await Promise.all([video, audio].map(stream => probe(stream.url, chosen.video === stream ? chosen.video.content_length : chosen.audio.content_length)))).every(Boolean);
         if (!usable) { lastReason = `${attempt.client}: videoplayback refused a mid-file range (proof-of-origin token required)`; continue; }
-        return { video, audio, isLive: false, via: attempt.via, title: text(info.basic_info?.title), picture: describe(chosen.video), qualities: chosen.qualities };
+        return { video, audio, isLive: false, via: attempt.via, title: text(info.basic_info?.title), picture: describe(chosen.video), qualities: chosen.qualities, subtitles: subtitlesOf(yt, info, videoId) };
       } catch (error) {
         if (signal?.aborted) throw signal.reason;
         if (error?.status === 409 && attempt.client === 'TV') { lastReason = 'TV: not signed in'; continue; }

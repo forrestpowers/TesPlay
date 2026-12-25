@@ -4,8 +4,8 @@ import type { MediaItem, Playback } from './types';
 import { discoverAudioTracks, playbackPath } from './playback-selection';
 import { filmPictures } from './film-beginnings';
 import { keepFiles } from './kept-files';
-import { defaultPlayerPreferences, preferredLanguageTrack, preferredQuality } from './player-preferences';
-import { api, tesPlayFetch, AccessSessionExpiredError } from './api';
+import { arrangeSubtitles, defaultPlayerPreferences, preferredLanguageTrack, preferredQuality } from './player-preferences';
+import { api, clearMediaError, tesPlayFetch, AccessSessionExpiredError } from './api';
 import { LiveReader } from './live-reader';
 import { liveTickets } from './live-start';
 import { readAhead, steadyFetch } from './steady-fetch';
@@ -102,6 +102,10 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   // Car mode already delivers AAC, so it never needs audio conversion as well.
   let audioRemuxed = playback.compatibility === 'audio' || playback.compatibility === 'video';
   let compatibilityFailure: string | undefined;
+  // Subtitles that come separately. The engine reads them again at each start and skip, and waits for that: it is
+  // given an address that only stands for what is kept here, and nothing before that has arrived.
+  const subtitleFiles: { id: string; address: string; path: string; text?: Promise<string> }[] = [];
+  const subtitleFile = (trackId?: string | null) => subtitleFiles.find(file => file.id === trackId);
   // The media playlist `prepare` read last, for the engine's first read of it (see replayingFetch).
   let startPlaylist: PlaylistRead | undefined;
   // What kind of picture a channel sends, and whether there is one to begin with, read from its first bytes. A film
@@ -125,7 +129,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   // Sound that nothing here decodes is neither chosen nor offered, unless the file has no other.
   const playable = (tracks: MediaTrack[]) => { const heard = tracks.filter(track => !(dolby ? ['dts','truehd'] : ['dts','truehd','ac3','eac3']).includes(track.codec)); return heard.length ? heard : tracks; };
   async function prepare(p: Playback, qualityId = 'auto', operationSignal = signal, audioId = selectedAudio, useDefaults = false): Promise<PlaybackSession> {
-    for (const raw of [p.url, p.audioUrl]) {
+    for (const raw of [p.url, p.audioUrl, p.subtitles?.url]) {
       if (!raw) continue;
       const url = readableUrl(raw);
       if (url.origin === location.origin && /^\/api\/media\/[A-Za-z0-9_-]+$/.test(url.pathname))
@@ -142,6 +146,14 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     let qualities: QualityRendition[] = [];
     let tracks: MediaTrack[] = [];
     const subtitles:SubtitleTrack[] = [];
+    if (p.subtitles) {
+      const { pathname } = readableUrl(p.subtitles.url), { tracks } = p.subtitles;
+      for (const track of arrangeSubtitles(tracks, [playback.defaults?.subtitleLanguage, ...navigator.languages])) {
+        const number = tracks.indexOf(track), address = `${pathname}-${number}`;
+        if (!subtitleFile(track.id)) subtitleFiles.push({ id: track.id, address, path: `${pathname.slice(4)}?track=${number}` });
+        subtitles.push({ id: track.id, label: track.label, language: track.language, format: 'webvtt', origin: 'external', deliveryFormat: 'webvtt', url: address, default: false, forced: false });
+      }
+    }
     if (p.type === 'hls') {
       // Sent along with the address when the server could read it by then; it is there for one start only.
       p.liveStart = undefined;
@@ -286,7 +298,17 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   };
   const replaying = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; }, files.fetch);
   let converting = false, conversionWhole = false, channelBrokeOff = false;
+  /** Fetches subtitles that come separately, once. */
+  const readSubtitles = async (trackId: string) => {
+    const file = subtitleFile(trackId);
+    if (!file) return '';
+    file.text ??= api<{ text: string }>(file.path, undefined, undefined, signal).then(answer => answer.text);
+    // The server's explanation is about these, not about the video.
+    try { return await file.text; } catch (reason) { file.text = undefined; clearMediaError(); throw reason; }
+  };
   const fetchForEngine: typeof fetch = async (input, init) => {
+    const separate = subtitleFiles.length && typeof input === 'string' && subtitleFiles.find(file => new URL(file.address, location.href).href === input);
+    if (separate) return new Response(await readSubtitles(separate.id), { headers: { 'Content-Type': 'text/vtt' } });
     if (live?.answers(input, init)) return looking(await live.fetch(input, init));
     // A channel that comes as one long answer, converted for this screen, has no end: something broke it off then.
     if (current.isLive && current.streamKind === 'continuous-ts') { channelBrokeOff = false; return passing(looking(await replaying(input, init)), { over: () => { channelBrokeOff = true; } }); }
@@ -298,5 +320,5 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   };
   // A film that is played as it is may have no picture to begin with but its first. The engine waits while it is opened anew.
   const createPacketSink = ['movie', 'episode'].includes(item.type) && !playback.compatibility ? filmPictures(async seconds => { if (cannotShow?.(NO_BEGINNING, seconds)) await closing(signal); }) : undefined;
-  return { session: current, services, fetch: fetchForEngine, createInput: files.createInput, createPacketSink, readsAtOnce: files.readsAtOnce, get compatibilityFailure() { return compatibilityFailure; }, get conversionWhole() { return conversionWhole; }, get channelBrokeOff() { return channelBrokeOff; } };
+  return { session: current, services, fetch: fetchForEngine, readSubtitles, comesSeparately: (trackId: string | null) => !!subtitleFile(trackId), createInput: files.createInput, createPacketSink, readsAtOnce: files.readsAtOnce, get compatibilityFailure() { return compatibilityFailure; }, get conversionWhole() { return conversionWhole; }, get channelBrokeOff() { return channelBrokeOff; } };
 }

@@ -1,6 +1,6 @@
 import { remotePlayback, type RemotePlayback } from './remote-state';
 import {playbackBufferLimits} from './playback-buffer-limits';
-import { api, arrival, clearMediaError, recentMediaError } from './api';
+import { api, arrival, clearMediaError, errorMessage, recentMediaError } from './api';
 import SutroIcon from "./SutroIcon";
 import LiveIndicator from "./LiveIndicator";
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
@@ -45,7 +45,7 @@ function browserCapabilities() {
   }
   return capabilityProbe;
 }
-type Notice = { text: string; until: number };
+type Notice = { text: string; until: number; /** What it is about, for that to take it away again. */ about?: 'subtitles' };
 // What the player last changed on its own, shown for a few seconds after the stream reopens.
 let adaptNotice: Notice & { item: string } | null = null;
 // Automatic YouTube sizes go no smaller than this.
@@ -54,9 +54,9 @@ const SMALLEST_AUTO_HEIGHT = 360;
 const sizeLabel = (size: Pick<YouTubeQuality, 'fps'> & { height: number | null }) => `${size.height}p${size.fps > 31 ? '60' : ''}`;
 /**
  * What stays with a title that is opened again, by itself or because a converted film was jumped in: the
- * sound as the viewer set it, and where a conversion of it ended (see conversion-end.ts).
+ * sound and subtitles as the viewer set them, and where a conversion of it ended (see conversion-end.ts).
  */
-export type Kept = { item: string; volume: number; muted: boolean; audioTrackId: string | null; endedAt: number | null };
+export type Kept = { item: string; volume: number; muted: boolean; audioTrackId: string | null; endedAt: number | null; /** Absent until the viewer chooses, null for none. */ subtitleTrackId?: string | null };
 export default function TesPlayer({ playback, item, resume, kept, fullscreen = false, immersive = false, onFullscreen, onRetry, onVodSeek, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
   playback: Playback; item: MediaItem; resume: number; kept: RefObject<Kept | null>; onRetry:(again?:boolean)=>void;
   /** Full screen belongs to the page around the player; `immersive` is the page's own, for browsers without it. */
@@ -144,6 +144,27 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
   const subtitlePreferences=useRef<PlayerPreferences>(defaultPlayerPreferences);
   // Closed captions are switched on by themselves when subtitles are on, until the viewer picks something in the menu.
   const subtitlesChosen=useRef(false);
+  // What was picked for this title, by menu or phone: a track, or null for none.
+  const picked=useRef(kept.current?.item===itemKey(item)?kept.current.subtitleTrackId:undefined);
+  const subtitleTurn=useRef(0);
+  /**
+   * Shows a subtitle track, or none. One that comes separately is fetched first, beside the video: that plays on
+   * meanwhile, and also when the subtitles cannot be had.
+   */
+  const showSubtitles=async(trackId:string|null)=>{
+    const turn=++subtitleTurn.current,adapter=adapterRef.current,player=engine.current;
+    setNotice(shown=>shown?.about==='subtitles'?null:shown);
+    try{
+      if(trackId&&adapter?.comesSeparately(trackId))await adapter.readSubtitles(trackId);
+      if(turn!==subtitleTurn.current||player!==engine.current)return false;
+      await player?.dispatch({type:'select-subtitle-track',trackId});
+      return true;
+    }catch(reason){
+      if(turn!==subtitleTurn.current||player!==engine.current)return false;
+      if(trackId&&adapter?.comesSeparately(trackId))setNotice({text:errorMessage(reason),until:Date.now()+6000,about:'subtitles'});else error(reason);
+      return false;
+    }
+  };
   const [scrub, setScrub] = useState<number | null>(null);
   const surface=useRef<HTMLDivElement>(null);
   const controls=useRef<HTMLDivElement>(null);
@@ -175,8 +196,8 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
       if ((event as CustomEvent).detail.command !== 'captions') return;
       const state=engine.current?.getSnapshot();
       if (state?.subtitleTracks.length) {
-        const trackId=state.selectedSubtitleTrackId ? null : state.subtitleTracks[0].id;
-        void engine.current?.dispatch({type:'select-subtitle-track',trackId}).catch(error);
+        const trackId=state.selectedSubtitleTrackId ? null : (preferredSubtitleTrack(state.subtitleTracks,{...subtitlePreferences.current,subtitlesEnabled:true}) || state.subtitleTracks[0]).id;
+        picked.current=trackId;void showSubtitles(trackId);
       }
     };
     window.addEventListener('aperture:remote',remote);
@@ -230,6 +251,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     const quiet = window.setTimeout(() => { if (!adapterRef.current && !controller.signal.aborted && options.current.item.type === 'live') setMessage('Nothing has come from this channel yet. It may be off the air.'); }, 8000);
     const resumeAt = options.current.resume;
     let captionsWanted = false, captionsSeenAt: number | undefined;
+    const subtitleTurnBefore = subtitleTurn.current;
     // Dolby sound that cannot be decoded here after all: the title opens again where it is, converted by the server as it always was.
     const withoutDolby = () => {
       if (controller.signal.aborted) return;
@@ -285,7 +307,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
         adapterReady.catch(() => { /* Reported below, after the checks that come first. */ });
         const [capabilities,preferences] = await Promise.all([browserCapabilities(),playback.defaults || api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).catch(()=>subtitlePreferences.current)]);
         subtitlePreferences.current=preferences;
-        captionsWanted = preferences.subtitlesEnabled && playback.settings?.subtitleTrackId !== 'off';
+        captionsWanted = preferences.subtitlesEnabled && playback.settings?.subtitleTrackId !== 'off' && picked.current !== null;
         if (controller.signal.aborted) return;
         if (!capabilities.canvas2d || (playback.type !== 'audio' && !capabilities.webCodecs.videoDecoder)) throw new Error('Canvas playback is unavailable.');
         const adapter = await adapterReady;
@@ -324,7 +346,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
             if (state.phase === 'playing') { didPlay = true; setFailed(false); if (lastSavedPhase !== 'playing') {didComplete=false;playing.current();save();} reportError.current(''); }
             if (state.phase === 'playing' || state.phase === 'paused') {
               rested = state.phase === 'paused';
-              kept.current = { item: itemKey(options.current.item), volume: state.volume, muted: state.muted, audioTrackId: state.selectedAudioTrackId, endedAt: kept.current?.endedAt ?? null };
+              kept.current = { item: itemKey(options.current.item), volume: state.volume, muted: state.muted, audioTrackId: state.selectedAudioTrackId, endedAt: kept.current?.endedAt ?? null, subtitleTrackId: picked.current };
             }
             if (state.phase === 'paused' && lastSavedPhase !== 'paused') save();
             lastSavedPhase = state.phase;
@@ -345,9 +367,17 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
           await active.dispatch({ type: 'set-volume', volume: before.volume }); await active.dispatch({ type: 'set-muted', muted: before.muted });
           if (controller.signal.aborted) return;
         }
+        const tracks = adapter.session.subtitles, preset = playback.settings?.subtitleTrackId;
+        const subtitles = picked.current !== undefined ? tracks.find(track => track.id === picked.current)?.id ?? null
+          : preset && preset !== 'default' ? tracks.find(track => track.id === preset)?.id ?? null
+          : preferredSubtitleTrack(tracks, preferences)?.id ?? null;
+        // Those are fetched meanwhile, and shown once they are here.
+        const separate = adapter.comesSeparately(subtitles);
+        if (separate) adapter.readSubtitles(subtitles!).catch(() => { /* Said when they are to be shown. */ });
         // A live channel always joins at its live edge: a position saved earlier means nothing in a new live stream.
-        await active.load({ session: adapter.session, resumePositionSeconds: adapter.session.isLive || vod ? null : resumeAt || null, autoplay: autoStart, startAtLiveEdge: adapter.session.isLive, preferredQualityId: adapter.session.selectedQualityId ?? null, preferredAudioTrackId: adapter.session.selectedAudioTrackId ?? null, preferredSubtitleTrackId: playback.settings?.subtitleTrackId && playback.settings.subtitleTrackId !== 'default' ? playback.settings.subtitleTrackId==='off'?null:adapter.session.subtitles.find(t=>t.id===playback.settings?.subtitleTrackId)?.id||null : preferredSubtitleTrack(adapter.session.subtitles,preferences)?.id || null, signedAvOffsetMs: 0 }, controller.signal);
+        await active.load({ session: adapter.session, resumePositionSeconds: adapter.session.isLive || vod ? null : resumeAt || null, autoplay: autoStart, startAtLiveEdge: adapter.session.isLive, preferredQualityId: adapter.session.selectedQualityId ?? null, preferredAudioTrackId: adapter.session.selectedAudioTrackId ?? null, preferredSubtitleTrackId: separate ? null : subtitles, signedAvOffsetMs: 0 }, controller.signal);
         if (!controller.signal.aborted) { setBusy(false); if(active.getSnapshot().phase!=='playing')setMessage(INITIAL_MESSAGE); }
+        if (separate && !controller.signal.aborted && subtitleTurn.current === subtitleTurnBefore) void showSubtitles(subtitles);
       } catch (reason) { if (!controller.signal.aborted) error(reason); }
     });
     setupQueue.current = task.catch(() => {});
@@ -436,7 +466,8 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
   const chooseSubtitle=async(trackId:string|null)=>{
     const track=snapshot?.subtitleTracks.find(s=>s.id===trackId);setSubtitleMenu(false);subtitlesChosen.current=true;
     const channel=captionChannel(trackId);if(channel)writeCaptionChannel(channel);
-    try{await engine.current?.dispatch({type:'select-subtitle-track',trackId});}catch(reason){error(reason);return;}
+    if(!await showSubtitles(trackId))return;
+    picked.current=trackId;
     // Kept on the server for the next title. When that fails for want of a connection, this one plays on.
     const value={subtitleLanguage:track?.language||subtitlePreferences.current.subtitleLanguage,subtitlesEnabled:!!trackId};
     try{subtitlePreferences.current=await api<PlayerPreferences>('/player/preferences',value,'PATCH');}catch{subtitlePreferences.current={...subtitlePreferences.current,...value};}
