@@ -6,7 +6,7 @@ import {
   LoaderCircle,
   SkipForward,
 } from "lucide-react";
-import { ApiError, STREAM_TAKEN, errorMessage, reachable } from "./api";
+import { ApiError, STREAM_TAKEN, errorMessage, reachable, unanswered } from "./api";
 import type { MediaItem, Playback, PlaybackSettings } from "./types";
 import EpisodeSelector from "./EpisodeSelector";
 import {resolvePlayback} from "./playback-selection";
@@ -72,7 +72,21 @@ export default function Player({
     [autoplayCancelled, setAutoplayCancelled] = useState(false),
     [resolveAttempt,setResolveAttempt]=useState(0);
   // Whether the player goes on by itself or somebody has asked for it.
-  const byItself = useRef(false), openAgain = (again = false) => { byItself.current = again; setResolveAttempt(n => n + 1); };
+  const byItself = useRef(false), openAgain = (again = false) => { byItself.current = again; if (!again) broken.current.item = ''; setResolveAttempt(n => n + 1); };
+  // The connection broke before a channel had begun, which leaves nothing to go on from: it is opened again at once,
+  // and once more when the server answers. After that something else is the matter.
+  const broken = useRef({ item: '', attempt: 0, times: 0 });
+  /** Takes note of such a break, and tells whether the channel is being opened again already. */
+  const brokeOff = () => {
+    const { item: before, attempt, times } = broken.current;
+    if (item.type !== 'live') return false;
+    // One break can be reported twice.
+    if (before === itemId && attempt === resolveAttempt) return times === 1;
+    broken.current = { item: itemId, attempt: resolveAttempt, times: before === itemId ? times + 1 : 1 };
+    if (broken.current.times > 1) return false;
+    openAgain(true);
+    return true;
+  };
   // A converted IPTV movie or episode seeks by restarting its conversion at a new position. The next title does not begin there.
   const [jump, setJump] = useState<{ item: string; at: number } | null>(null), jumped = jump?.item === itemId ? jump.at : null;
   const kept = useRef<Kept | null>(null);
@@ -161,7 +175,7 @@ export default function Player({
         }
         if (!dead) { setPlayback(p); setLoading(false); }
       } catch (e) {
-        if (!dead) {
+        if (!dead && !(unanswered(e) && brokeOff())) {
           setError(errorMessage(e)); setTaken(e instanceof ApiError && e.code === STREAM_TAKEN);
           setLoading(false);
         }
@@ -201,7 +215,8 @@ export default function Player({
       if (there) timer = window.setTimeout(again, gone ? 0 : RETRY_SECONDS[playing!.retries] * 1000);
       else timer = window.setTimeout(() => void look(true), looks < OFTEN_LOOKS ? LOOK_MS : LOOK_SELDOM_MS);
     };
-    void look();
+    const { item: before, attempt, times } = broken.current;
+    void look(before === itemId && attempt === resolveAttempt && times === 2);
     window.addEventListener('online', again, { once: true });
     return () => { over = true; window.clearTimeout(timer); window.removeEventListener('online', again); };
   }, [stopped]);
@@ -256,11 +271,12 @@ export default function Player({
                 // From here on the place to go on from is the one on screen, not where the last jump went.
                 setJump(null);
                 if (played.current?.item !== itemId) played.current = { item: itemId, at: 0, retries: 0 };
-                played.current.at ||= Date.now();
+                played.current.at ||= Date.now(); broken.current.item = '';
                 if (playback.compatibility === 'video') carModePlays(carModeChannel);
               }}
               onEnded={() => setEnded(true)}
-              onError={(message,taken=false)=>{
+              onError={(message,taken=false,broke=false)=>{
+                if(broke&&brokeOff())return true;
                 setError(message); setTaken(taken);
                 // TesPlayer clears its error when playing; keep that successful stream mounted.
                 if(!message)return;

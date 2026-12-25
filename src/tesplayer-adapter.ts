@@ -10,7 +10,8 @@ import { liveTickets } from './live-start';
 import { readAhead, steadyFetch } from './steady-fetch';
 
 const attributes = (line: string) => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g)].map((m) => [m[1], m[2] ?? m[3]]));
-export class TesPlaySourceError extends Error {}
+/** `broke`: nobody answered, which may be different a moment later. */
+export class TesPlaySourceError extends Error { constructor(message: string, readonly broke = false) { super(message); } }
 const readableUrl = (raw: string, base = location.href) => {
   const url = new URL(raw, base);
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('This media address is unsupported.');
@@ -20,7 +21,7 @@ async function playlist(raw: string, signal: AbortSignal) {
   const url = readableUrl(raw);
   let response: Response;
   try { response = await tesPlayFetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]), credentials: url.origin === location.origin ? 'same-origin' : 'omit', referrerPolicy: 'no-referrer' }); }
-  catch (error) { if (signal.aborted) throw error; if (error instanceof AccessSessionExpiredError) throw new TesPlaySourceError(error.message); throw new TesPlaySourceError('The stream playlist could not be reached. Check the provider connection and reopen this title.'); }
+  catch (error) { if (signal.aborted) throw error; if (error instanceof AccessSessionExpiredError) throw new TesPlaySourceError(error.message); throw new TesPlaySourceError('The stream playlist could not be reached. Check the provider connection and reopen this title.', true); }
   if (!response.ok) throw new TesPlaySourceError(`The stream playlist could not load (HTTP ${response.status}). Reopen the title or check its connection.`);
   const text = await readBoundedText(response, MAX_HLS_PLAYLIST_BYTES, "Stream playlist");
   if (!text.trimStart().startsWith('#EXTM3U')) throw new TesPlaySourceError('The source did not return a valid stream playlist. Sign in again if your session expired, then reopen this title.');

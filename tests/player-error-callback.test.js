@@ -14,7 +14,7 @@ const code = ts.transpileModule(readFileSync(new URL('../src/Player.tsx', import
 // Exercise the actual parent component's JSX and callbacks with controlled
 // browser effects. TesPlayer reports onError('') when it enters playing.
 async function mount(item = { id: 'fixture', type: 'video', title: 'Playback regression', source: 'Local' }) {
-  const slots = [], calls = [], events = [], timers = [], resolved = [], looks = [], asked = [], listeners = new Map(), network = { there: true, taken: false };
+  const slots = [], calls = [], events = [], timers = [], resolved = [], looks = [], asked = [], listeners = new Map(), network = { there: true, taken: false, silent: 0 };
   let cursor = 0, pending = [];
   function slot(create) { const index = cursor++; return slots[index] ??= create(); }
   const hooks = {
@@ -40,11 +40,11 @@ async function mount(item = { id: 'fixture', type: 'video', title: 'Playback reg
     './playback-audio': { getPlaybackAudio() {} },
     './retain-player-dialog': { retainPlayerDialog: () => () => {} },
     './api': {
-      ApiError, STREAM_TAKEN: 'stream-taken', errorMessage: error => error.message,
+      ApiError, STREAM_TAKEN: 'stream-taken', errorMessage: error => error.message, unanswered: error => error instanceof TypeError,
       async reachable() { looks.push(network.there); return network.there; },
       async api(path, body) { calls.push({ path, body }); return {}; },
     },
-    './playback-selection': { async resolvePlayback(title, settings) { resolved.push(title.id); asked.push(settings); if (network.taken) throw new ApiError('Another screen started watching.', 409, 'stream-taken'); return { url: '/api/media/fixture', type: 'video' }; } },
+    './playback-selection': { async resolvePlayback(title, settings) { resolved.push(title.id); asked.push(settings); if (network.silent-- > 0) throw new TypeError('Failed to fetch'); if (network.taken) throw new ApiError('Another screen started watching.', 409, 'stream-taken'); return { url: '/api/media/fixture', type: 'video' }; } },
     './dolby-decoder': { decodesDolby: () => false },
     './TesPlayer': { default: TesPlayerStub },
     './EpisodeSelector': { default: () => null },
@@ -134,6 +134,25 @@ test('what never played keeps its message, unless it was the connection that was
   // Now it is there and the channel is not.
   quiet.player().props.onError('This channel is off the air.'); quiet.render(); await settle(quiet); quiet.render();
   assert.equal(quiet.timers.length, 2); assert.doesNotMatch(text(quiet.alert()), /keeps trying/);
+});
+
+test('a channel whose connection broke before it began is opened again at once, and once more when the server answers', async () => {
+  const f = await mount(channel), next = async () => { f.render(); await settle(f); f.render(); };
+  const broke = async () => { const { onError } = f.player().props, own = [onError('Playback load failed.', undefined, true), onError('Playback load failed.', undefined, true)]; await next(); assert.equal(own[0], own[1], 'one break, however often it is reported'); return !!own[0]; };
+  assert.equal(await broke(), true); assert.equal(f.alert(), null); assert.ok(f.player()); assert.deepEqual(f.asked.map(({ again }) => again), [false, true]);
+  // Again: now it is said, and the server is waited for.
+  f.network.there = false; assert.equal(await broke(), false); assert.match(text(f.alert()), /TesPlay keeps trying/); assert.equal(f.timers.at(-1).ms, 1500);
+  f.network.there = true; f.timers.at(-1).run(); await settle(f); assert.equal(f.timers.at(-1).ms, 0); f.timers.at(-1).run(); await next();
+  assert.ok(f.player()); assert.equal(f.asked.length, 3); const { length } = f.timers;
+  // Three times is not the connection. The button begins anew, and so does a channel that has played.
+  assert.equal(await broke(), false); assert.equal(f.timers.length, length); assert.doesNotMatch(text(f.alert()), /keeps trying/);
+  f.find(node => node.type === 'button' && text(node) === 'Try again').props.onClick({}); await next(); assert.equal(await broke(), true); assert.equal(f.alert(), null);
+  f.player().props.onPlaying(); assert.equal(await broke(), true); assert.equal(f.asked.length, 6);
+  // The question where the channel is got no answer: the same.
+  f.props.item = { ...channel, id: '8' }; f.network.silent = 1; await next(); await next(); assert.equal(f.alert(), null); assert.ok(f.player()); assert.equal(f.asked.length, 8);
+  // An error of the channel itself is said at once, and so is a film's.
+  f.props.item = { ...channel, id: '9' }; await next(); f.player().props.onError('This channel is off the air.', undefined, false); await next(); assert.equal(f.asked.length, 9); assert.ok(f.alert());
+  f.props.item = { ...channel, type: 'movie' }; await next(); assert.equal(await broke(), false); assert.equal(f.asked.length, 10); assert.ok(f.alert());
 });
 
 test('a stream that somebody else on the account has now is not taken back, unless someone asks for it here', async () => {

@@ -93,8 +93,9 @@ export async function answerOf<T>(res: Response): Promise<T> {
 }
 /** What browsers say of a request that nobody answered. */
 const UNANSWERED = /^(?:Failed to fetch|Load failed|NetworkError\b)/;
+export const unanswered = (error: unknown) => error instanceof TypeError && UNANSWERED.test(error.message);
 export function errorMessage(error: unknown) {
-  if (error instanceof TypeError && UNANSWERED.test(error.message)) return "There is no connection to your server.";
+  if (unanswered(error)) return "There is no connection to your server.";
   return error instanceof Error
     ? error.message
     : "Something went wrong. Please try again.";

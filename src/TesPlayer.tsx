@@ -63,7 +63,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
   onRemoteState?: (state:RemotePlayback)=>void;
   remoteOnly?: boolean;
   previous?:MediaItem; next?:MediaItem; onNavigate?:(item:MediaItem)=>void;
-  onProgress: (seconds: number, duration: number, state?:"playing"|"paused"|"stopped") => void; onEnded: () => void; onPlaying: () => void; onError: (message: string, taken?: boolean) => void;
+  onProgress: (seconds: number, duration: number, state?:"playing"|"paused"|"stopped") => void; onEnded: () => void; onPlaying: () => void; /** `broke`: the connection broke before the first picture. The page answers whether it opens the title again already. */ onError: (message: string, taken?: boolean, broke?: boolean) => boolean | void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<PlayerEngine | null>(null);
@@ -194,7 +194,10 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     const said = recentMediaError(), told = said?.taken || ['DEMUX_FAILED','NETWORK_TIMEOUT','NETWORK_FAILED','RECOVERY_EXHAUSTED'].includes(typed?.code || '') ? said : null;
     const text = told ? `${told.message.replace(/\.?$/, '.')}${told.taken ? '' : playback.compatibility === 'video' ? ' Try again, or play the native stream.' : ' Reopen this title or try another stream.'}`
       : reason instanceof TesPlaySourceError ? reason.message : unavailable ? 'This browser does not support TesPlayer canvas playback. Use an updated browser with WebCodecs enabled.' : unsupported && ['RECOVERY_EXHAUSTED','DEMUX_FAILED','DECODE_FAILED'].includes(typed?.code || '') ? `${unsupported} Try another channel.` : typed?.code ? `Playback could not continue (${typed.code}${reason instanceof Error && reason.message ? `: ${reason.message}` : ''}). Reopen this title or try another stream.` : 'This source could not play. Check its connection and browser codec support, then try again.';
-    setMessage(text); setFailed(true); setBusy(false); reportError.current(text, told?.taken);
+    // The connection broke in the first moments of a channel: what came of it cannot be continued, and the page opens it again.
+    const broke = reason instanceof TesPlaySourceError ? reason.broke : !said && !unsupported && typed?.code === 'DEMUX_FAILED' && !latest.current?.diagnostics.renderedFrames;
+    if (reportError.current(text, told?.taken, broke)) return;
+    setMessage(text); setFailed(true); setBusy(false);
   };
   useEffect(() => {
     const controller = new AbortController();
