@@ -92,7 +92,11 @@ export function createProgramGuide({ ask, store, now = Date.now, saveMs = 1000 }
       if (!seen.found && seen.asked.length >= SAMPLES) await Promise.allSettled(seen.asked);
       if (!seen.found && seen.asked.length >= SAMPLES) return [];
       const asking = kept(c, own, streamId, limit).then(({ programs }) => { if (programs.length) seen.found = true; return programs; });
-      if (!seen.found) seen.asked.push(asking);
+      if (!seen.found) {
+        seen.asked.push(asking);
+        // An outage says nothing about what the provider has.
+        asking.catch(() => { seen.asked = seen.asked.filter((other) => other !== asking); });
+      }
       return asking;
     }
     return (await kept(c, own, streamId, limit)).programs;

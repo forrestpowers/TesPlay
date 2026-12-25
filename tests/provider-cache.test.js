@@ -102,3 +102,26 @@ test('failed initial catalog flights are removed so a later request can retry', 
   assert.deepEqual((await settled).map(result => result.status), ['rejected', 'rejected']);
   assert.deepEqual(await cache.catalogCached(connection, 'playlist', async () => ['recovered']), ['recovered']);
 });
+
+test('whoever presses Refresh gets an answer of their own, not the one the background is about to give up', async () => {
+  const saved = new Map(), cache = createProviderCache({
+    readProviderCatalog: (_id, resource) => saved.get(resource), writeProviderCatalog: (_id, resource, _print, value) => { saved.set(resource, value); },
+  }), connection = {id: 'fixture', config: {url: 'https://iptv.example/list.m3u'}};
+  const ask = (value, unasked, gate) => cache.catalogCached(connection, 'playlist', async () => { await gate; if (value instanceof Error) throw value; return value; }, true, unasked ? () => false : null);
+  await ask(['day 1']);
+  for (const [background, day] of [[['short'], 'day 2'], [new Error('someone started watching'), 'day 3']]) {
+    let release; const gate = new Promise(resolve => { release = resolve; });
+    const unasked = ask(background, true, gate).catch(error => error.message), pressed = ask([day]), twice = ask([day]);
+    release();
+    assert.deepEqual(await unasked, background instanceof Error ? 'someone started watching' : [`day ${day.at(-1) - 1}`]);
+    assert.deepEqual(await Promise.all([pressed, twice]), [[day], [day]]);
+  }
+});
+
+test('an answer saved before the category selection stopped counting as a change has an age too', () => {
+  const times = new Map(), cache = createProviderCache({ readProviderCatalogTime: (_id, _resource, fingerprint) => times.get(fingerprint) });
+  const connection = {id: 'fixture', config: {url: 'https://iptv.example/list.m3u', loadedCategories: ['live:News']}};
+  assert.equal(cache.cachedAt(connection, 'playlist'), undefined);
+  times.set(cache.cacheKey(connection), 1000);
+  assert.equal(cache.cachedAt(connection, 'playlist'), 1000);
+});

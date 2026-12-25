@@ -17,20 +17,25 @@ const FEW = 200;
  */
 export function createCatalogRefresh({ lists, busy = () => false, stop = busy, tidy, hours = 12, firstMs = 2 * MINUTE, gapMs = 20_000, now = Date.now }) {
   // Providers that failed and lists with odd answers: left alone until a time, longer each time.
-  const failed = new Map(), odd = new Map(), replaced = new Map();
+  const failed = new Map(), odd = new Map(), replaced = new Map(), tried = new Map();
+  /** A list is as old as its last answer or attempt, so one that keeps failing does not stay the first in line. */
+  const lastSeen = (list) => Math.max(list.storedAt, tried.get(list.id) ?? 0);
   let timer = null, controller = null, closed = false;
   const resting = (list) => failed.get(list.provider)?.until > now() || odd.get(list.id)?.until > now();
 
-  /** The same short answer three times over hours is not trouble: the list has become short. */
+  /**
+   * The same short answer three times over hours is not trouble: the list has become short. Next to
+   * nothing is never believed unasked: that is how some providers answer an account that has run out.
+   */
   const believe = (id) => (items, stored) => {
     const before = odd.get(id), times = before && Math.abs(before.items - items) <= before.items * 0.05 ? before.times + 1 : 1;
-    odd.set(id, { items, times, until: now() + 2 ** (times - 1) * HOUR });
-    return times >= 3 && (items > 0 || stored < FEW);
+    odd.set(id, { items, times, until: now() + Math.min(12, 2 ** (times - 1)) * HOUR });
+    return times >= 3 && (items * 10 >= stored || stored < FEW);
   };
   /** One step: at most one list. Returns how long to wait before the next. */
   async function step() {
     if (busy()) return MINUTE;
-    const waiting = lists().filter((list) => list.storedAt + hours * HOUR <= now() && !resting(list)).sort((a, b) => a.storedAt - b.storedAt);
+    const waiting = lists().filter((list) => list.storedAt + hours * HOUR <= now() && !resting(list)).sort((a, b) => lastSeen(a) - lastSeen(b));
     const list = waiting[0], started = now();
     if (list) {
       const { signal } = controller = new AbortController();
@@ -44,6 +49,7 @@ export function createCatalogRefresh({ lists, busy = () => false, stop = busy, t
         if (outcome === "replaced" && !replaced.has(list.group)) replaced.set(list.group, { since: now(), join: list.join });
       } catch {
         if (signal.aborted) return MINUTE;
+        tried.set(list.id, now());
         const times = (failed.get(list.provider)?.times || 0) + 1;
         failed.set(list.provider, { times, until: now() + Math.min(6 * HOUR, 10 * MINUTE * 2 ** (times - 1)) });
       } finally { clearInterval(watch); controller = null; }

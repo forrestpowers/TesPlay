@@ -41,6 +41,14 @@ test('channels listed without a guide are not asked for, once a few of them turn
   assert.equal(other.asked.length, 40); assert.deepEqual(found.map((x) => x.length), Array.from({ length: 40 }, (_, n) => n % 2));
 });
 
+test('an outage does not pass for a provider without a guide', async () => {
+  let down = true; const { guide, asked } = setup({ answer: (id, programs) => { if (down) throw new Error('down'); return programs(`Show ${id}`); } });
+  const first = await Promise.allSettled(Array.from({ length: 10 }, (_, n) => guide.programs(c, String(n), null, 12)));
+  assert.ok(first.every((one) => one.status === 'rejected')); assert.equal(asked.length, 10);
+  down = false;
+  assert.equal((await Promise.all(Array.from({ length: 30 }, (_, n) => guide.programs(c, String(n), null, 12)))).filter((programs) => programs.length).length, 30);
+});
+
 test('where the shared guide is empty a channel is asked for itself, until that proves useless', async () => {
   // Channel 1 of each guide has nothing; the others do: the provider keeps them apart.
   const apart = setup({ answer: (id, programs) => (id.endsWith('1') ? [] : programs(`Show ${id}`)) });

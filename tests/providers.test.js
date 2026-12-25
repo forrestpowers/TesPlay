@@ -804,6 +804,18 @@ test('the guide view gets many channels in one request, cached, with failures ke
   assert.equal((await f.request(`/api/epg/guide?connectionId=${id}&ids=1,x`)).status,400);
   assert.equal((await f.request(`/api/epg/guide?connectionId=${id}&ids=${Array.from({length:41},(_,i)=>i+1).join(',')}`)).status,400);
 });
+test('the guide of one channel begins with what is on, and does not fetch the channel list for it',async t=>{
+  const asked=[];
+  const f=await fixture(t,{remoteData:async input=>{
+    const action=new URL(input).searchParams.get('action');asked.push(action);
+    if(action!=='get_short_epg')return [];
+    const now=Math.floor(Date.now()/1000);
+    return {epg_listings:Array.from({length:12},(_,i)=>({title:`Hour ${i-3}`,start_timestamp:String(now+(i-3)*3600-60),stop_timestamp:String(now+(i-2)*3600-60)}))};
+  }});
+  const id=f.add('xtream',{url:'https://iptv.example',username:'user',password:'secret'});
+  const {programs}=await(await f.request(`/api/epg?connectionId=${id}&itemId=7`)).json();
+  assert.deepEqual([programs[0].title,programs.length],['Hour 0',9]);assert.deepEqual(asked,['get_short_epg']);
+});
 test('the guide view leaves out channels outside the categories shared with an account',async t=>{
   const f=await fixture(t,{remoteData:async input=>{
     const u=new URL(input),action=u.searchParams.get('action');

@@ -319,7 +319,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         response.statusCode === 401 || response.statusCode === 403 ? 400 : 502,
       );
     }
-    return { stream: response, maxBytes: LISTING_MAX_BYTES, ...(response.headers?.["content-encoding"] ? { plain: () => xtreamListing(c, action, params, signal, false) } : {}) };
+    return { stream: response, maxBytes: LISTING_MAX_BYTES, ...(gzip && response.headers?.["content-encoding"] ? { plain: () => xtreamListing(c, action, params, signal, false) } : {}) };
   }
   async function readPlaylist(c, signal) {
     return parseM3U(
@@ -862,8 +862,13 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     route(async (req, res) => {
       const c = connection(req, req.query.connectionId, "xtream");
       await ensureXtream(req,c,"live",req.query.itemId);
-      const id = numeric(req.query.itemId), index = await xtreamIndex(c, "live").catch(() => null);
-      res.json({ programs: await guide.programs(c, id, index?.guideOf(id), 30) });
+      const id = numeric(req.query.itemId);
+      // The guide id is a help, not worth fetching the whole channel list for.
+      const listed = [...listTimes(c).keys()].some((name) => name.startsWith(xtreamActions.live));
+      const index = listed ? await xtreamIndex(c, "live").catch(() => null) : null;
+      const programs = await guide.programs(c, id, index?.guideOf(id), 30);
+      // A kept schedule began hours ago.
+      res.json({ programs: programs.filter(({ end }) => !(Date.parse(end) <= Date.now())) });
     }),
   );
 

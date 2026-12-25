@@ -65,6 +65,8 @@ export function createPartBuilder({ workerBytes = 64 * 1024, idleMs = 30_000 } =
     for (const job of jobs.values()) job.fail(problems.stopped());
     jobs.clear();
   }
+  /** Ends the thread after a while without work. */
+  function rest() { if (!jobs.size) { idle = setTimeout(stop, idleMs); idle.unref(); } }
   function start() {
     const started = new Worker(new URL("./catalog-worker.js", import.meta.url));
     worker = started;
@@ -75,7 +77,7 @@ export function createPartBuilder({ workerBytes = 64 * 1024, idleMs = 30_000 } =
       if (part) return void job.parts.push(Buffer.from(part.buffer, part.byteOffset, part.byteLength));
       if (used) return job.used(used);
       jobs.delete(id);
-      if (!jobs.size) { idle = setTimeout(stop, idleMs); idle.unref(); }
+      rest();
       if (error) job.fail((problems[error] ?? problems.stopped)());
       else job.done({ parts: job.parts, ...done });
     });
@@ -110,7 +112,12 @@ export function createPartBuilder({ workerBytes = 64 * 1024, idleMs = 30_000 } =
         while (ahead > AHEAD_BYTES && !over) await new Promise((resolve) => { wake = resolve; });
         if (over) break;
       }
-    } catch (error) { jobs.delete(id); to.postMessage({ id, end: true }); throw error; }
+    } catch (error) {
+      jobs.delete(id);
+      to.postMessage({ id, end: true });
+      if (worker === to) rest();
+      throw error;
+    }
     if (filled && !over) send();
     to.postMessage({ id, end: true });
     return settled;
@@ -212,7 +219,13 @@ export function createProviderCache(
         return existing;
       }
     }
-    if (catalogFlights.has(key)) return catalogFlights.get(key);
+    const under = catalogFlights.get(key);
+    if (under) {
+      if (!force || acceptable || !under.unasked) return under;
+      // The refresh in the background may be given up, or keep the earlier answer: whoever asks gets one of their own.
+      await under.catch(() => {});
+      return catalogCached(c, resource, get, force);
+    }
     const flight = (async () => {
       const value = await get();
       const earlier = acceptable && saved();
@@ -221,6 +234,7 @@ export function createProviderCache(
       remember(key, { catalog: value });
       return value;
     })();
+    flight.unasked = !!acceptable;
     catalogFlights.set(key, flight);
     try {
       return await flight;
@@ -230,7 +244,10 @@ export function createProviderCache(
   }
 
   /** When a saved answer was fetched, or undefined when there is none for these settings. */
-  const cachedAt = (c, resource) => persistence.readProviderCatalogTime?.(c.id, resource, fingerprintsOf(c).content);
+  function cachedAt(c, resource) {
+    const { full, content } = fingerprintsOf(c), at = (print) => persistence.readProviderCatalogTime?.(c.id, resource, print);
+    return at(content) ?? (full === content ? undefined : at(full));
+  }
   // Film, series and channel lists: kept as prepared parts, joined into one index per
   // connection and kind. Only indexes stay in memory, within `memoryBytes`; parts are
   // read back from the store when an index is needed again.
@@ -382,7 +399,11 @@ export function createProviderCache(
       const pause = pacer(), lists = [];
       // Limit simultaneous requests for providers with large category lists.
       for (let i = 0; i < resources.length; i += parallel) {
-        lists.push(...await Promise.all(resources.slice(i, i + parallel).map((r) => listParts(c, kind, r.name, r.load, force, pause))));
+        const some = await Promise.allSettled(resources.slice(i, i + parallel).map((r) => listParts(c, kind, r.name, r.load, force, pause)));
+        const failed = some.find((list) => list.status === "rejected");
+        // Those that did arrive are stored: the next look joins them instead of showing the lists from before.
+        if (failed) { indexes.delete(key); throw failed.reason; }
+        lists.push(...some.map((list) => list.value));
         await pause();
       }
       return join(c, kind, key, resources, selected, lists, pause);

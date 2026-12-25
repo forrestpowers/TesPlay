@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { gzipSync, inflateRawSync } from 'node:zlib';
 import { createStore } from '../server/store.js';
 import { encryptBytes, decryptBytes } from '../server/security.js';
@@ -235,6 +237,15 @@ test('a list is fetched once, shared by simultaneous requests, kept across resta
   assert.deepEqual(titles(await cache.catalogIndex(changed, 'movie', resources)), ['Four']); assert.equal(loads, 3);
 });
 
+test('after a refresh in which one category failed, the others show what is new', async () => {
+  const cache = createProviderCache(fakeStore()), c = { id: 'c1', config: { url: 'https://iptv.example' } };
+  let day = 1;
+  const selected = ['movie:1', 'movie:2', 'movie:3'], resources = [1, 2, 3].map((category) => ({ name: `get_vod_streams:${category}`, load: async () => { if (day === 2 && category === 2) throw new Error('busy'); return { value: [film(category, `Film ${category} of day ${day}`, category)] }; } }));
+  await cache.catalogIndex(c, 'movie', resources, { selected }); day = 2;
+  await assert.rejects(cache.catalogIndex(c, 'movie', resources, { selected, force: true }), /busy/);
+  assert.deepEqual(titles(await cache.catalogIndex(c, 'movie', resources, { selected })).sort(), ['Film 1 of day 2', 'Film 2 of day 1', 'Film 3 of day 2']);
+});
+
 test('choosing other categories keeps the lists already saved and fetches only the new ones', async () => {
   const store = fakeStore(), cache = createProviderCache(store), asked = [];
   const lists = { 1: [film(1, 'One', 1), film(9, 'Shared first', 1)], 2: [film(2, 'Two', 2), film(9, 'Shared last', 2), film(5, 'Elsewhere', 3)], 3: [film(5, 'Five', 3)] };
@@ -354,6 +365,22 @@ test('memory for prepared catalogues is bounded: the least recently used is drop
   await cache.catalogIndex(c('b'), 'movie', resources('B'));
   const again = await cache.catalogIndex(c('a'), 'movie', [{ name: 'get_vod_streams', load: () => assert.fail('read back from the store') }]);
   assert.notEqual(again, first); assert.deepEqual(titles(again), ['A']);
+});
+
+test('the second thread ends after a rest, also when the last list broke off', { skip: process.platform !== 'linux' }, async (t) => {
+  // In a process of its own, whose threads can be counted.
+  const folder = mkdtempSync(join(tmpdir(), 'tesplay-threads-')), file = join(folder, 'broken-list.mjs'); t.after(() => rmSync(folder, { recursive: true, force: true }));
+  writeFileSync(file, `
+    import { readFileSync } from 'node:fs';
+    import { createPartBuilder } from ${JSON.stringify(new URL('../server/provider-cache.js', import.meta.url).href)};
+    const threads = () => Number(/Threads:\\s+(\\d+)/.exec(readFileSync('/proc/self/status', 'utf8'))[1]), wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    await wait(100);
+    const builder = createPartBuilder({ workerBytes: 0, idleMs: 150 }), before = threads();
+    await builder.fromStream('movie', (async function* () { yield Buffer.from('[{"stream_id":1},'); await wait(100); throw new Error('reset'); })()).catch(() => {});
+    const after = threads(); for (let i = 0; i < 60 && threads() > before; i++) await wait(50);
+    console.log(JSON.stringify({ started: after > before, ended: threads() <= before })); process.exit();
+  `);
+  assert.deepEqual(JSON.parse((await promisify(execFile)(process.execPath, [file])).stdout), { started: true, ended: true });
 });
 
 test('a long list is read on a second thread as it arrives, compressed or not, with the same result and the same errors', async (t) => {

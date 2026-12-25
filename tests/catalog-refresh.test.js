@@ -38,9 +38,28 @@ test('a provider that fails is left alone, longer each time, while others go on'
   state.outcome = (name) => { if (name[0] === 'a') throw new Error('down'); return 'same'; };
   await refresh.step(); await refresh.step(); await refresh.step();
   assert.deepEqual(log, ['a1', 'b1'], 'an unchanged list is not joined again');
-  clock.now += 11 * MINUTE; await refresh.step(); await refresh.step(); assert.deepEqual(log.slice(2), ['a1']);
+  clock.now += 11 * MINUTE; await refresh.step(); await refresh.step(); assert.deepEqual(log.slice(2), ['a2'], 'the next of its lists has its turn');
   clock.now += 11 * MINUTE; await refresh.step(); assert.equal(log.length, 3);
   clock.now += 10 * MINUTE; await refresh.step(); assert.equal(log.length, 4);
+});
+
+test('one list that always fails does not keep the others of its provider old', async (t) => {
+  const { refresh, clock, state, stored } = setup(['a1', 'a2', 'a3']); t.after(() => refresh.close());
+  state.outcome = (name) => { if (name === 'a1') throw new Error('this category is broken'); return 'same'; };
+  const until = clock.now + 7 * 24 * HOUR;
+  while (clock.now < until) clock.now += await refresh.step();
+  const age = (name) => (clock.now - stored.find((list) => list.id === name).storedAt) / HOUR;
+  assert.ok(age('a2') < 24 && age('a3') < 24, `${age('a2')} and ${age('a3')} hours old`); assert.ok(age('a1') > 160);
+});
+
+test('next to nothing is never believed unasked, and an account that is renewed has its lists back within half a day', async (t) => {
+  // How some providers answer an account that has run out: with one entry that says so.
+  const { refresh, clock, log, state } = setup(['a1']); t.after(() => refresh.close());
+  let items = 1;
+  state.outcome = (_name, _signal, believe) => (items * 2 >= 12_000 || believe(items, 12_000) ? 'replaced' : 'kept');
+  const until = clock.now + 5 * 24 * HOUR; while (clock.now < until) clock.now += await refresh.step();
+  assert.ok(!log.includes('join a')); assert.ok(log.length > 8 && log.length < 30, `${log.length} times in five days`);
+  items = 12_000; const renewed = clock.now; while (!log.includes('join a')) { clock.now += await refresh.step(); assert.ok(clock.now - renewed < 12.5 * HOUR); }
 });
 
 test('a short answer is believed only when it comes back the same, and a refresh stops for a viewer', async (t) => {
@@ -99,6 +118,25 @@ test('answers are asked for compressed and read either way; one that does not un
   mode = 'large'; await assert.rejects(remoteData(url, { gzip: true, maxBytes: 50_000 }), /too large/);
   // Media goes on being asked for as it is.
   (await requestRemote(url)).resume(); assert.equal(asked.at(-1).encoding, 'identity');
+});
+
+test('a list that does not unpack is asked for once more, whatever the provider says about its answers', async (t) => {
+  // This one calls everything compressed, also what it was asked to send as it is.
+  const cases = { cut: () => gzipSync('[{"stream_id":1,"name":"Film"}]').subarray(0, 20), page: () => gzipSync('<html>busy</html>'), empty: () => Buffer.alloc(0) };
+  let which; const asked = await provider(t, ({ action, res }) => (action === 'get_vod_streams' ? res.writeHead(200, { 'content-encoding': 'gzip' }).end(cases[which]()) : send(res, [])));
+  const dataDir = await mkdtemp(join(tmpdir(), 'tesplay-unpack-')); t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const app = await createApp({ dataDir, setupToken: 'fixture-owner-setup', quiet: true, providerDependencies: { innertube: null } }), server = app.app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); app.close(); });
+  let cookie = '';
+  const call = async (path, body) => { const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: body ? 'POST' : 'GET', headers: { cookie, 'content-type': 'application/json' }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(5000) }); cookie = response.headers.get('set-cookie')?.split(';')[0] ?? cookie; return response; };
+  await call('/api/auth/setup', { name: 'Owner', email: 'owner@refresh.test', password: 'refresh fixture password', setupToken: 'fixture-owner-setup' });
+  const { connection } = await (await call('/api/connections', { type: 'xtream', name: 'IPTV', config: { url: 'http://192.0.2.10', username: 'u', password: 'p' } })).json();
+  for (which of Object.keys(cases)) {
+    asked.length = 0;
+    assert.equal((await call(`/api/catalog?connectionId=${connection.id}&kind=movie`)).status, 502);
+    assert.deepEqual(asked.filter((x) => x.action === 'get_vod_streams').map((x) => x.encoding), ['gzip', 'identity'], which);
+  }
 });
 
 test('a library is kept current by itself: lists, categories and an open series, within what an account may see', async (t) => {
