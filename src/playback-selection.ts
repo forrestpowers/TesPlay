@@ -26,6 +26,8 @@ export function playbackPath(item: MediaItem, settings: PlaybackSettings & { you
   // Where a converted IPTV movie or episode starts; ignored when the title plays directly.
   if (settings.vodStart !== undefined) params.set('start', String(Math.max(0, Math.floor(settings.vodStart))));
   else if (settings.audioRemux) params.set('compatibility','audio');
+  // This browser decodes AC-3 and E-AC-3 sound itself (see dolby-decoder.ts): no need to convert a title for it.
+  if (settings.dolby) params.set('sound','dolby');
   // A YouTube picture size chosen on this screen, served straight from YouTube.
   if (settings.youtubeHeight) params.set('height', String(settings.youtubeHeight));
   return `/playback?${params}`;
@@ -118,8 +120,8 @@ export async function discoverAudioTracks(url: string, resourceId: string, signa
       if(!representationId)return {tracks:[],representationId:null};
       const pinned=representationId;
       const catalogue=await Promise.all(tracks.slice(0,128).map(async (track,index) => {
-        const [codec,language,name,disposition] = await Promise.all([track.getCodec(),track.getLanguageCode(),track.getName(),track.getDisposition()]);
-        return {id:`file-audio-${track.number}`,kind:'audio' as const,codec:codec || 'unknown',language:language==='und'?null:language,label:name || (language && language!=='und'?language:`Audio ${index+1}`),default:disposition.default,forced:false,selector:{kind:'file-track' as const,resourceId,trackKind:'audio' as const,trackNumber:track.number,representation:'mediabunny-track-number-per-type-v1' as const,representationId:pinned}};
+        const [codec,format,language,name,disposition] = await Promise.all([track.getCodec(),track.getInternalCodecId(),track.getLanguageCode(),track.getName(),track.getDisposition()]);
+        return {id:`file-audio-${track.number}`,kind:'audio' as const,codec:codec || (/truehd|mlp/i.test(String(format)) ? 'truehd' : 'unknown'),language:language==='und'?null:language,label:name || (language && language!=='und'?language:`Audio ${index+1}`),default:disposition.default,forced:false,selector:{kind:'file-track' as const,resourceId,trackKind:'audio' as const,trackNumber:track.number,representation:'mediabunny-track-number-per-type-v1' as const,representationId:pinned}};
       }));
       return {tracks:catalogue,representationId:pinned};
     };

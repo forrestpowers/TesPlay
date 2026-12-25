@@ -18,6 +18,7 @@ import { defaultPlayerPreferences, preferredSubtitleTrack } from './player-prefe
 import { createTesPlayAdapter, TesPlaySourceError } from './tesplayer-adapter';
 import { captionChannel, captionRows, captionsToSwitchOn, readCaptionChannel, subtitleLabel, writeCaptionChannel } from './closed-captions';
 import { registerAacMainRelabelDecoder } from './aac-main-decoder';
+import { decodesDolby, loadDolbyDecoder, playDolby, refuseDolby, registerDolbyDecoder } from './dolby-decoder';
 
 const time = (seconds: number) => {
   const whole = Math.floor(Math.max(0, seconds));
@@ -141,7 +142,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
   const hideTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),feedbackTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),lastTap=useRef<{time:number;side:string}>({time:0,side:''}),lastTouchSeek=useRef(0);
   const reveal=()=>{if(!seekBarShown.current&&latest.current)draw(latest.current);setControlsVisible(true);clearTimeout(hideTimer.current);hideTimer.current=setTimeout(()=>setControlsVisible(false),2500);};
   useEffect(()=>{const changed=()=>setFullscreen(document.fullscreenElement===surface.current);document.addEventListener('fullscreenchange',changed);return()=>{document.removeEventListener('fullscreenchange',changed);clearTimeout(hideTimer.current);clearTimeout(feedbackTimer.current);};},[]);
-  useEffect(()=>{registerAacMainRelabelDecoder();},[]);
+  useEffect(()=>{registerAacMainRelabelDecoder();registerDolbyDecoder();},[]);
   useEffect(()=>{if(snapshot?.phase==='playing')reveal();},[snapshot?.phase]);
   const toggleFullscreen=()=>{
     if(remoteOnly)return;
@@ -214,11 +215,20 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     const resumeAt = restartAt.current ?? options.current.resume;
     restartAt.current = null;
     let captionsWanted = false, captionsSeenAt: number | undefined;
+    // Dolby sound that cannot be decoded here after all: the title opens again where it is, converted by the server as it always was.
+    const withoutDolby = () => {
+      if (controller.signal.aborted) return;
+      refuseDolby(options.current.item);
+      if (options.current.item.type === 'live') freshRetry.current();
+      else vodSeek.current?.(didPlay && active ? timeline(active.getSnapshot()).positionSeconds : resumeAt);
+    };
+    const dolbyDone = playDolby(options.current.item, withoutDolby);
     const task = setupQueue.current.then(async () => {
       if (controller.signal.aborted) return;
       try {
+        const dolby = decodesDolby(options.current.item);
         // The stream is looked up (a round trip to the server or more) while this browser's decoders are probed, not after.
-        const adapterReady = createTesPlayAdapter(playback, options.current.item, controller.signal);
+        const adapterReady = createTesPlayAdapter(playback, options.current.item, controller.signal, { dolby, withoutDolby });
         adapterReady.catch(() => { /* Reported below, after the checks that come first. */ });
         const [capabilities,preferences] = await Promise.all([browserCapabilities(),playback.defaults || api<PlayerPreferences>('/player/preferences',undefined,undefined,controller.signal).catch(()=>subtitlePreferences.current)]);
         subtitlePreferences.current=preferences;
@@ -228,8 +238,10 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
         const adapter = await adapterReady;
         adapterRef.current = adapter;
         if (controller.signal.aborted || !canvas.current) return;
+        // The decoder gets ready while the engine opens the file.
+        if (dolby && ['ac3', 'eac3'].includes(adapter.session.tracks.find(track => track.id === adapter.session.selectedAudioTrackId)?.codec || '')) void loadDolbyDecoder();
         const audioContext = getAudioContext();
-        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: adapter.fetch, createInput: adapter.createInput, readsAtOnce: adapter.readsAtOnce },
+        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: adapter.fetch, createInput: adapter.createInput, readsAtOnce: adapter.readsAtOnce, decodesAudio: async config => ['ac-3', 'ec-3'].includes(config.codec) && decodesDolby(options.current.item) && loadDolbyDecoder() },
           policy: { ...DEFAULT_PLAYER_POLICY, ...playbackBufferLimits(navigator.userAgent), halfFrameRate, directProbeTimeoutMs: 10000, progressTimeoutMs: 30000, softStallMs: 30000, hardStallMs: 90000, startupTimeoutMs: { direct: 30000, provider: 60000, compatibility: 120000 } },
         });
         engine.current = active;
@@ -293,7 +305,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('aperture:remote', remote);
     return () => {
-      save(false,true); controller.abort(); unsubscribe();
+      save(false,true); controller.abort(); unsubscribe(); dolbyDone();
       window.clearInterval(interval);
       window.clearInterval(watch);
       window.removeEventListener('pagehide', beforeLeaving);

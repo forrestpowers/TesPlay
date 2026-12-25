@@ -17,8 +17,21 @@ function drawOpeningScreenFirst(): Plugin {
   };
 }
 
+/**
+ * The Dolby decoder's file inside @mediabunny/ac3 is a CommonJS module that src/dolby-worker.ts imports
+ * by its path. The build converts such files; the development server hands them out as they are.
+ */
+function dolbyDecoderAsModule(): Plugin {
+  return {
+    name: "tesplay-dolby-decoder-as-module",
+    apply: "serve",
+    transform: (code, id) => /@mediabunny\/ac3\/dist\/modules\/build\/ac3\.js/.test(id)
+      ? code.replace(/^Object\.defineProperty\(exports.*$/m, "").replace("exports.default = Module", "export default Module") : null,
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), drawOpeningScreenFirst()],
+  plugins: [react(), drawOpeningScreenFirst(), dolbyDecoderAsModule()],
   server: {
     host: "127.0.0.1",
     port: 5173,

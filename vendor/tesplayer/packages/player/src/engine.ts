@@ -139,6 +139,11 @@ export interface PlayerEngineDependencies {
   createInput?: (options: ConstructorParameters<typeof Input>[0]) => Input;
   /** TesPlay patch: in how many places of one file to read at once; asked when it is opened, 2 by default. */
   readsAtOnce?: () => number;
+  /**
+   * TesPlay patch: asked about sound this browser cannot decode. True when the host has a
+   * Mediabunny decoder of its own for it, registered and ready.
+   */
+  decodesAudio?: (config: AudioDecoderConfig) => Promise<boolean>;
   createVideoDecoder?: (init: VideoDecoderInit) => VideoDecoderLike;
   createAudioSink?: (track: InputAudioTrack) => AudioBufferSink;
   createPacketSink?: (track: InputAudioTrack | InputVideoTrack) => EncodedPacketSink;
@@ -215,6 +220,7 @@ interface ResolvedPlayerEngineDependencies {
   fetch: typeof fetch;
   createInput(options: ConstructorParameters<typeof Input>[0]): Input;
   readsAtOnce(): number;
+  decodesAudio(config: AudioDecoderConfig): Promise<boolean>;
   createVideoDecoder(init: VideoDecoderInit): VideoDecoderLike;
   createAudioSink(track: InputAudioTrack): AudioBufferSink;
   createPacketSink(track: InputAudioTrack | InputVideoTrack): EncodedPacketSink;
@@ -349,6 +355,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       createInput:
         dependencies.createInput ?? ((inputOptions) => new Input(inputOptions)),
       readsAtOnce: dependencies.readsAtOnce ?? (() => 2),
+      decodesAudio: dependencies.decodesAudio ?? (() => Promise.resolve(false)),
       createVideoDecoder:
         dependencies.createVideoDecoder ?? ((init) => new VideoDecoder(init)),
       createAudioSink:
@@ -1780,13 +1787,11 @@ export class CanvasPlayerEngine implements PlayerEngine {
     if (pipeline.audioTrack) {
       const config = await pipeline.audioTrack.getDecoderConfig();
       this.ensureCurrent(operation);
-      const capability = config
-        ? await probeTrackDecoderCapability(config, 'audio')
-        : null;
+      const decodable = config !== null && (await this.canDecodeAudio(config));
       const codec = await pipeline.audioTrack.getCodecParameterString();
       this.ensureCurrent(operation);
       metadata.audioCodec = codec;
-      if (!capability?.supported) {
+      if (!decodable) {
         const firstPacket = await this.dependencies
           .createPacketSink(pipeline.audioTrack)
           .getFirstPacket({ skipLiveWait: true });
@@ -1804,6 +1809,12 @@ export class CanvasPlayerEngine implements PlayerEngine {
       }
     }
     return metadata;
+  }
+
+  /** TesPlay patch: this browser's decoders first, then the host's own (see decodesAudio). */
+  private async canDecodeAudio(config: AudioDecoderConfig): Promise<boolean> {
+    const { supported } = await probeTrackDecoderCapability(config, 'audio');
+    return supported || this.dependencies.decodesAudio(config);
   }
 
   private applyPipelineMetadata(
@@ -2166,9 +2177,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
     }
     const config = await track.getDecoderConfig();
     this.ensureCurrent(operation);
-    const native = config
-      ? (await probeTrackDecoderCapability(config, 'audio')).supported
-      : false;
+    const decodable = config !== null && (await this.canDecodeAudio(config));
     this.ensureCurrent(operation);
     const packetSink = this.dependencies.createPacketSink(track);
     const rawStart =
@@ -2179,7 +2188,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       (await packetSink.getFirstPacket({ skipLiveWait: true }));
     this.ensureCurrent(operation);
     const layer = firstPacket ? detectMpegAudioLayer(firstPacket.data) : null;
-    if (!native || layer === 2) {
+    if (!decodable || layer === 2) {
       if (layer !== 2)
         throw new EngineFault('DECODE_FAILED', 'Audio decoder is unsupported');
       await this.runMp2Audio(track, timelineOrigin, start, operation, firstPacket);

@@ -20,7 +20,8 @@ test('the server is asked only for what it uses; track and quality choices stay 
   const selected=new URL(playbackPath(item,{audioTrackId:'audio-62',qualityId:'720p',subtitleTrackId:'off',carMode:720,youtubeHeight:480}),'https://tesplay.test');
   assert.equal(selected.searchParams.get('connectionId'),'server&1');assert.equal(selected.searchParams.get('itemId'),'movie 1');
   assert.equal(selected.searchParams.get('compatibility'),'video');assert.equal(selected.searchParams.get('carHeight'),'720');assert.equal(selected.searchParams.get('height'),'480');
-  for(const unused of ['audioTrackId','qualityId','subtitleTrackId','transcode','sourceId'])assert.equal(selected.searchParams.has(unused),false,unused);
+  for(const unused of ['audioTrackId','qualityId','subtitleTrackId','transcode','sourceId','sound'])assert.equal(selected.searchParams.has(unused),false,unused);
+  assert.match(playbackPath(item,{dolby:true,vodStart:61.7}),/&start=61&sound=dolby$/);
 });
 
 test('saved defaults match language aliases and available quality while absent tracks stay automatic or off',()=>{
@@ -83,6 +84,34 @@ test('direct files discover actual audio tracks with valid pinned selectors and 
   assert.equal(reads,used);
   const switched=await adapter.services.requestSelection(adapter.session.id,{audioTrackId:adapter.session.tracks[1].id,expectedGenerationId:adapter.session.generationId},lifetime.signal);
   assert.equal(switched.selectedAudioTrackId,adapter.session.tracks[1].id);assert.equal(switched.endpoints[0].representationId,endpoint.representationId);
+});
+
+test('sound that nothing here decodes is not chosen; Dolby sound is when this browser decodes it, and a failure asks for the title again',async t=>{
+  // The file has E-AC-3, DTS (its default) and AAC, in that order.
+  const bytes=readFileSync(new URL('./fixtures/dolby-tracks.mka',import.meta.url)),oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+  globalThis.location={origin:'https://tesplay.test',href:'https://tesplay.test/'};
+  t.after(()=>{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;});
+  globalThis.fetch=async(_input,init)=>{
+    if(init?.method==='DELETE')return Response.json({ok:true});
+    const range=/bytes=(\d+)-(\d*)/.exec(new Headers(init?.headers).get('range')||''),start=range?Number(range[1]):0,end=range?.[2]?Math.min(bytes.length-1,Number(range[2])):bytes.length-1;
+    return new Response(bytes.subarray(start,end+1),{status:range?206:200,headers:{'Content-Type':'video/x-matroska','X-Csp-Representation-Id':'mr1_'+'a'.repeat(43),'Content-Length':String(end-start+1),...(range?{'Content-Range':`bytes ${start}-${end}/${bytes.length}`}:{})}});
+  };
+  const lifetime=new AbortController();t.after(()=>lifetime.abort());
+  const open=(sound,settings={},defaults)=>createTesPlayAdapter({type:'video',url:'/api/media/file',settings,defaults},{id:'film',type:'movie',source:'fixture'},lifetime.signal,sound);
+  const chosen=({session})=>session.tracks.find(track=>track.id===session.selectedAudioTrackId)?.label;
+  const plain=await open();
+  assert.deepEqual(plain.session.tracks.map(track=>track.label),['Commentary']);assert.equal(chosen(plain),'Commentary');
+  let again=0;
+  const dolby=await open({dolby:true,withoutDolby:()=>{again++;}},{dolby:true});
+  assert.deepEqual(dolby.session.tracks.map(track=>[track.label,track.codec]),[['English','eac3'],['Commentary','aac']]);assert.equal(chosen(dolby),'English');
+  assert.equal(chosen(await open({dolby:true},{dolby:true},{audioLanguage:'fr',subtitleLanguage:null,subtitlesEnabled:false,qualityId:'auto'})),'Commentary');
+  // The engine's request stays open until the player has closed this title, so that no error is shown.
+  const closing=new AbortController(),request=(adapter,signal)=>adapter.services.requestCompatibility(adapter.session.id,'audio-only','no decoder',signal,undefined,adapter.session.generationId);
+  const waiting=request(dolby,closing.signal);
+  assert.equal(await Promise.race([waiting.catch(()=>'ended'),new Promise(resolve=>setTimeout(resolve,50,'waiting'))]),'waiting');
+  assert.equal(again,1);closing.abort();await assert.rejects(waiting);
+  // Without the wish for Dolby sound in the request, the server has nothing else to offer: as before.
+  await assert.rejects(request(plain,lifetime.signal),/live IPTV channels only/);
 });
 
 test('the engine\'s first read of a live playlist is answered from the read the adapter just made, once',async t=>{

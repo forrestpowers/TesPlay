@@ -74,7 +74,7 @@ export type Library = {
 };
 export type Preferences = { autoPlayNext: boolean; hideYouTubeShorts?: boolean; carMode?: 'off' | '720' | '480'; homeLayout?: { order: string[]; hidden: string[] } | null };
 export type PlayerPreferences = { audioLanguage: string | null; subtitleLanguage: string | null; subtitlesEnabled: boolean; qualityId: 'auto' | '1080p' | '720p' | '480p' };
-export type PlaybackSettings = { audioTrackId?: string; subtitleTrackId?: string; qualityId?: string; audioRemux?: boolean; carMode?: 720 | 480; vodStart?: number; startOver?: boolean };
+export type PlaybackSettings = { audioTrackId?: string; subtitleTrackId?: string; qualityId?: string; audioRemux?: boolean; carMode?: 720 | 480; vodStart?: number; startOver?: boolean; dolby?: boolean };
 export type PlaybackChoice = { id: string; label: string; language?: string; codec?: string; selected?: boolean };
 export type PlaybackOptions = { audio: PlaybackChoice[]; subtitles: PlaybackChoice[]; qualities: PlaybackChoice[] };
 export type Playback = {

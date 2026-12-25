@@ -52,8 +52,10 @@ export function replayingFetch(read: () => PlaylistRead | undefined, used: () =>
   };
 }
 
+/** What this browser makes of Dolby sound (see dolby-decoder.ts), and how to have the title opened again without that. */
+type DolbySound = { dolby?: boolean; withoutDolby?: () => void };
 /** A host-side contract adapter over TesPlay's existing authenticated media URLs. */
-export async function createTesPlayAdapter(playback: Playback, item: MediaItem, signal: AbortSignal) {
+export async function createTesPlayAdapter(playback: Playback, item: MediaItem, signal: AbortSignal, { dolby = false, withoutDolby }: DolbySound = {}) {
   const ownedMedia = new Set<string>();
   const files = keepFiles();
   const release = () => {
@@ -75,6 +77,8 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   let compatibilityFailure: string | undefined;
   // The media playlist `prepare` read last, for the engine's first read of it (see replayingFetch).
   let startPlaylist: PlaylistRead | undefined;
+  // Sound that nothing here decodes is neither chosen nor offered, unless the file has no other.
+  const playable = (tracks: MediaTrack[]) => { const heard = tracks.filter(track => !(dolby ? ['dts','truehd'] : ['dts','truehd','ac3','eac3']).includes(track.codec)); return heard.length ? heard : tracks; };
   async function prepare(p: Playback, qualityId = 'auto', operationSignal = signal, audioId = selectedAudio, useDefaults = false): Promise<PlaybackSession> {
     for (const raw of [p.url, p.audioUrl]) {
       if (!raw) continue;
@@ -153,7 +157,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     }
     if (p.type !== 'hls' && kind === 'direct-file') {
       // The engine opens the same file next, and again after each seek: keep its index (see kept-files.ts).
-      if(!fileTracks){const file=audio || url;files.keep(file);if(p.opening)await files.open(file,operationSignal);const catalogue=await discoverAudioTracks(file,audio?'sound':'picture',operationSignal,files.fetch).finally(()=>files.settle(file)).catch(reason=>{operationSignal.throwIfAborted();if(reason instanceof AccessSessionExpiredError)throw reason;return {tracks:[],representationId:null};});fileTracks=catalogue.tracks;representationId=catalogue.representationId || undefined;}
+      if(!fileTracks){const file=audio || url;files.keep(file);if(p.opening)await files.open(file,operationSignal);const catalogue=await discoverAudioTracks(file,audio?'sound':'picture',operationSignal,files.fetch).finally(()=>files.settle(file)).catch(reason=>{operationSignal.throwIfAborted();if(reason instanceof AccessSessionExpiredError)throw reason;return {tracks:[],representationId:null};});fileTracks=playable(catalogue.tracks);representationId=catalogue.representationId || undefined;}
       tracks = fileTracks;
     } else if (!tracks.length) tracks = [{id:'default-audio',kind:'audio',codec:'aac',language:null,label:'Default audio',default:true,forced:false,selector:{kind:'endpoint',resourceId:audio?'sound':'picture'}}];
     if (p.type !== 'hls' && kind === 'dual-input') for (const file of [url, audio]) if (file) files.keepFragments(file);
@@ -211,6 +215,12 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
         checkGeneration(sessionId, generation);
         audioRemuxed = true; root = replacement; current = session;
         return session;
+      }
+      if (mode === 'audio-only' && root.settings?.dolby && withoutDolby) {
+        // The server sent the file as it is because its sound was to be decoded here, which turned out not
+        // to be possible. The player asks for the title again, and closes this one while the engine waits.
+        withoutDolby();
+        return new Promise<never>((_, reject) => operationSignal.addEventListener('abort', () => reject(operationSignal.reason), { once: true }));
       }
       if (mode !== 'subtitle-extract') compatibilityFailure = `${reason}. ${mode === 'audio-only' ? 'Server audio conversion is available for live IPTV channels only.' : 'This source has no compatibility mode.'}`;
       throw new Error(compatibilityFailure || 'This source needs a supported codec.');
