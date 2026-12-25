@@ -35,6 +35,7 @@ const CHANNEL_TAB = { videos: 'EgZ2aWRlb3PyBgQKAjoA', streams: 'EgdzdHJlYW1z8gYE
 const LIVE_PAGE = { browseId: 'UC4R8DWoMoI7CAwX8_LjQHig', params: 'EgdsaXZldGFikgEDCKEK' }; // youtube.com/live
 const LIVE_CHECKS = 60; // favorite channels asked per page of the Live tab
 const FAVORITES_PER_PAGE = 30; // favorite channels read per page of the Favorites tab
+const FOLLOWED_CHECKS = 80; // subscribed channels asked whether they are on air
 /** A channel picture at the size the app shows; YouTube hands out the same picture at many sizes. */
 const avatarUrl = url => url?.replace(/=s\d+(?:-[^/=]*)?$/, '=s176-c-k-c0x00ffffff-no-rj');
 const SHORT_TYPES = new Set(['ReelItem', 'ShortsLockupView']);
@@ -341,6 +342,7 @@ export function createInnertubeService({
   const firstPages = createAnswerCache({ lifetime: 5 * 60000, max: 300, now });
   const channelLists = createAnswerCache({ lifetime: 10 * 60000, max: 600, now }); // uploads per channel, first page
   const onAir = createAnswerCache({ lifetime: 2 * 60000, max: 1000, now }); // what is on air, per channel
+  const followed = createAnswerCache({ lifetime: 3600000, max: 100, now }); // the channels an account follows
   let anonymous = null, anonymousExpires = 0, library = null;
   // A client the user created in Google Cloud wins; otherwise YouTube's own TV-app client, read
   // from youtube.com/tv by youtubei.js and remembered on the connection after a successful sign-in.
@@ -483,7 +485,7 @@ export function createInnertubeService({
   const forgetClients = id => { for (const key of clients.keys()) if (key.startsWith(`${id}:`)) clients.delete(key); forgetPages(id); };
   /** Everything kept that was read with the connection's account. */
   function forgetPages(id) {
-    firstPages.drop(`${id}:`); channelLists.drop(`${id}:`);
+    firstPages.drop(`${id}:`); channelLists.drop(`${id}:`); followed.drop(`${id}:`);
     for (const [token, entry] of pages) if (entry.connectionId === id) pages.delete(token);
   }
   /**
@@ -718,6 +720,38 @@ export function createInnertubeService({
     const channel = { id: channelId, title: page.channel?.title };
     return uniqueBy(page.nodes.map(n => videoItem(n, { channel }, now())), 'id').filter(item => isLive(item) && item.channelId === channelId);
   }, options);
+  /** The channels the account follows, those known to have uploaded lately first. */
+  const followedChannels = (req, c) => followed.load(`${c.id}:${req.user.id}`, async () => {
+    let page = await firstPage(req, c, 'FEchannels', 'channels');
+    const list = [...page.channels];
+    for (let more = 0; page.next && list.length < FOLLOWED_CHECKS && more < 3; more++) { page = await page.next(req, c); list.push(...page.channels); }
+    return uniqueBy(list, 'id').map(({ id, title }) => ({ id, title }));
+  }).then(list => [...list].sort((a, b) => (lastUpload.get(b.id) || '').localeCompare(lastUpload.get(a.id) || '')).slice(0, FOLLOWED_CHECKS));
+  /**
+   * What the followed channels broadcast right now: favorites first, then the subscriptions. The
+   * account's feed only holds what began lately, so the channels are asked directly as well. For
+   * many channels that takes a while the first time: what is known after `patience` is the answer,
+   * and `checking` says that asking again finds more.
+   */
+  async function followedLive(req, c, { favorites = [], fresh = false, patience = 2500 } = {}) {
+    if (!innertubeSignedIn(c)) throw providerError(SIGN_IN_REQUIRED, 409);
+    const starred = new Set(favorites.map(f => f.id));
+    const [checks, [feed, direct]] = await Promise.all([
+      gather(favorites.slice(0, LIVE_CHECKS), channel => broadcasts(channel.id, { fresh }), { deadline: patience }),
+      gather([
+        async () => (await firstPage(req, c, 'FEsubscriptions', 'items', { fresh, maxAge: 2 * 60000 })).items.filter(isLive),
+        // A stream that runs for days is found within ten minutes; the feed has the ones that just began.
+        async () => gather((await followedChannels(req, c)).filter(channel => !starred.has(channel.id)), channel => broadcasts(channel.id, { maxAge: fresh ? 60000 : 10 * 60000 }), { deadline: patience }),
+      ], ask => ask(), { deadline: patience + 1500 }),
+    ]);
+    const asked = [...checks, ...(direct?.value || [])], answered = asked.filter(answer => answer?.value).length;
+    if (!answered && !feed?.value && feed?.error) throw feed.error;
+    const found = answers => own(c, interleave(answers.map(answer => answer?.value || [])));
+    return {
+      items: uniqueBy([...found(checks), ...(feed?.value || []).filter(item => starred.has(item.channelId)), ...(feed?.value || []), ...found(direct?.value || [])], 'id'),
+      checking: !direct || (answered > 0 && asked.some(answer => !answer)),
+    };
+  }
   /** YouTube's own page of popular broadcasts. */
   const popularBroadcasts = options => onAir.load('popular', async () => uniqueBy(rawWebPage(await publicPage(LIVE_PAGE)).nodes.map(n => videoItem(n, {}, now())), 'id').filter(isLive), options);
   /**
@@ -730,7 +764,7 @@ export function createInnertubeService({
     const [checks, [subscribed, home, popular]] = await Promise.all([
       liveChecks(c, favorites, fresh),
       gather([
-        ...(signed ? ['FEsubscriptions', 'FEwhat_to_watch'].map(browseId => async () => (await firstPage(req, c, browseId, 'items', { fresh, maxAge: 2 * 60000 })).items.filter(isLive)) : [async () => [], async () => []]),
+        ...(signed ? [async () => (await followedLive(req, c, { fresh, patience: 1500 })).items, async () => (await firstPage(req, c, 'FEwhat_to_watch', 'items', { fresh, maxAge: 2 * 60000 })).items.filter(isLive)] : [async () => [], async () => []]),
         async () => own(c, await popularBroadcasts({ fresh })),
       ], ask => ask()),
     ]);
@@ -931,7 +965,7 @@ export function createInnertubeService({
     log.warn?.(`YouTube InnerTube could not resolve ${videoId} (${lastReason}); falling back to yt-dlp.`);
     return null;
   }
-  return { mode: isInnertubeMode, signedIn: innertubeSignedIn, configured, potConfigured, startSignIn, signInStatus, cancelSignIn, signOut, home, live, favorites: favoriteVideos, channelPicture, subscriptionsFeed, forgetPages, history, channels, playlists, search, channelVideos, playlistVideos, test, resolve, forget, warm,
+  return { mode: isInnertubeMode, signedIn: innertubeSignedIn, configured, potConfigured, startSignIn, signInStatus, cancelSignIn, signOut, home, live, followedLive, favorites: favoriteVideos, channelPicture, subscriptionsFeed, forgetPages, history, channels, playlists, search, channelVideos, playlistVideos, test, resolve, forget, warm,
     _internal: { pending, pages, clients, resolved } };
 }
 
@@ -966,6 +1000,8 @@ export function registerInnertubeRoutes(app, { connection, route, art, service, 
   // Reading the player script keeps the server busy for seconds, so it comes after the page.
   app.get(root + '/home', only(async (req, res, c) => { res.json(withArt(req, c, await service.home(req, c, token(req), { fresh: refresh(req) }))); service.warm?.(req, c); }));
   app.get(root + '/live', only(async (req, res, c) => res.json(withArt(req, c, await service.live(req, c, token(req), { favorites: favorites.list(req, c), fresh: refresh(req) })))));
+  // Home's row and tile: only the followed channels that are on air.
+  app.get(root + '/on-air', only(async (req, res, c) => res.json(withArt(req, c, await service.followedLive(req, c, { favorites: favorites.list(req, c), fresh: refresh(req) })))));
   app.get(root + '/favorites', only(async (req, res, c) => {
     const page = await service.favorites(req, c, token(req), { favorites: favorites.list(req, c), fresh: refresh(req) });
     learnPictures(req, c);

@@ -45,8 +45,8 @@ test('YouTube signed in on the screen shows the latest from your subscriptions o
   const onAir = { ...item('Broadcast', 'video', 'youtube'), contentKind: 'live' };
   const mixed = await loadHomeConnection(signedIn, async () => ({ items: [onAir, item('Upload', 'video', 'youtube')] }), new AbortController().signal);
   assert.deepEqual(mixed.shelves.map(shelf => [shelf.title, shelf.kind, shelf.items.map(i => i.title)]), [
-    ['YouTube · Live now', 'live', ['Broadcast']], ['YouTube · Latest from your subscriptions', undefined, ['Upload']],
-  ], 'broadcasts on air have their own row');
+    ['YouTube · Latest from your subscriptions', undefined, ['Upload']],
+  ], 'broadcasts on air have their own row, which asks for itself');
   const signedOut = await loadHomeConnection({ ...signedIn, oauthAuthorized: false }, () => { throw Error('Must not request the feed signed out'); }, new AbortController().signal);
   assert.deepEqual(signedOut, { shelves: [], issues: [] });
 });

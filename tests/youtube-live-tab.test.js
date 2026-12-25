@@ -139,3 +139,33 @@ test('the answer cache shares requests, forgets on time and does not keep an ans
   for (const key of ['x', 'y', 'z']) await cache.load(key, ask);
   assert.equal(cache.size, 2);
 });
+
+test("Home's live subscriptions: favorites first, then the feed, then channels that have been on air for days", async () => {
+  const [harbor, days, asleep] = ['harbor', 'days', 'asleep'].map(channelId), base = world();
+  const youtube = fakeYouTube({ ...base, channels: { ...base.channels, [harbor]: { title: 'Harbor' }, [asleep]: { title: 'Asleep' }, [days]: { title: 'Days', live: [{ id: videoId('days1'), title: 'Since Monday', watching: '12' }] } },
+    // The list of channels goes on after its first page.
+    feeds: { ...base.feeds, FEchannels: [[radio, harbor].map(id => tile({ id, title: id, type: 'CHANNEL', badge: '' })), [days, asleep].map(id => tile({ id, title: id, type: 'CHANNEL', badge: '' }))] } });
+  const f = service(youtube), page = await f.service.followedLive(f.req, f.connection, { favorites: favorites(radio) });
+  assert.deepEqual(page.items.map(i => i.id), ['radio1', 'radio2', 'news1', 'sub1', 'days1'].map(videoId), 'nothing from the rest of YouTube, and nothing twice');
+  assert.equal(page.checking, false); assert.equal(page.items.at(-1).subtitle, 'Days'); assert.equal(page.items.at(-1).connectionId, 'c1');
+  assert.equal(youtube.asked(asleep).length, 1);
+  const lists = youtube.asked('FEchannels').length;
+  f.clock.now += 9 * 60000; await f.service.followedLive(f.req, f.connection, { favorites: favorites(radio) });
+  assert.equal(youtube.asked(asleep).length, 1, 'a quiet channel is asked again after ten minutes, not on every visit'); assert.equal(youtube.asked('FEchannels').length, lists);
+  await f.service.followedLive(f.req, f.connection, { fresh: true }); assert.equal(youtube.asked(asleep).length, 2, 'Refresh asks');
+  const tab = await f.service.live(f.req, f.connection, undefined, { favorites: favorites(radio) });
+  assert.ok(shape(tab.groups).subscriptions.includes(videoId('days1')), 'the Live tab lists it under the subscriptions too');
+});
+test('Live subscriptions answer in time when channels are slow, and say that there is more to come', async () => {
+  const ids = Array.from({ length: 20 }, (_, n) => channelId(`slow${n}`)), base = world();
+  const youtube = fakeYouTube({ channels: { ...base.channels, ...Object.fromEntries(ids.map((id, n) => [id, { title: id, live: n === 19 ? [{ id: videoId('last'), title: 'Last' }] : [] }])) },
+    feeds: { FEsubscriptions: base.feeds.FEsubscriptions, FEchannels: [ids.map(id => tile({ id, title: id, type: 'CHANNEL', badge: '' }))] }, delay: 60 });
+  const f = service(youtube), first = await f.service.followedLive(f.req, f.connection, { patience: 150 });
+  assert.deepEqual(first.items.map(i => i.id), ['news1', 'sub1'].map(videoId)); assert.equal(first.checking, true);
+  let page = first; for (let more = 0; page.checking && more < 10; more++) page = await f.service.followedLive(f.req, f.connection, { patience: 150 });
+  assert.equal(page.checking, false); assert.ok(page.items.some(i => i.id === videoId('last')));
+  assert.ok(ids.every(id => youtube.asked(id).filter(r => r.endpoint !== '/browse').length === 1), 'each channel once');
+  // YouTube refuses everything: the reason is told, and a browser is not kept asking.
+  const down = service(fakeYouTube({ ...world(), down: true })); await assert.rejects(down.service.followedLive(down.req, down.connection, {}));
+  const signedOut = service(fakeYouTube(world()), { signedIn: false }); await assert.rejects(signedOut.service.followedLive(signedOut.req, signedOut.connection), { status: 409 });
+});

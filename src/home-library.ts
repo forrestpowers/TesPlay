@@ -34,9 +34,7 @@ export async function loadHomeConnection(c: Connection, request: Request, signal
       if (!c.oauthAuthorized) return { shelves, issues: [] };
       const data = await request(`/youtube/${encodeURIComponent(c.id)}/feed${force ? '?refresh=1' : ''}`, signal);
       signal.throwIfAborted();
-      // Broadcasts that are on air have a row of their own, as they have a tab of their own on the YouTube screen.
-      const live = (data.items || []).filter(item => item.contentKind === 'live');
-      if (live.length) shelf('live', 'YouTube · Live now', live, { kind: 'live' });
+      // Broadcasts that are on air have a row of their own (see followed-live.ts).
       shelf('subscriptions', 'YouTube · Latest from your subscriptions', (data.items || []).filter(item => item.contentKind !== 'live'));
       return { shelves, issues };
     } else if (c.type === 'xtream') {
@@ -96,7 +94,7 @@ export function readHomePreview(identity:string, c:Connection, stars:Starred[], 
     const saved=JSON.parse(storage.getItem(`tesplay:home:v1:${identity}`)||'{}')[c.id];
     if(saved?.fingerprint!==homePreviewFingerprint(c,stars)||!Array.isArray(saved.result?.shelves))return;
     if(saved.result.shelves.some((s:HomeShelf)=>s.connectionId!==c.id||typeof s.id!=='string'||typeof s.title!=='string'||!Array.isArray(s.items)||s.items.some(i=>typeof i.id!=='string'||typeof i.title!=='string')))return;
-    // What was on air on YouTube at the last visit may be over; that row waits for the new answer.
+    // An earlier version kept what was on air here as well; that row now asks for itself (see followed-live.ts).
     return {shelves:saved.result.shelves.filter((s:HomeShelf)=>c.type!=='youtube'||s.kind!=='live'),issues:[]};
   } catch { return; }
 }

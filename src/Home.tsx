@@ -1,7 +1,7 @@
 import './home.css';
 import { RefreshButton } from "./components";
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Plus, ArrowUpRight, Cable, ArrowUp, ArrowDown, Eye, EyeOff, LayoutList } from 'lucide-react';
+import { Check, Plus, ArrowUpRight, Cable, Radio, ArrowUp, ArrowDown, Eye, EyeOff, LayoutList } from 'lucide-react';
 import { api } from './api';
 import { Busy, Card, Empty, Row, YouTubeLogo, isYouTubeItem } from './components';
 import { services } from './catalog';
@@ -10,8 +10,10 @@ import type { Connection, Library, MediaItem } from './types';
 import { bundleIptvHomeShelves, loadHomeConnection, mergeHomeResult, readHomePreview, writeHomePreview } from './home-library';
 import { arrangeHomeSections, moveHomeSection, persistHomeOrder, toggleHomeSection, type HomeLayout, expandLegacySection } from './home-layout';
 import { groupMyList, mostPlayedFirst, myListSectionIds } from './my-list';
+import { liveSummary, useFollowedLive } from './followed-live';
 import type { HomeCatalog, HomeResult, HomeShelf } from './home-library';
 import { filterLibraryForYouTubeVisibility, filterYouTubeShelves } from './youtube-visibility';
+const NO_CONNECTIONS: Connection[] = [];
 export default function Home({ cacheIdentity, connections, library: rawLibrary, hideYouTubeShorts = false, signedIn, query, connectionsReady, connectionsError, onReloadConnections, canManage, onOpen, onFavorite, onBrowse, onConnect, onNavigate, homeLayout, onHomeLayout }: {
   cacheIdentity:string; connections: Connection[]; library: Library; hideYouTubeShorts?: boolean; signedIn: boolean; query: string; connectionsReady: boolean; connectionsError: string; onReloadConnections: () => Promise<void>; canManage: boolean;
   onOpen: (item: MediaItem) => void; onFavorite: (item: MediaItem) => void; onDetails: (item: MediaItem) => void;
@@ -62,8 +64,12 @@ export default function Home({ cacheIdentity, connections, library: rawLibrary, 
     { id: 'continue:youtube', title: 'Continue watching · YouTube', items: continuing.filter(p => isYouTubeItem(p.item)) },
     { id: 'continue:other', title: 'Continue watching', items: continuing.filter(p => !isYouTubeItem(p.item) && !iptvIds.has(p.item.connectionId || '')) },
   ].map(group => ({ ...group, items: group.items.slice(0, 12) }));
+  // Who is on air among the subscriptions: a tile that is always there, and a row while somebody is.
+  const followedLive = useFollowedLive(cacheIdentity, connected ? connections : NO_CONNECTIONS, refresh);
+  const liveAccounts = connected ? connections.filter(c => c.type === 'youtube' && c.configured && c.oauthAuthorized) : [];
+  const liveItems = liveAccounts.flatMap(c => followedLive[c.id]?.items || []);
   const viewAll = (shelf: HomeShelf) => { const c = connections.find(c => c.id === shelf.connectionId); if (c) onBrowse(c, shelf.parent, shelf.kind, shelf.channel, shelf.category); };
-  const searchItems = [...new Map([...(connected ? shelves.flatMap(s => s.items) : []), ...library.favorites, ...library.progress.map(p => p.item)].map(i => [itemKey(i), i])).values()]
+  const searchItems = [...new Map([...liveItems, ...(connected ? shelves.flatMap(s => s.items) : []), ...library.favorites, ...library.progress.map(p => p.item)].map(i => [itemKey(i), i])).values()]
     .filter(i => `${i.title} ${i.categoryLabel || ''} ${i.source} ${i.subtitle || ''}`.toLowerCase().includes(query.toLowerCase()));
   // Every part of the home screen is a section the account can move or hide.
   const sections: { id: string; title: string; node: React.ReactNode }[] = [
@@ -76,10 +82,18 @@ export default function Home({ cacheIdentity, connections, library: rawLibrary, 
           <span className="service-copy"><span className="service-label">{s.name}</span><span className="service-state">{c ? 'Connected' : s.id === 'youtube' ? 'Browse videos' : 'Connect'}</span></span>
           {c ? <Check size={16} /> : <ArrowUpRight size={16} />}
         </button>;
-      })}</div>
+      })}
+      {liveAccounts.length > 0 && <button className={`service-tile service-live ${liveItems.length ? 'on-air' : ''}`} onClick={() => onBrowse(liveAccounts.find(c => followedLive[c.id]?.items.length) || liveAccounts[0], undefined, 'live')}>
+          <span className="service-logo live"><Radio size={24} /></span>
+          <span className="service-copy"><span className="service-label">Live subscriptions</span><span className="service-state" role="status">{liveSummary(liveItems, liveAccounts.every(c => followedLive[c.id]?.answered))}</span></span>
+          <ArrowUpRight size={16} />
+        </button>}
+      </div>
     </section> },
+    ...liveAccounts.filter(c => followedLive[c.id]?.items.length).map(c => ({ id: `shelf:${c.id}:live`, title: `Live from your subscriptions${liveAccounts.length > 1 ? ` · ${c.name}` : ''}`,
+      node: <Row onAir title={`Live from your subscriptions${liveAccounts.length > 1 ? ` · ${c.name}` : ''}`} items={followedLive[c.id].items.slice(0, 12)} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} more={() => onBrowse(c, undefined, 'live')} /> })),
     ...continueGroups.filter(group => group.items.length).map(group => ({ id: group.id, title: group.title, node: <Row presentation="continue" title={group.title} items={group.items.map(p => p.item)} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} /> })),
-    ...(connected ? shelves.filter(s => s.items.length).map(shelf => ({ id: `shelf:${shelf.id}`, title: shelf.title, node: <Row title={shelf.title} onAir={shelf.items[0].contentKind === 'live'} items={shelf.items} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} more={() => viewAll(shelf)} /> })) : []),
+    ...(connected ? shelves.filter(s => s.items.length).map(shelf => ({ id: `shelf:${shelf.id}`, title: shelf.title, node: <Row title={shelf.title} items={shelf.items} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} more={() => viewAll(shelf)} /> })) : []),
     // Live channels: the ones you start most often come first.
     ...groupMyList(library.favorites).map(group => ({ id: `my-list:${group.id}`, title: `My list · ${group.title}`, node: <Row title={`My list · ${group.title}`} items={group.id === 'live' ? mostPlayedFirst(group.items, library.channelUse, itemKey) : group.items} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} more={() => onNavigate('list')} /> })),
   ];

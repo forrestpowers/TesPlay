@@ -24,6 +24,9 @@
 .service-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .service-label { color: var(--text); font-size: 13px; line-height: 20px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .service-state { color: var(--muted); font-size: 12px; line-height: 16px; }
+.service-tile .service-logo.live { color: var(--muted); }
+.service-tile.on-air .service-logo.live { color: #ff4e45; }
+.service-live .service-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .service-tile > svg { width: 16px; height: 16px; margin-left: auto; color: var(--muted); stroke-width: 1.5; }
 .connect-banner { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 24px; margin-bottom: 40px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 .connect-banner > div { display: flex; align-items: center; gap: 16px; }
