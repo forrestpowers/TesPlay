@@ -237,7 +237,9 @@ YouTube playback first tries YouTube's own InnerTube API through the bundled `yo
 
 The resolver runs privately on the Compose network and does not publish a host port. Browsing needs a signed-in connection (below).
 
-For a native install, install [yt-dlp with its default extras](https://github.com/yt-dlp/yt-dlp#installation), set `YOUTUBE_ENABLED=true` in `.env` and restart the server. Set `YT_DLP_PATH` if needed. The Docker resolver version is pinned through `YT_DLP_VERSION` in `.env.example`; upstream changes can require updating it. Restricted or unresolved videos may fail.
+For a native install, install [yt-dlp with its default extras](https://github.com/yt-dlp/yt-dlp#installation), set `YOUTUBE_ENABLED=true` in `.env` and restart the server. Set `YT_DLP_PATH` if needed. Restricted or unresolved videos may fail.
+
+The Docker resolver keeps yt-dlp current by itself, because YouTube changes its pages every few weeks. Its image is built with `YT_DLP_VERSION`; a few minutes after it starts and then once a day it asks PyPI for a newer release that has been out for at least a day, checks its checksum, tries it on a video and only then uses it, without a restart. When the test fails, the working version stays. The update lives in the container's temporary folder (16 MB) and is fetched again after a restart; to keep it, mount a volume that the `node` user can write to and name it in `YT_DLP_UPDATE_DIR`. `YT_DLP_AUTO_UPDATE=false` turns updates off. The version in use stands in the container's log and in its `/health` answer.
 
 **Hosted on a datacenter address (Oracle, Hetzner, a VPS)?** YouTube answers anonymous stream requests from such addresses with “Sign in to confirm you’re not a bot”. Start the optional proof-of-origin token provider and point TesPlay at it; both the built-in InnerTube path and the yt-dlp resolver then attach a token to their requests:
 

@@ -46,13 +46,14 @@ services:
       dockerfile: Dockerfile.youtube
       args:
         NODE_IMAGE: ${NODE_IMAGE:-node:22-bookworm-slim}
-        YT_DLP_VERSION: ${YT_DLP_VERSION:-2026.08.19}
+        YT_DLP_VERSION: ${YT_DLP_VERSION:-2026.12.12}
     image: ${YOUTUBE_IMAGE:-tesplay-youtube:local}
     restart: unless-stopped
     init: true
     environment:
       YOUTUBE_ENABLED: "true"
       YT_DLP_PATH: /opt/yt-dlp/bin/yt-dlp
+      YT_DLP_AUTO_UPDATE: ${YT_DLP_AUTO_UPDATE:-true}
       YOUTUBE_POT_PROVIDER_URL: ${YOUTUBE_POT_PROVIDER_URL:-}
     read_only: true
     tmpfs:
