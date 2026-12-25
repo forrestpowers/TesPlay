@@ -14,8 +14,12 @@ import { Writable } from "node:stream";
 import { firstPictureAndSound } from "./ts-order.js";
 
 export const LIVE_START_TYPE = "application/x-tesplay-live-start";
-/** What a piece holds. Each piece is its kind (one byte), its length (four bytes) and its bytes. */
-export const PIECE = { playback: 0, playlist: 1, segment: 2, bytes: 3, complete: 4 };
+/**
+ * What a piece holds. Each piece is its kind (one byte), its length (four bytes) and its bytes.
+ * `settled`: what was sent so far is the segment's beginning, whole though in another order, and
+ * what follows is in the provider's order. From here on the rest can be asked for by its place.
+ */
+export const PIECE = { playback: 0, playlist: 1, segment: 2, bytes: 3, complete: 4, settled: 5 };
 /** How long the first sound may keep the rest of the segment waiting. */
 const SOUND_WAIT_MS = 400;
 /** Headers of a segment's answer the player reads. */
@@ -88,7 +92,7 @@ export async function sendLiveStart(req, res, playback, handler, behind) {
     await send(PIECE.playlist, playlist);
     const first = firstSegment(playlist.toString("utf8"), behind);
     if (!first) return;
-    let described = false, waiting;
+    let described = false, waiting, settled = false;
     const order = firstPictureAndSound();
     const whole = await ask(first[1], "bytes=0-", async (chunk, reply) => {
       // A refusal is explained in a few bytes; the player asks itself and shows what it is told.
@@ -100,10 +104,13 @@ export async function sendLiveStart(req, res, playback, handler, behind) {
       }
       const pieces = order.push(chunk);
       if (order.holding) waiting ??= setTimeout(() => { for (const piece of order.end()) if (!gone()) void send(PIECE.bytes, piece, true); }, SOUND_WAIT_MS);
-      else clearTimeout(waiting);
       // While looking for the first sound the provider is read as fast as it sends (up to LEAD_LIMIT);
       // from then on only as fast as the viewer's connection takes it.
       for (const piece of pieces) await send(PIECE.bytes, piece, order.holding);
+      if (order.holding || settled) return;
+      clearTimeout(waiting);
+      settled = true;
+      await send(PIECE.settled, Buffer.alloc(0));
     });
     clearTimeout(waiting);
     for (const piece of order.end()) await send(PIECE.bytes, piece);
