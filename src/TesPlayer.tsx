@@ -228,10 +228,12 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
       if (options.current.item.type === 'live') freshRetry.current();
       else vodSeek.current?.(didPlay && active ? timeline(active.getSnapshot()).positionSeconds : resumeAt);
     };
-    // Goes on with a new conversion from the place on screen, unless this one has hardly begun.
+    // Goes on with a new conversion from the place on screen, unless this one has hardly begun: one that
+    // keeps failing there would be followed by another without end. After a pause it is the viewer who asks.
+    let rested = false;
     const elsewhere = () => {
       const at = active ? timeline(active.getSnapshot()).positionSeconds : 0;
-      if (!vodSeek.current || !mayFollow({ at, from: vodOffset })) return false;
+      if (!vodSeek.current || !rested && !mayFollow({ at, from: vodOffset })) return false;
       vodSeek.current(at);
       return true;
     };
@@ -274,6 +276,7 @@ export default function TesPlayer({ playback, item, resume, onRetry, onVodSeek, 
             if(state.phase==='error')return;
             setBusy(['loading', 'seeking', 'stalled'].includes(state.phase));
             if (state.phase === 'playing') { didPlay = true; setFailed(false); if (lastSavedPhase !== 'playing') {didComplete=false;playing.current();save();} reportError.current(''); }
+            if (state.phase === 'playing' || state.phase === 'paused') rested = state.phase === 'paused';
             if (state.phase === 'paused' && lastSavedPhase !== 'paused') save();
             lastSavedPhase = state.phase;
             setMessage(state.phase === 'stalled' ? 'Reconnecting to your stream' : state.phase === 'seeking' ? 'Finding your place' : state.phase === 'loading' ? 'Getting your stream ready' : state.phase === 'ended' ? 'Finished' : state.phase === 'paused' ? 'Paused' : INITIAL_MESSAGE);
