@@ -26,6 +26,7 @@ async function panel(t, options = {}) {
     const token = url.searchParams.get('token');
     if (/^\/live\/.*\.m3u8$/.test(url.pathname) && !token) {
       if (state.closed) return res.writeHead(403).end('no');
+      if (state.leadsTo) return res.writeHead(302, { Location: state.leadsTo, 'Content-Length': 0 }).end();
       const id = `t${++state.next}`; state.tokens.add(id);
       return res.writeHead(302, { Location: `http://203.0.113.21${url.pathname}?token=${id}` }).end();
     }
@@ -133,6 +134,21 @@ test('what the provider refuses is left out and asked for in the usual way', asy
   assert.match((await qualities.liveStart.playlist).text, /STREAM-INF/); assert.equal(await qualities.liveStart.segment, null);
   assert.equal(asked(state).length, 0);
   await assert.rejects(requestLive('/playback?connectionId=missing&itemId=1&kind=live', new AbortController().signal), (error) => !!error.message);
+});
+
+test('an address that leads nowhere is explained, and the server goes on for everybody else', async (t) => {
+  const state = await panel(t);
+  // Refused between the last byte of the provider's answer and its end, when Node listens to no error of the connection.
+  for (const leadsTo of ['http://203.0.113.20/live/viewer/fixture-password/7.m3u8', 'http://127.0.0.1/7.m3u8', 'http://192.168.1.10/7.m3u8', 'http://', 'http://a:b@203.0.113.20/7.m3u8']) {
+    state.leadsTo = leadsTo;
+    for (let i = 0; i < 3; i++) {
+      const start = await requestLive(playbackPath(channel(7)), new AbortController().signal);
+      assert.equal(await start.liveStart.playlist, null); assert.equal(await start.liveStart.segment, null);
+      const plain = await state.fetch(start.url); assert.ok(plain.status >= 400 && plain.status < 600); assert.ok((await plain.json()).error);
+    }
+  }
+  state.leadsTo = undefined;
+  assert.match((await (await requestLive(playbackPath(channel(8)), new AbortController().signal)).liveStart.playlist).text, /#EXTM3U/);
 });
 
 test('a segment that is cut off does not pass for a whole one', async (t) => {

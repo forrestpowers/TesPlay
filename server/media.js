@@ -15,8 +15,15 @@ import { sendLiveStart } from "./live-start.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
-class PinnedHttpAgent extends http.Agent { getName(options) { return `${super.getName(options)}:${options.validatedAddress}`; } }
-class PinnedHttpsAgent extends https.Agent { getName(options) { return `${super.getName(options)}:${options.validatedAddress}`; } }
+//
+// Between two requests Node itself listens to no error of a connection it keeps, and an error
+// nobody listens to ends the whole process: a request that is given up just as its answer
+// ends would take everybody's streams with it. Every connection therefore has a listener.
+const pinned = (Agent) => class extends Agent {
+  getName(options) { return `${super.getName(options)}:${options.validatedAddress}`; }
+  createConnection(...given) { return super.createConnection(...given)?.on("error", () => {}); }
+};
+const PinnedHttpAgent = pinned(http.Agent), PinnedHttpsAgent = pinned(https.Agent);
 const poolOptions={keepAlive:true,maxSockets:12,maxFreeSockets:4,timeout:45000};
 const httpPool=new PinnedHttpAgent(poolOptions),httpsPool=new PinnedHttpsAgent(poolOptions);
 

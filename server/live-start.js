@@ -82,7 +82,7 @@ export async function sendLiveStart(req, res, playback, handler, behind) {
     const headers = { ...req.headers };
     for (const name of ["range", "if-none-match", "if-range"]) delete headers[name];
     if (range) headers.range = range;
-    handler(Object.create(req, { method: { value: "GET" }, params: { value: { token } }, query: { value: {} }, headers: { value: headers } }), reply, () => reply.destroy());
+    handler(Object.create(req, { method: { value: "GET" }, params: { value: { token } }, query: { value: {} }, headers: { value: headers } }), reply, () => reply.status(502).end());
   });
   try {
     await send(PIECE.playback, Buffer.from(JSON.stringify(playback)));
