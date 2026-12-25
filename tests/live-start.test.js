@@ -32,12 +32,20 @@ async function panel(t, options = {}) {
       const id = `t${++state.next}`; state.tokens.add(id);
       return res.writeHead(302, { Location: `http://203.0.113.21${url.pathname}?token=${id}` }).end();
     }
+    if (/^\/live\/.*\.ts$/.test(url.pathname)) {
+      res.writeHead(200, { 'Content-Type': 'video/mp2t' }); const timer = setInterval(() => res.write(SEGMENT.subarray(0, 1880)), 10);
+      return res.once('close', () => clearInterval(timer));
+    }
     if (/\.m3u8$/.test(url.pathname)) {
+      if (state.moody > 0) { state.moody--; return res.writeHead(403).end('not now'); }
       if (!state.tokens.has(token)) return res.writeHead(state.expired ?? 403).end('expired');
       return res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(state.playlist?.(token) ??
         `#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:40\n${[40, 41, 42, 43].map((n) => `#EXTINF:10,\n/hls/${token}/${n}.ts\n`).join('')}`);
     }
+    if (url.pathname === '/player_api.php') return res.end(JSON.stringify({ movie_data: { container_extension: 'mp4' }, info: {} }));
+    if (url.pathname.startsWith('/movie/')) { if (state.newest) state.tokens.clear(); return res.writeHead(404).end(); }
     if (!state.tokens.has(/^\/hls\/(\w+)\//.exec(url.pathname)?.[1])) return res.writeHead(403).end('token');
+    if (state.gone?.(Number(/(\d+)\.ts$/.exec(url.pathname)?.[1]))) return res.writeHead(403).end('gone');
     if (state.active >= 1) { state.refused++; return res.writeHead(403).end('too many'); }
     state.active++; state.most = Math.max(state.most, state.active);
     res.once('close', () => { state.active--; });
@@ -49,7 +57,7 @@ async function panel(t, options = {}) {
   const original = http.request;
   // Keep DNS/address validation intact; route the transport to this owned server.
   http.request = (target, settings, callback) => original(new URL(`http://127.0.0.1:${server.address().port}${target.pathname}${target.search}`), { ...settings, lookup: undefined }, callback);
-  const app = express(), connections = new Map([['c', { id: 'c', type: 'xtream', name: 'IPTV', config: { url: 'http://203.0.113.20', username: 'viewer', password: 'fixture-password' } }]]);
+  const app = express(), connections = new Map([['c', { id: 'c', type: 'xtream', name: 'IPTV', config: { url: 'http://203.0.113.20', username: 'viewer', password: 'fixture-password', output: state.output } }]]);
   app.use(express.json(), (req, _res, next) => { req.user = { id: 'owner' }; req.session = { id: req.headers['x-session'] || 'session' }; req.profile = req.headers['x-profile'] || 'p1'; next(); });
   registerProviderRoutes(app, { stars: () => [], getProfileId: (req) => req.profile, getConnection: (_req, id) => connections.get(id), sealMedia: () => '', openMedia: () => null }, { innertube: null, iptvOnDemand: true });
   app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message, code: error.code }));
@@ -219,6 +227,59 @@ test('whoever chose a channel last keeps the account’s only stream, and the ot
   assert.equal(state.next, 2, 'nobody signed in meanwhile');
   const asked = await watch('one'); assert.equal((await asked()).status, 200); assert.equal(state.next, 3);
   await wait(1050); assert.equal((await two()).status, 409); assert.equal((await asked()).status, 200); assert.equal(state.next, 3);
+});
+
+test('details of films opened on the phone end the car’s channel for a moment, and nobody is blamed for it', async (t) => {
+  const { now } = Date; let later = 0; t.mock.method(Date, 'now', () => now() + later);
+  const state = await panel(t, { newest: true });
+  const ask = (query, screen) => state.fetch(`/api/playback?connectionId=c&${query}`, { headers: { 'x-session': screen } });
+  const { url } = await (await ask('itemId=7&kind=live', 'car')).json(), list = async () => (await state.fetch(url, { headers: { 'x-session': 'car' } })).status;
+  assert.equal(await list(), 200);
+  for (let film = 1; film <= 6; film++) { later += 16_000; assert.equal((await ask(`itemId=${film}&kind=movie`, 'phone')).status, 200); await until(() => !state.tokens.size); assert.equal(await list(), 200); }
+  // The same without anybody looking into a film: another app is on the account.
+  const cuts = []; later += 32_000; assert.equal(await list(), 200); later += 8000;
+  while (cuts.at(-1) !== 409 && cuts.length < 9) { state.tokens.clear(); cuts.push(await list()); later += 8000; if (cuts.at(-1) === 200) assert.equal(await list(), 200); later += 8000; }
+  assert.deepEqual(cuts, [200, 200, 200, 409]);
+});
+
+test('a segment that has left the list is given up without signing in anew, and no other screen is blamed for it', async (t) => {
+  const { now } = Date; let later = 0, first = 40, old = 403; t.mock.method(Date, 'now', () => now() + later);
+  const state = await panel(t, { newest: true, gone: (n) => n < first && old, playlist: (token) => `#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:${first}\n${[0, 1, 2].map((i) => `#EXTINF:4,\n/hls/${token}/${first + i}.ts\n`).join('')}` });
+  const { url } = await (await state.fetch('/api/playback?connectionId=c&itemId=7&kind=live')).json(), list = async () => { const answer = await state.fetch(url); assert.equal(answer.status, 200); return (await answer.text()).match(/^\/api.*$/gm); };
+  const read = async (path) => { const answer = await state.fetch(path); await answer.arrayBuffer(); return answer.status; };
+  let [segment] = await list(); assert.equal(await read(segment), 206);
+  // On a slow line, or after a gap, the player asks for what the provider has let go of meanwhile. Again and again.
+  for (let i = 0; i < 8; i++) { [segment] = await list(); first += 5; later += 5000; const asked = state.asked.length; assert.equal(await read(segment), 502); assert.equal(state.asked.length - asked, 2, 'the segment, and the list'); }
+  assert.equal(state.next, 1); assert.equal(await read((await list())[1]), 206);
+  // One of a viewer that is not known any more is fetched under the new token, as long as it is listed.
+  segment = (await list())[2]; state.tokens.clear(); later += 5000; assert.equal(await read(segment), 206); assert.equal(state.next, 2); later += 5000; await list();
+  // Both at once: the viewer goes on with the new token, though not with this segment.
+  [segment] = await list(); state.tokens.clear(); first += 5; later += 20_000; assert.equal(await read(segment), 502); assert.equal(state.next, 3); await list(); assert.equal(state.next, 3);
+});
+
+test('gaps in the connection of the only screen are not taken for somebody else', async (t) => {
+  const { now } = Date; let later = 0; t.mock.method(Date, 'now', () => now() + later);
+  const state = await panel(t, { newest: true }), { url } = await (await state.fetch('/api/playback?connectionId=c&itemId=7&kind=live')).json();
+  const list = async () => (await state.fetch(url)).status; assert.equal(await list(), 200);
+  // The viewer's token runs out while nobody asks for anything.
+  for (let i = 0; i < 12; i++) { later += 4000; assert.equal(await list(), 200); later += 14_000; state.tokens.clear(); assert.equal(await list(), 200); }
+});
+
+test('a list that is refused now and then is asked for once more, and nobody is blamed for it', async (t) => {
+  const { now } = Date; let later = 0; t.mock.method(Date, 'now', () => now() + later);
+  const state = await panel(t), { url } = await (await state.fetch('/api/playback?connectionId=c&itemId=7&kind=live')).json();
+  for (let i = 0; i < 8; i++) { assert.equal((await state.fetch(url)).status, 200); later += 6000; state.moody = 1; }
+  assert.equal(state.next, 1, 'it signed in once');
+});
+
+test('two channels that come as one stream each show that the account allows both', async (t) => {
+  const { now } = Date; let later = 0; t.mock.method(Date, 'now', () => now() + later);
+  const state = await panel(t, { output: 'ts' }), on = (screen, init) => ({ ...init, headers: { 'x-session': screen } });
+  const ask = async (screen, id, more = '') => { const answer = await state.fetch(`/api/playback?connectionId=c&itemId=${id}&kind=live${more}`, on(screen)); return { status: answer.status, ...await answer.json() }; };
+  const watch = async (screen, id) => { const { url } = await ask(screen, id), { body } = await state.fetch(url, on(screen)); const reader = body.getReader(); t.after(() => reader.cancel()); void (async () => { while (!(await reader.read()).done); })().catch(() => {}); };
+  await watch('car', 1); later += 3000; await watch('home', 2);
+  later += 20_000; await wait(100); assert.equal((await ask('car', 1, '&again=1')).code, 'stream-taken', 'the provider may only be slow to end it');
+  later += 15_000; await wait(100); assert.equal((await ask('car', 1, '&again=1')).status, 200);
 });
 
 test('two screens that end each other’s session renew it less and less often', () => {

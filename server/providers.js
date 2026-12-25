@@ -717,7 +717,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   app.get(
     "/api/playback",
     route(async (req, res) => {
-      const c = connection(req, req.query.connectionId);
+      const asked = Date.now(), c = connection(req, req.query.connectionId);
       const id = String(req.query.itemId || "");
       const kind = String(req.query.kind || "movie");
       // A player that goes on by itself does not take the stream from somebody who has chosen something since.
@@ -744,8 +744,10 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       const conversion = () => compatibility === "video" ? { remux: "video", transcodeHeight: carHeight } : compatibility ? { remux: compatibility } : {};
       const converted = () => compatibility ? { compatibility, isLive: true, ...(compatibility === "video" ? { carModeHeight: carHeight } : {}) } : {};
       if (c.type === "xtream") {
-        media.learnLimit(req, c, async () => Number((await xtream(c)).user_info?.max_connections));
+        media.learnLimit(req, c, async () => { const most = (await xtream(c)).user_info?.max_connections; return /^\d+$/.test(most ?? "") ? Number(most) : NaN; });
         if (!IPTV_KINDS.includes(kind === "episode" ? "series" : kind)) throw iptvOnDemandOff();
+        // A title's details only ask how it plays; whoever plays it asks for a place in it.
+        if (kind !== "live" && req.query.start === undefined) media.looksInto(req, c);
         let category, extension, streamId, titleSource = null, titleDirect = {};
         if (kind === "live") {
           await ensureXtream(req,c,"live",id);
@@ -793,8 +795,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
             const durationSeconds = probe.durationSeconds || (titleSource.duration > 0 ? Math.round(titleSource.duration) : null);
             const requested = Math.max(0, Math.floor(Number(req.query.start) || 0));
             const wanted = durationSeconds ? Math.min(requested, Math.max(0, durationSeconds - 5)) : requested;
-            // A title's details only ask how it plays. Play asks for a place in it, and the
-            // conversion begins while this answer travels.
+            // For a title that is played, the conversion begins while this answer travels.
             const playing = req.query.start !== undefined;
             const { start, input } = playing ? await titles.place(title, plan, wanted, { answer: res }) : { start: wanted };
             return res.json({
@@ -804,7 +805,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
                 ...(plan.fps ? { transcodeFps: plan.fps } : {}),
                 ...(plan.copyVideo ? { transcodeCopyVideo: true } : {}),
                 ...(plan.hdr ? { transcodeHdr: plan.hdr } : {}),
-                ...(input ? { transcodeInput: input } : {}), ...(playing ? { viewer, chosen: { again } } : {}), failed: title.failed,
+                ...(input ? { transcodeInput: input } : {}), ...(playing ? { viewer, chosen: { again, asked } } : {}), failed: title.failed,
               }),
               type: "video", streamKind: "continuous-ts", compatibility: "vod",
               durationSeconds, startSeconds: start, ...carMode,
@@ -819,8 +820,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
             kind: type,
             ...conversion(),
             ...(film ? { film } : {}),
-            // A title's details only ask how it plays; whoever plays it asks for a place in it.
-            ...(kind === "live" || req.query.start !== undefined ? { chosen: { again, live: kind === "live" } } : {}),
+            ...(kind === "live" || req.query.start !== undefined ? { chosen: { again, asked, live: kind === "live" } } : {}),
           }),
           type,
           streamKind: extension === "ts" ? "continuous-ts" : "direct-file",

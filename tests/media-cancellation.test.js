@@ -153,6 +153,6 @@ test('an expired Xtream segment token renews the exact sequence through its owne
   try {
     const playlist=await (await fetch(`http://127.0.0.1:${viewer.address().port}${ticket}`)).text();const segment=playlist.split('\n').find(line=>line.startsWith('/api/media/'));
     const response=await fetch(`http://127.0.0.1:${viewer.address().port}${segment}`);assert.equal(response.status,200);assert.equal(await response.text(),'exact original sequence');
-    assert.equal(entries,2);assert.equal(denied,1);assert.deepEqual(credentials,[undefined,undefined,undefined]);
+    assert.equal(entries,2);assert.equal(denied,1);assert.deepEqual(credentials,[undefined,undefined,undefined,undefined]);
   } finally {http.request=original;provider.closeAllConnections();viewer.closeAllConnections();await Promise.all([new Promise(resolve=>provider.close(resolve)),new Promise(resolve=>viewer.close(resolve))]);}
 });

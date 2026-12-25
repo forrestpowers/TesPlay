@@ -540,6 +540,9 @@ export function createMediaService(ctx) {
   /** A piece of a chosen stream is on its way to `res`. At one of these events of `source` with the player still there, the provider has ended the stream. */
   const carries = (stream, res, source, ...endings) => {
     streams.served(stream);
+    // A channel arrives as it is broadcast, so what still comes shows that the provider goes on with it. Of a film much may be on its way.
+    let noted = Date.now();
+    if (stream.chosen?.live) source.on("data", () => { if (Date.now() - noted >= 5000) { noted = Date.now(); streams.served(stream); } });
     for (const ending of endings) source.once(ending, () => { if (!res.destroyed) { streams.seen(stream); streams.ended(stream); } });
     res.once("close", () => streams.seen(stream));
   };
@@ -873,6 +876,7 @@ export function createMediaService(ctx) {
       // A channel's playlist is read again and again; everything else opens a stream each time.
       const playlist = item === stream && item.kind === "hls";
       if (item === stream && !playlist) streams.opened(stream);
+      const asked = Date.now();
       upstream = await ask();
       if (before.length && upstream.statusCode >= 400 && ![404, 410, 416].includes(upstream.statusCode)) {
         upstream.resume();
@@ -881,43 +885,58 @@ export function createMediaService(ctx) {
         await Promise.all(before);
         upstream = await ask();
       }
+      // Some providers refuse a list now and then that they give a moment later. One whose token is void stays refused.
+      if (playlist && item.children && [401, 403, 404, 410].includes(upstream.statusCode)) {
+        upstream.resume();
+        await delay(250, undefined, { signal: controller.signal });
+        upstream = await ask();
+      }
       // Xtream can briefly reject a segment while registering a fresh HLS
       // viewer. Retry only authenticated playlist children, within a bounded
       // startup budget; never retry a denied catalog or unrelated media URL.
+      let unlisted = false;
       for (let attempt = 0; item.hlsChild && connection?.type === 'xtream' &&
            [403, 408, 429, 502, 503, 504].includes(upstream.statusCode) && attempt < 2 && !(stream && streams.taken(stream)); attempt++) {
         upstream.resume();
         const parent = resources.get(item.parentToken);
         if (attempt === 0 && upstream.statusCode === 403 && parent?.entryUrl) {
-          // Renewed a moment ago, for the playlist or for another segment: the new address is known already.
-          const again = mayRenew(parent), [listUrl, listHeaders] = again ? [parent.entryUrl, parent.entryHeaders] : [parent.url, parent.headers];
-          if (again && stream) streams.opened(stream);
-          const renewed = await requestRemote(listUrl, {
-            headers: listHeaders, allowedPrivateHosts: parent.allowedPrivateHosts,
-            timeout: 45000, signal: controller.signal, onSocket: retainSocket,
-          });
-          if (renewed.statusCode >= 200 && renewed.statusCode < 300) {
-            const text = await readBody(renewed, 2 * 1024 * 1024);
-            if (text.trimStart().startsWith('#EXTM3U')) {
-              if (stream) streams.served(stream);
-              let replacement;
-              rewriteHls(text, renewed.finalUrl, (url, metadata) => {
-                if (metadata && metadata.sequence === item.hlsSequence)
-                  replacement = validateRemoteUrl(url);
-                return url;
-              });
-              // Providers can encrypt filenames with the viewer's token. Use
-              // HLS sequence identity to retain the exact timeline on renewal.
-              if (replacement) {
-                const refreshedHeaders = redirectedHeaders(listHeaders, listUrl, renewed.finalUrl);
-                item.url = replacement.toString();
-                item.headers = replacement.origin === new URL(renewed.finalUrl).origin ? refreshedHeaders : {};
-                parent.url = renewed.finalUrl;
-                parent.headers = refreshedHeaders;
-                parent.manifest = undefined;
-              }
+          const refused = item.url, look = async (listUrl, listHeaders) => {
+            const list = await requestRemote(listUrl, {
+              headers: listHeaders, allowedPrivateHosts: parent.allowedPrivateHosts,
+              timeout: 45000, signal: controller.signal, onSocket: retainSocket,
+            });
+            if (list.statusCode < 200 || list.statusCode >= 300) { list.resume(); return false; }
+            const text = await readBody(list, 2 * 1024 * 1024);
+            if (!text.trimStart().startsWith('#EXTM3U')) return false;
+            if (stream) streams.served(stream);
+            let replacement;
+            rewriteHls(text, list.finalUrl, (url, metadata) => {
+              if (metadata && metadata.sequence === item.hlsSequence)
+                replacement = validateRemoteUrl(url);
+              return url;
+            });
+            parent.url = list.finalUrl;
+            parent.headers = redirectedHeaders(listHeaders, listUrl, list.finalUrl);
+            parent.manifest = undefined;
+            // Providers can encrypt filenames with the viewer's token. Use
+            // HLS sequence identity to retain the exact timeline on renewal.
+            if (replacement) {
+              item.url = replacement.toString();
+              item.headers = replacement.origin === new URL(list.finalUrl).origin ? parent.headers : {};
             }
-          } else renewed.resume();
+            unlisted = !replacement && item.hlsSequence !== undefined;
+            return true;
+          };
+          // Refused are the segments of a viewer whose token is void, and at some providers those that have left the
+          // list, as after a gap in the player's connection. The list tells which: signing in anew for an old segment
+          // helps nobody, and ends the stream it belongs to where an account allows one.
+          const listed = await look(parent.url, parent.headers);
+          if (!listed && stream && streams.ended(stream, asked)) break;
+          if ((!listed || !unlisted && item.url === refused) && mayRenew(parent)) {
+            if (stream) streams.opened(stream);
+            await look(parent.entryUrl, parent.entryHeaders);
+          }
+          if (unlisted) break;
         }
         await delay(250 * 2 ** attempt, undefined, { signal: controller.signal });
         upstream = await requestRemote(item.url, {
@@ -927,8 +946,8 @@ export function createMediaService(ctx) {
       }
       // Refused what it was given before: another screen or app may have the account's stream by now. (Not found is
       // said of a playlist then, too; of a segment or a film it means just that.)
-      if (stream && upstream.statusCode >= 400 && upstream.statusCode < 500 && ![408, 416, 425, 429, ...(playlist ? [] : [404, 410])].includes(upstream.statusCode)) {
-        const taken = streams.ended(stream);
+      if (stream && !unlisted && upstream.statusCode >= 400 && upstream.statusCode < 500 && ![408, 416, 425, 429, ...(playlist ? [] : [404, 410])].includes(upstream.statusCode)) {
+        const taken = streams.ended(stream, asked);
         if (taken) { upstream.resume(); return streamTaken(res, taken); }
       }
       // The playlist's own address carries a token, which the provider can retire while the
@@ -1584,6 +1603,8 @@ export function createMediaService(ctx) {
   }
   /** Why this screen must not go on by itself on this account, or null when it may. */
   const takenFrom = (req, connection) => connection.type === "xtream" ? streams.taken(viewerOf(req, connection)) : null;
+  /** The details of a film are asked for: that opens it, too. */
+  const looksInto = (req, connection) => streams.looked(viewerOf(req, connection));
   /** With somebody watching on another screen it matters how many streams the account allows: `ask` the provider, now and then. */
   const learnLimit = (req, connection, ask) => {
     const viewer = viewerOf(req, connection);
@@ -1592,5 +1613,5 @@ export function createMediaService(ctx) {
   /** Whether someone is watching: something is being relayed, or was a moment ago (a channel comes in pieces). */
   const watching = (withinMs = 60_000) => relaying > 0 || Date.now() - relayedAt < withinMs;
   const liveStart = (req, res, playback) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS);
-  return { register, handler, release, releaseHandler, liveStart, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, takenFrom, learnLimit, carModeAvailable: !!transcoder };
+  return { register, handler, release, releaseHandler, liveStart, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, looksInto, takenFrom, learnLimit, carModeAvailable: !!transcoder };
 }

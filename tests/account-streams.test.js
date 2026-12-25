@@ -70,10 +70,12 @@ test('a film that is converted shows after a minute without a pause that two str
 test('the provider is asked how many streams it allows once there is a second screen', () => {
   const { watch, pass, unsure, allows, stays, ended } = household(), one = watch('one'), second = { account: 'account', screen: 'two' };
   assert.deepEqual([unsure(one), unsure({ account: 'other', screen: 'two' }), unsure(second), unsure(second)], [false, false, true, false]);
-  allows(second, NaN); allows(second, 0); const two = watch('two'); assert.match(ended(one), ANOTHER); allows(second, 2); assert.equal(stays(one), null);
+  allows(second, NaN); const two = watch('two'); assert.match(ended(one), ANOTHER); allows(second, 2); assert.equal(stays(one), null);
   const three = watch('three'); pass(5, two, three); assert.match(stays(one), ANOTHER); assert.equal(stays(two), null);
   allows(second, 1); assert.equal(ended(two), null, 'fewer than it was seen to serve');
   pass(12 * 3600 - 10, two, three); assert.equal(unsure(second), false); pass(5, two, three); assert.equal(unsure(second), true);
+  // With 0 it sets no limit.
+  allows(second, 0); const four = watch('four'); pass(5, two, three, four); assert.equal(ended(one), null); assert.equal(ended(two), null);
 });
 
 test('an account that serves screens side by side allows as many', () => {
@@ -83,6 +85,10 @@ test('an account that serves screens side by side allows as many', () => {
   // A third one is too many: the oldest stops, and the other two are left alone.
   const three = watch('three'); pass(5, two, three);
   assert.match(ended(one), ANOTHER); assert.equal(stays(two), null); assert.equal(ended(two), null);
+  // Films are read in pieces, and each of them is opened anew.
+  const films = household(), left = films.watch('one', { live: false }); films.pass(3); const right = films.watch('two', { live: false });
+  for (let i = 1; i <= 5; i++) { films.pass(8); if (i === 3) assert.match(films.taken(left), ANOTHER); films.renew(left); films.renew(right); }
+  assert.equal(films.ended(left), null); assert.equal(films.taken(left), null);
   // One served after the other shows nothing.
   const other = household(), first = other.watch('one'); other.pass(60, first); const second = other.watch('two'); other.pass(60, second);
   other.renew(first); other.pass(5, first); assert.equal(other.ended(second), null); other.renew(second); assert.match(other.stays(first), ANOTHER);
@@ -102,6 +108,31 @@ test('a stream that ends again right after it was opened is left to whoever does
   for (let i = 0; i < 20; i++) { renew(asked); pass(30, asked); assert.equal(ended(asked), null); }
   // Films are read in many pieces, and providers break them off for other reasons, too.
   const film = watch('one', { live: false }); let cuts = 0; while (!taking(film, 4)) { renew(film); cuts++; } assert.equal(cuts, 5);
+});
+
+test('a choice counts from when it was asked for', () => {
+  const { watch, pass, ended, stays, taken } = household(), before = 1000_000; pass(3);
+  // A film was tapped first, but it took the provider so long that somebody went for a channel instead.
+  const channel = watch('one'); pass(2, channel); watch('one', { live: false, asked: before }); pass(20, channel);
+  const other = watch('two'); pass(4, other); assert.match(ended(channel), ANOTHER); assert.match(taken(channel), ANOTHER); assert.equal(stays(other), null);
+});
+
+test('a gap in the connection of the only screen is nobody else', () => {
+  const { watch, pass, ended, renew, stays } = household(), channel = watch('one');
+  // The address ran out while nobody asked for anything.
+  for (let i = 0; i < 12; i++) { pass(4, channel); pass(14); assert.equal(ended(channel), null); renew(channel); }
+  // What was asked for under the address before is refused after the new one is there.
+  for (let i = 0; i < 12; i++) { pass(2, channel); assert.equal(ended(channel, 1000), null); } assert.equal(stays(channel), null);
+  let cuts = 0; do { renew(channel); pass(7, channel); cuts++; } while (!ended(channel) && cuts < 20); assert.equal(cuts, 3);
+});
+
+test('a film that TesPlay looks into for its details has not taken the stream', () => {
+  const { watch, pass, ended, renew, looked, stays } = household(), channel = watch('one'), phone = { account: 'account', screen: 'phone' };
+  for (let i = 0; i < 12; i++) { looked(phone); pass(6, channel); assert.equal(ended(channel), null); renew(channel); pass(6, channel); }
+  // Once nobody looks any more it is somebody else, also when that began meanwhile.
+  let cuts = 0; do { renew(channel); pass(7); cuts++; } while (!ended(channel) && cuts < 20);
+  assert.equal(cuts, 5); assert.match(stays(channel), SOMEBODY);
+  looked({ account: 'nobody watches here', screen: 'phone' });
 });
 
 test('screens are told apart by their page, and accounts by who is signed in at the provider', () => {

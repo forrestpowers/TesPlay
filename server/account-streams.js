@@ -20,6 +20,10 @@ const CONVERTED_MS = 60_000, PAUSE_MS = 15_000;
 const WATCHED_MS = 30_000;
 /** Ended this soon after it was opened, so many times within so short a time: somebody else keeps taking it. A film is read in many pieces, and providers break those off for other reasons, too. */
 const SOON_MS = 20_000, TIMES = { channel: 3, film: 6 }, WITHIN_MS = 120_000;
+/** An address that has not been used for so long may have run out by itself, as after a gap in the screen's connection. */
+const UNUSED_MS = 12_000;
+/** A film's details are read from the film, which the provider may take for one stream more. What ends this soon after that says nothing about anybody else. */
+const LOOKED_MS = 30_000;
 /** Screens remembered for each account. */
 const SCREENS = 50;
 /** The provider is asked again how many streams it allows after half a day. */
@@ -41,7 +45,7 @@ export const screenOf = (req) => /^[\w-]{6,40}$/.exec(req.headers?.["x-tesplay-s
  */
 export function createAccountStreams({ now = Date.now, stop = () => {} } = {}) {
   const accounts = new Map();
-  const account = (id) => accounts.get(id) ?? accounts.set(id, { screens: new Map(), choices: 0, allowed: 1, askedAt: -Infinity }).get(id);
+  const account = (id) => accounts.get(id) ?? accounts.set(id, { screens: new Map(), choices: 0, allowed: 1, askedAt: -Infinity, lookedAt: -Infinity }).get(id);
   /** What is known of the screen this stream is on, unless that shows something else by now. */
   const of = (item) => { const screen = accounts.get(item.account)?.screens.get(item.screen); return screen?.item === item ? screen : null; };
   const reading = ({ item }) => item?.controllers?.size > 0;
@@ -50,8 +54,8 @@ export function createAccountStreams({ now = Date.now, stop = () => {} } = {}) {
   const since = (own) => (other) => other.converted && reading(other) || other.openedAt >= own.seenAt - SETTLED_MS;
   /** Whether `other` was still served when the newest stream had been open for a while. */
   const beside = (newest) => (other) => other !== newest && (other.converted
-    ? !newest.converted && Math.min(other.served, newest.served) - Math.max(newest.openedAt, other.steadyFrom) >= CONVERTED_MS
-    : other.served - newest.openedAt >= SETTLED_MS);
+    ? !newest.converted && Math.min(other.served, newest.served) - Math.max(newest.begunAt, other.steadyFrom) >= CONVERTED_MS
+    : other.served - newest.begunAt >= SETTLED_MS);
   /** Why this screen has to leave the stream to somebody, or null. */
   const lost = (own, mine) => {
     if (own.soon.filter((at) => now() - at < WITHIN_MS).length >= (own.live ? TIMES.channel : TIMES.film)) return BY_SOMEBODY;
@@ -60,17 +64,26 @@ export function createAccountStreams({ now = Date.now, stop = () => {} } = {}) {
   };
 
   return {
-    /** Something is about to be opened on a screen. With `again` nobody has chosen it: the screen goes on by itself. */
-    chosen(item, { again = false, live = false, converted = false } = {}) {
-      const mine = account(item.account), { screens } = mine, before = again && screens.get(item.screen), at = now();
+    /**
+     * Something is about to be opened on a screen. With `again` nobody has chosen it: the screen goes on by itself.
+     * What was `asked` for before the present choice took its time, and nobody waits for it there any more.
+     */
+    chosen(item, { again = false, live = false, converted = false, asked = now() } = {}) {
+      const mine = account(item.account), { screens } = mine, present = screens.get(item.screen), before = again && present, at = now();
+      if (present?.asked > asked) return;
       screens.delete(item.screen);
-      screens.set(item.screen, { item, live, converted, choice: before?.choice ?? ++mine.choices, openedAt: at, seenAt: at, served: 0, steadyFrom: at, over: false, yields: false, soon: before?.soon ?? [] });
+      screens.set(item.screen, { item, live, converted, asked, choice: before?.choice ?? ++mine.choices, begunAt: at, openedAt: at, seenAt: at, served: 0, steadyFrom: at, over: false, yields: false, soon: before?.soon ?? [] });
       if (screens.size > SCREENS) screens.delete(screens.keys().next().value);
     },
+    /** A film is about to be opened to see what is in it, not to be watched. */
+    looked({ account: id }) { if (accounts.has(id)) accounts.get(id).lookedAt = now(); },
     /** The provider is asked for the stream anew. */
     opened(item) {
-      const screen = of(item);
-      if (screen) Object.assign(screen, { openedAt: now(), seenAt: now(), served: 0, over: false, yields: false });
+      const screen = of(item), at = now();
+      if (!screen) return;
+      // A film is read in pieces. The next one is no new stream as long as it goes on.
+      if (screen.over || at - screen.served >= WATCHED_MS) screen.begunAt = at;
+      Object.assign(screen, { openedAt: at, seenAt: at, served: 0, over: false, yields: false });
     },
     /** The provider answers with a piece of it. */
     served(item) {
@@ -79,7 +92,7 @@ export function createAccountStreams({ now = Date.now, stop = () => {} } = {}) {
       if (now() - screen.served > PAUSE_MS) screen.steadyFrom = now();
       Object.assign(screen, { served: now(), seenAt: now(), over: false });
       const mine = account(item.account), together = [screen, ...others(screen, mine)].filter(({ served, over }) => served && !over);
-      const newest = together.reduce((one, other) => other.openedAt > one.openedAt ? other : one);
+      const newest = together.reduce((one, other) => other.begunAt > one.begunAt ? other : one);
       mine.allowed = Math.max(mine.allowed, 1 + together.filter(beside(newest)).length);
     },
     /** It was still arriving until now. */
@@ -87,11 +100,15 @@ export function createAccountStreams({ now = Date.now, stop = () => {} } = {}) {
       const screen = of(item);
       if (screen && !screen.over) screen.seenAt = now();
     },
-    /** The provider refuses what it has served, or broke it off. Returns why it has to stay so, or null when it may be opened again. */
-    ended(item) {
+    /**
+     * The provider refuses what it has served, or broke it off. Returns why it has to stay so, or null when it may be opened
+     * again. What was `asked` for before the stream was opened anew says nothing about it.
+     */
+    ended(item, asked = Infinity) {
       const screen = of(item);
       if (!screen) return null;
       const mine = account(item.account), at = now();
+      if (asked < screen.openedAt) return screen.over ? lost(screen, mine) : null;
       // Refused from the start, or since it was opened anew: then nobody has taken it.
       if (!screen.served) { screen.soon = []; return null; }
       if (screen.over) return lost(screen, mine);
@@ -101,7 +118,7 @@ export function createAccountStreams({ now = Date.now, stop = () => {} } = {}) {
       // This one was chosen last, so when another one's stream has ended it, that one has to stop.
       const rivals = others(screen, mine), blamed = rivals.length < mine.allowed ? [] : rivals.filter(since(screen)).filter(({ choice }) => choice < screen.choice);
       for (const other of blamed) { other.over = other.yields = true; if (other.converted) stop(other.item); }
-      if (!blamed.length) screen.soon = at - screen.openedAt < SOON_MS ? [...screen.soon, at].slice(-TIMES.film) : [];
+      if (!blamed.length && at - mine.lookedAt >= LOOKED_MS && at - screen.seenAt < UNUSED_MS) screen.soon = at - screen.openedAt < SOON_MS ? [...screen.soon, at].slice(-TIMES.film) : [];
       return lost(screen, mine);
     },
     /** Whether to ask the provider how many streams it allows: somebody watches on another screen of the account already. */
@@ -111,8 +128,8 @@ export function createAccountStreams({ now = Date.now, stop = () => {} } = {}) {
       mine.askedAt = now();
       return true;
     },
-    /** It says so many. */
-    allows({ account: id }, count) { const mine = account(id); if (count > mine.allowed) mine.allowed = count; },
+    /** It says so many. With 0 it sets no limit. */
+    allows({ account: id }, count) { const mine = account(id), most = count === 0 ? Infinity : count; if (most > mine.allowed) mine.allowed = most; },
     /** It was closed here. */
     closed(item) {
       const screen = of(item);
