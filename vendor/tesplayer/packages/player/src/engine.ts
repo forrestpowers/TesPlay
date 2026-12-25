@@ -2187,6 +2187,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       }
     })();
     void this.trackTask(operation, producer).catch(() => undefined);
+    let shownEarly = false;
     let previousSeen: number | null = null;
     let frameInterval: number | null = null;
     let windowFrames = 0;
@@ -2198,6 +2199,16 @@ export class CanvasPlayerEngine implements PlayerEngine {
         if (!sample) break;
         try {
           this.ensureCurrent(operation);
+          // TesPlay patch: after a pause a live title is read from the keyframe before the place where
+          // it goes on. When that picture came before any sound it was taken for the place itself, and
+          // the sound was held back by as much.
+          if (
+            this.state.isLive &&
+            operation.liveTimelineOffset === null &&
+            this.state.diagnostics.renderedFrames > 0 &&
+            sample.timestamp < rawStart
+          )
+            operation.liveTimelineOffset = start - (rawStart - timelineOrigin);
           const mediaTimestamp = this.normalizeMediaTimestamp(
             'video',
             sample.timestamp,
@@ -2235,7 +2246,16 @@ export class CanvasPlayerEngine implements PlayerEngine {
           }
           // TesPlay patch: a live channel shows its first picture the moment it is decoded. It
           // stands still until the sound that sets the pace begins, some tenths of a second later.
-          if (this.state.isLive && operation.lastVideoTimestamp === null) this.drawSample(sample);
+          // Opened again after a pause it is decoded from the keyframe before the place where the
+          // sound goes on: what lies between is not shown.
+          if (
+            this.state.isLive &&
+            !shownEarly &&
+            (mediaTimestamp >= start || this.state.diagnostics.renderedFrames === 0)
+          ) {
+            shownEarly = true;
+            this.drawSample(sample);
+          }
           const due = await this.waitUntilVideoDue(mediaTimestamp, start, operation);
           this.ensureCurrent(operation);
           const now = this.presentationNow();
