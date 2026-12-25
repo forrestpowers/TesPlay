@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, CalendarClock, Film, LayoutGrid, Radio, Search, Star, Tv } from 'lucide-react';
 import { api, errorMessage } from './api';
@@ -6,7 +6,7 @@ import { Busy, Empty, RefreshButton } from './components';
 import { invalidateHomePreview } from './home-library';
 import { readDevicePreference, writeDevicePreference } from './device-preferences';
 import LiveGuide from './LiveGuide';
-import { bundleIptvCategories, bundleIptvItems, isIptv, supportsIptvKind } from './iptv-library';
+import { bundleIptvCategories, bundleIptvItems, isIptv, sameCategories, supportsIptvKind, takeTurns } from './iptv-library';
 import type { IptvCategory } from './iptv-library';
 import { useStableCallback } from './stable-callback';
 import type { CatalogResult } from './library-browser';
@@ -15,6 +15,15 @@ import type { Connection, Library, MediaItem, Starred } from './types';
 /** Live TV as cards or as a program guide, remembered in this browser. */
 const LIVE_GUIDE_KEY = 'tesplay.liveGuide';
 const kinds = [['live', 'Live TV', Radio], ['movie', 'Movies', Film], ['series', 'TV shows', Tv]] as const;
+// A provider can have hundreds of categories: only what changes about one draws it again.
+type CategoryActions = { onChoose: (value: IptvCategory) => void; onStar: (value: IptvCategory, starred: boolean) => void };
+const CategoryRow = memo(function CategoryRow({ value, chosen, starred, onChoose, onStar }: { value: IptvCategory; chosen: boolean; starred: boolean } & CategoryActions) {
+  return <div className="sidebar-category"><button className={`sidebar-link ${chosen ? 'selected' : ''}`} onClick={() => onChoose(value)}>{value.name}</button><button className={`category-star icon-button ${starred ? 'selected' : ''}`} aria-pressed={starred} aria-label={`${starred ? 'Unstar' : 'Star'} ${value.name}`} onClick={() => onStar(value, starred)}><Star size={16} fill={starred ? 'currentColor' : 'none'}/></button></div>;
+});
+const Categories = memo(function Categories({ categories, chosen, stars, ...actions }: { categories: IptvCategory[]; chosen?: string; stars: Library['stars'] } & CategoryActions) {
+  const marked = new Set(stars?.flatMap(s => s.kind === 'category' ? [`${s.connectionId}\n${s.id}`] : []));
+  return <div className="sidebar-categories">{categories.map(value => <CategoryRow key={value.name} value={value} chosen={chosen === value.name} starred={value.sources.every(source => marked.has(`${source.connectionId}\n${source.id}`))} {...actions}/>)}</div>;
+});
 export default function IptvBundleBrowser({ connections: allConnections, library, onStar, onOpen, onConnect, query: globalQuery,
   renderItems, renderParent, initialKind = 'all', initialConnection, initialCategory = '', onBack, lockKind = false }: {
   connections: Connection[]; library: Library; onStar: (s:Starred) => void; onOpen: (item:MediaItem) => void;
@@ -47,13 +56,13 @@ export default function IptvBundleBrowser({ connections: allConnections, library
         return api<CatalogResult>(`/catalog?${params}`,undefined,undefined,controller.signal);
       }));
       const result:CatalogResult = {
-        items: [...new Map(batches.flatMap(r => r.items).map(item => [`${item.type}:${item.id}`,item])).values()],
+        items: [...new Map(takeTurns(batches.map(r => r.items)).map(item => [`${item.type}:${item.id}`,item])).values()],
         categories: batches[0]?.categories, hasMore: batches.some(r => r.hasMore),
       };
       if (controller.signal.aborted) return;
       if (force) invalidateHomePreview(c.id);
       setResults(previous => ({...previous,[c.id]:result}));
-      setCategoryResults(previous => ({...previous,[c.id]:result}));
+      setCategoryResults(previous => sameCategories(previous[c.id]?.categories,result.categories) ? previous : {...previous,[c.id]:result});
     });
     void Promise.allSettled(requests).then(outcomes => {
       if (controller.signal.aborted) return;
@@ -63,19 +72,18 @@ export default function IptvBundleBrowser({ connections: allConnections, library
   },[allConnections,kind,category,query,page,refresh]);
   const choose = (value:IptvCategory | null) => {setCategory(value);setPage(1);};
   const changeKind = (value:string) => {setKind(value);setCategory(null);setCategoryResults({});setDraft('');setPage(1);};
-  const items = useMemo(() => bundleIptvItems(results),[results]), categories = useMemo(() => bundleIptvCategories(categoryResults),[categoryResults]);
+  const items = useMemo(() => bundleIptvItems(results,!!query.trim()),[results]), categories = useMemo(() => bundleIptvCategories(categoryResults),[categoryResults]);
   const open = useStableCallback((item:MediaItem) => item.type === 'series' ? setParent(item) : onOpen(item));
+  const chooseCategory = useStableCallback((value:IptvCategory) => choose(value));
+  const starCategory = useStableCallback(async (value:IptvCategory, starred:boolean) => {
+    for (const source of value.sources) if (Boolean(library.stars?.some(s => s.connectionId === source.connectionId && s.id === source.id && s.kind === 'category')) === starred) await onStar({...source,kind:'category',title:value.name});
+  });
   if (parent) return renderParent(parent, () => setParent(null));
   return <div className="library-layout">
     <aside className="library-sidebar" aria-label="IPTV bundle categories">{!lockKind && <><div className="sidebar-label">IPTV · {connections.length} {connections.length === 1 ? 'connection' : 'connections'}</div>
       {kinds.filter(([id]) => connections.some(c => c.type === 'xtream' && (id === 'live' || c.onDemand) && (!c.access || c.access.kinds.includes(id)) || c.type === 'm3u' && id === 'live' && (!c.access || c.access.kinds.includes(id)))).map(([id,title,Icon]) => <button key={id} className={`sidebar-link ${kind === id ? 'selected' : ''}`} onClick={() => changeKind(id)}><Icon size={18}/>{title}</button>)}</>}
       <div className="sidebar-label">Categories</div><button className={`sidebar-link ${!category ? 'selected' : ''}`} onClick={() => choose(null)}>All {kind === 'live' ? 'channels' : kind === 'series' ? 'shows' : 'movies'}</button>
-      <div className="sidebar-categories">{categories.map(value => {
-        const starred = value.sources.every(source => library.stars?.some(s => s.connectionId === source.connectionId && s.id === source.id && s.kind === 'category'));
-        return <div className="sidebar-category" key={value.name}><button className={`sidebar-link ${category?.name === value.name ? 'selected' : ''}`} onClick={() => choose(value)}>{value.name}</button><button className={`category-star icon-button ${starred ? 'selected' : ''}`} aria-pressed={starred} aria-label={`${starred ? 'Unstar' : 'Star'} ${value.name}`} onClick={async () => {
-          for (const source of value.sources) if (Boolean(library.stars?.some(s => s.connectionId === source.connectionId && s.id === source.id && s.kind === 'category')) === starred) await onStar({...source,kind:'category',title:value.name});
-        }}><Star size={16} fill={starred ? 'currentColor' : 'none'}/></button></div>;
-      })}</div>
+      <Categories categories={categories} chosen={category?.name} stars={library.stars} onChoose={chooseCategory} onStar={starCategory}/>
     </aside>
     <div className="library-main"><div className="library-heading"><div>{onBack && <button className="text-button iptv-library-back" onClick={onBack}><ArrowLeft size={17}/>All sources</button>}<span className="eyebrow">YOUR IPTV, TOGETHER</span><h1>{kinds.find(k => k[0] === kind)?.[1] || 'IPTV'}</h1><p>Selected categories from all your IPTV connections.</p></div><RefreshButton label="Refresh IPTV library" onRefresh={() => setRefresh(value => value + 1)}/></div>
       <div className="library-search"><div className="inline-search"><Search size={18}/><input aria-label="Search this library" value={draft} placeholder="Search IPTV…" onChange={e => setDraft(e.target.value)}/></div>
