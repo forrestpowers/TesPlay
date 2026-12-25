@@ -53,6 +53,9 @@ test("titles are played directly, passed through or converted, whichever does th
   assert.deepEqual(planTitleConversion(light, 480), { height: 480, carModeHeight: 480 }, "smaller than the title: converted");
   assert.deepEqual(planTitleConversion(ac3, null), { height: 1080, copyVideo: true }, "only the sound is in the way");
   assert.deepEqual(planTitleConversion(ac3, 720), { height: 720, copyVideo: true, carModeHeight: 720 });
+  assert.equal(planTitleConversion(ac3, null, { dolby: true }), null, "the browser decodes the sound: plays directly");
+  assert.deepEqual(planTitleConversion(ac3, 720, { dolby: true }), { direct: true, carModeHeight: 720 });
+  assert.deepEqual(planTitleConversion(ac3, 480, { dolby: true }), planTitleConversion(ac3, 480), "too large for this size either way");
   const heavy = { bitrateKbps: 9000, video: { codec: "h264", height: 1080, fps: 23.976, eightBit: true, progressive: true, hdr: null }, audio: { codec: "eac3" } };
   assert.deepEqual(planTitleConversion(heavy, null), { height: 1080, copyVideo: true }, "native keeps the full-size picture");
   assert.deepEqual(planTitleConversion(heavy, 720), { height: 720, carModeHeight: 720 });

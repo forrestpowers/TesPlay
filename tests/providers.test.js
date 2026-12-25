@@ -96,6 +96,7 @@ async function fixture(t, options = {}) {
       connections.set(id, saved);
       return { id, type: saved.type, name: saved.name };
     },
+    ...options.context,
   };
   // InnerTube is disabled unless a test injects a fake, so no test reaches YouTube.
   registerProviderRoutes(app, ctx, { remoteData: options.remoteData, resolveYouTube: options.resolveYouTube, innertube: options.innertube ?? null, iptvOnDemand: options.iptvOnDemand ?? true });
@@ -368,6 +369,28 @@ test(
     );
   },
 );
+
+test("a film with Dolby sound plays from its file in a browser that decodes it, and is converted in any other", async (t) => {
+  let sound = "eac3";
+  const transcoder = await listen((req, res) => res.end(JSON.stringify({ durationSeconds: 7200, bitrateKbps: 9000, video: { codec: "h264", height: 1080, fps: 24, eightBit: true, progressive: true, hdr: null }, audio: { codec: sound } })));
+  t.after(transcoder.close);
+  const original = http.request;
+  t.mock.method(http, "request", (url, options, callback) => String(url).startsWith("http://203.0.113.40/")
+    ? original(new URL(transcoder.url + url.pathname), { ...options, agent: false, lookup: undefined }, callback) : original(url, options, callback));
+  const f = await fixture(t, {
+    context: { transcoderUrl: "http://203.0.113.40/", transcoderToken: "dolby-sound-test-token-0123456789" },
+    remoteData: async () => ({ movie_data: { container_extension: "mkv" } }),
+  });
+  const id = f.add("xtream", { url: "http://203.0.113.10/", username: "user", password: "provider-secret" });
+  const play = async (item, more = "") => (await f.request(`/api/playback?connectionId=${id}&itemId=${item}&kind=movie${more}`)).json();
+  assert.equal((await play(1)).streamKind, "continuous-ts");
+  assert.equal((await play(1, "&sound=dolby")).streamKind, "direct-file");
+  assert.equal((await play(1, "&sound=other")).streamKind, "continuous-ts");
+  // Car mode still makes a heavy picture smaller, and DTS still needs converting.
+  assert.equal((await play(1, "&sound=dolby&compatibility=video&carHeight=720")).streamKind, "continuous-ts");
+  sound = "dts";
+  assert.equal((await play(2, "&sound=dolby")).streamKind, "continuous-ts");
+});
 
 test("the file behind a film or episode is asked for once, and again when it does not open or an episode is new", async (t) => {
   const asked = [], opened = [];
