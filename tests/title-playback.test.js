@@ -20,8 +20,8 @@ const numbered = (size, from = 0) => { const bytes = Buffer.alloc(size); for (le
 const until = async (condition, what) => { for (let i = 0; i < 400; i++) { if (condition()) return; await delay(5); } assert.fail(what); };
 
 /** The app with a provider and a transcoder that only notes what it is asked and sends `state.sends` bytes without end. */
-async function fixture(t, { openingWaitMs, conversionWaitMs } = {}) {
-  const state = { log: [], open: 0, most: 0, converting: 0, health: { ok: true, excerpts: true }, status: 200, sends: 188 * 40 };
+async function fixture(t, { openingWaitMs, conversionWaitMs, userInfo } = {}) {
+  const state = { log: [], asked: 0, open: 0, most: 0, converting: 0, health: { ok: true, excerpts: true }, status: 200, sends: 188 * 40 };
   const provider = await listen(t, async (req, res) => {
     if (state.refuse > 0) { state.refuse--; return res.writeHead(403).end(); }
     const bytes = FILMS[/(\d+)\.mkv$/.exec(req.url)?.[1]], start = Number(/\d+/.exec(req.headers.range)?.[0]);
@@ -38,7 +38,7 @@ async function fixture(t, { openingWaitMs, conversionWaitMs } = {}) {
     state.log.push({ path: req.url, open: state.open, converting: state.converting, ...JSON.parse(text) });
     state.converting++; res.once('close', () => { state.converting--; });
     if (state.status !== 200) return res.writeHead(state.status).end(JSON.stringify({ error: 'This title could not be converted.' }));
-    res.writeHead(200, { 'Content-Type': 'video/mp2t' }).write(numbered(state.sends)); state.more = (bytes) => res.write(bytes); state.finish = (bytes) => res.end(bytes);
+    res.writeHead(200, { 'Content-Type': 'video/mp2t' }).write(numbered(state.sends)); state.more = (bytes) => res.write(bytes); state.finish = (bytes) => res.end(bytes); state.breakOff = () => res.destroy();
   });
   const original = http.request;
   t.mock.method(http, 'request', (url, options, callback) => original(new URL((String(url).startsWith('http://203.0.113.40') ? transcoder : provider) + url.pathname), { ...options, agent: false, lookup: undefined }, callback));
@@ -48,7 +48,10 @@ async function fixture(t, { openingWaitMs, conversionWaitMs } = {}) {
     transcoderUrl: 'http://203.0.113.40:4190', transcoderToken: 'title-playback-test-token-0123456789', openingWaitMs, conversionWaitMs, stars: () => [], getProfileId: () => 'p1',
     getConnection: () => ({ id: '1', type: 'xtream', name: 'tv', config: { url: 'http://203.0.113.10/', username: 'user', password: 'secret' } }),
     readProviderCatalog: (id, name) => rows.get(name) ?? null, writeProviderCatalog: (id, name, _fingerprint, value) => rows.set(name, structuredClone(value)), deleteProviderCatalog: (id, name) => rows.delete(name),
-  }, { remoteData: async () => ({ movie_data: { container_extension: 'mkv' }, info: { duration_secs: 600 } }), innertube: null, iptvOnDemand: true });
+  }, { remoteData: async (url) => {
+    if (!new URL(url).searchParams.has('action')) { state.asked++; return { user_info: userInfo }; }
+    return { movie_data: { container_extension: 'mkv' }, info: { duration_secs: 600 } };
+  }, innertube: null, iptvOnDemand: true });
   app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
   const base = await listen(t, app);
   const play = async (id, query = '', headers = {}) => { const response = await fetch(`${base}/api/playback?connectionId=1&kind=movie&itemId=${id}${query}`, { headers }); assert.equal(response.status, 200); return response.json(); };
@@ -161,6 +164,35 @@ test('a conversion that fails says why, and the second time has the file looked 
     assert.deepEqual([await attempt(), await attempt(), await attempt()], [true, false, true]); assert.equal(rows.size, 0);
     t.mock.restoreAll();
   }
+});
+
+test('a conversion that the provider ends does not take the stream back from another screen by itself', async (t) => {
+  const { state, base, play } = await fixture(t), FILM = 'kind=movie&itemId=2&start=0', CHANNEL = 'kind=live&itemId=7&compatibility=video';
+  const ask = (screen, what, more = '') => fetch(`${base}/api/playback?connectionId=1&${what}${more}`, { headers: { 'x-session': screen } });
+  const watch = async (screen, what, more) => { const response = await fetch(base + (await (await ask(screen, what, more)).json()).url, { headers: { 'x-session': screen } }); await take({ body: response.body }, 188); return response; };
+  const refused = async (response) => { assert.equal(response.status, 409); const { error } = await response.json(); return error; };
+  // Another app cannot be seen. A channel that ends right after it was opened, and then again and again, is left to it.
+  for (const more of ['', '&again=1', '&again=1']) { await watch('one', CHANNEL, more); state.finish(); await delay(30); }
+  assert.match(await refused(await ask('one', CHANNEL, '&again=1')), /^The provider keeps ending this stream/); assert.equal((await ask('one', CHANNEL)).status, 200);
+  for (const [older, newer] of [[FILM, CHANNEL], [CHANNEL, FILM], [CHANNEL, CHANNEL]]) {
+    await watch('one', older); const { breakOff } = state;
+    await watch('two', newer); breakOff(); await delay(30);
+    assert.match(await refused(await ask('one', older, '&again=1')), /^Another screen started watching/);
+    assert.equal((await ask('two', newer, '&again=1')).status, 200); assert.equal((await ask('one', older)).status, 200);
+  }
+  // The transcoder opens a film anew by itself when the provider breaks it off, which ends the channel. Then the film is over.
+  await watch('one', FILM); await watch('two', CHANNEL); const running = state.converting;
+  state.breakOff(); await until(() => state.converting === running - 2, 'the conversion of the film goes on');
+  assert.match(await refused(await ask('one', FILM, '&again=1')), /^Another screen started watching/); assert.equal((await ask('two', CHANNEL, '&again=1')).status, 200);
+});
+
+test('two screens watch side by side on an account whose provider allows it', async (t) => {
+  const { state, base } = await fixture(t, { userInfo: { auth: 1, max_connections: '2' } }), FILM = 'kind=movie&itemId=2&start=0', CHANNEL = 'kind=live&itemId=7&compatibility=video';
+  const ask = (screen, what, more = '') => fetch(`${base}/api/playback?connectionId=1&${what}${more}`, { headers: { 'x-session': screen } });
+  const watch = async (screen, what) => take({ body: (await fetch(base + (await (await ask(screen, what)).json()).url, { headers: { 'x-session': screen } })).body }, 188);
+  await watch('one', FILM); assert.equal(state.asked, 0); await watch('two', CHANNEL); assert.equal(state.asked, 1);
+  state.breakOff(); await delay(30); assert.equal(state.converting, 1, 'the film goes on');
+  assert.equal((await ask('two', CHANNEL, '&again=1')).status, 200); assert.equal((await ask('one', FILM, '&again=1')).status, 200); assert.equal(state.asked, 1);
 });
 
 test('a stream that stands still because its viewer has paused is not given up', async (t) => {

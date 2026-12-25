@@ -55,6 +55,16 @@ export function replayingFetch(read: () => PlaylistRead | undefined, used: () =>
   };
 }
 
+/** The same answer, and word when all of it has been read. */
+export function untilItEnds(response: Response, over: () => void): Response {
+  if (!response.ok || !response.body) return response;
+  const reader = response.body.getReader();
+  return new Response(new ReadableStream<Uint8Array>({
+    async pull(controller) { const { value, done } = await reader.read(); if (!done) return controller.enqueue(value); over(); controller.close(); },
+    cancel: (reason) => reader.cancel(reason),
+  }, { highWaterMark: 0 }), { status: response.status, headers: response.headers });
+}
+
 /** What this browser makes of Dolby sound (see dolby-decoder.ts), and how to have the title opened again without that. */
 type DolbySound = { dolby?: boolean; withoutDolby?: () => void };
 /** Asked when the engine opens a conversion again: whether the player goes on with a new one instead. */
@@ -220,7 +230,7 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
         // connection allowance is not used twice.
         release();
         let replacement: Playback;
-        try { replacement = await api<Playback>(playbackPath(item,{...root.settings,audioRemux:true}), undefined, undefined, operationSignal); }
+        try { replacement = await api<Playback>(playbackPath(item,{...root.settings,audioRemux:true,again:true}), undefined, undefined, operationSignal); }
         catch (error) {
           operationSignal.throwIfAborted();
           compatibilityFailure = `${reason}. ${error instanceof Error && error.message ? error.message : 'Audio conversion is unavailable for this channel.'}`;
@@ -244,14 +254,16 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
     },
   };
   const replaying = replayingFetch(() => startPlaylist, () => { startPlaylist = undefined; }, files.fetch);
-  let converting = false, conversionWhole = false;
+  let converting = false, conversionWhole = false, channelBrokeOff = false;
   const fetchForEngine: typeof fetch = async (input, init) => {
     if (live?.answers(input, init)) return live.fetch(input, init);
+    // A channel that comes as one long answer, converted for this screen, has no end: something broke it off then.
+    if (current.isLive && current.streamKind === 'continuous-ts') return untilItEnds(await replaying(input, init), () => { channelBrokeOff = true; });
     if (playback.compatibility !== 'vod') return replaying(input, init);
     // After a failure the engine would read the whole conversion again, from its beginning.
     if (converting && elsewhere?.()) return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     converting = true; conversionWhole = false;
     return readAhead(await replaying(input, init), signal, (from, signal) => tesPlayFetch(input, { credentials: 'same-origin', headers: { 'X-TesPlay-From': String(from) }, signal }), () => { conversionWhole = true; });
   };
-  return { session: current, services, fetch: fetchForEngine, createInput: files.createInput, readsAtOnce: files.readsAtOnce, get compatibilityFailure() { return compatibilityFailure; }, get conversionWhole() { return conversionWhole; } };
+  return { session: current, services, fetch: fetchForEngine, createInput: files.createInput, readsAtOnce: files.readsAtOnce, get compatibilityFailure() { return compatibilityFailure; }, get conversionWhole() { return conversionWhole; }, get channelBrokeOff() { return channelBrokeOff; } };
 }

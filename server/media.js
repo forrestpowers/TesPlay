@@ -13,6 +13,7 @@ import { frame, readFilmOpening } from "./film-opening.js";
 import { unpacked } from "./unpack.js";
 import { sendLiveStart } from "./live-start.js";
 import { relayConversion } from "./conversion-relay.js";
+import { accountOf, createAccountStreams, screenOf, STREAM_TAKEN } from "./account-streams.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -530,6 +531,18 @@ export function createMediaService(ctx) {
   let relaying = 0, relayedAt = 0;
   // The conversions on their way to players, with the browser and the account each is for.
   const relays = new Map();
+  // Who watches on which account, so that two screens do not take the stream from each other.
+  const streams = createAccountStreams({ stop: (item) => item.relay?.end() });
+  const viewerOf = (req, connection) => ({ account: accountOf(connection), screen: screenOf(req) });
+  /** The channel or film somebody chose that this is a piece of. */
+  const streamOf = (item) => { while (item && !item.chosen) item = resources.get(item.parentToken); return item; };
+  const streamTaken = (res, error) => res.status(409).type("application/json").json({ error, code: STREAM_TAKEN });
+  /** A piece of a chosen stream is on its way to `res`. At one of these events of `source` with the player still there, the provider has ended the stream. */
+  const carries = (stream, res, source, ...endings) => {
+    streams.served(stream);
+    for (const ending of endings) source.once(ending, () => { if (!res.destroyed) { streams.seen(stream); streams.ended(stream); } });
+    res.once("close", () => streams.seen(stream));
+  };
   // Accounts (by connection) that refused a second read of a film while the first was open.
   const oneAtATime = new Set();
   const socketOwners = new WeakMap();
@@ -579,6 +592,10 @@ export function createMediaService(ctx) {
       connectionId: connection?.id,
       expires: now + 12 * 3600000,
     };
+    if (record.chosen) {
+      Object.assign(record, viewerOf(req, connection));
+      streams.chosen(record, { ...record.chosen, converted: record.remux === "vod" });
+    }
     // Artwork is referenced by saved library items. An authenticated, encrypted
     // descriptor survives a server restart without writing credentials in those items.
     if (resource.kind === "artwork" && ctx.sealMedia)
@@ -690,6 +707,9 @@ export function createMediaService(ctx) {
       const currentHeaders = item.headers;
       if (item.spool) return spoolProxy(req, res, item, controller);
       if (item.live) return liveProxy(req, res, item, controller);
+      // Somebody else has the account's stream by now: asking for this one again would end theirs.
+      const stream = streamOf(item), stays = stream && streams.stays(stream);
+      if (stays) return streamTaken(res, stays);
       // Told so, the player reads such that little has to wait here (see src/kept-files.ts).
       if (item.film && oneAtATime.has(item.connectionId)) res.setHeader("X-TesPlay-One-At-A-Time", "1");
       if (req.query.opening !== undefined) return await sendOpening(req, res, item);
@@ -741,7 +761,7 @@ export function createMediaService(ctx) {
           // Asked for when the title was opened (see convertAhead), or else now.
           ({ converted, body } = await (item.conversion?.take(conversion.signal, paused) ?? { body: null }));
           // Not asked for yet, or the transcoder was restarted since.
-          if (!body || body.destroyed) converted = body = await convert(item, conversion.signal, paused);
+          if (!body || body.destroyed) { streams.opened(item); converted = body = await convert(item, conversion.signal, paused); }
         } catch (error) {
           if (controller.signal.aborted) throw error;
           // Pangolin answers a resource that still requires its login with a redirect to the sign-in page.
@@ -775,14 +795,18 @@ export function createMediaService(ctx) {
           const relay = item.relay = relayConversion(body, {
             wait: ctx.conversionWaitMs,
             // The provider's connection is free again.
-            read: () => item.controllers.delete(conversion),
+            read: () => { item.controllers.delete(conversion); streams.seen(item); },
             closed: () => { converted.destroy(); conversion.abort(); relays.delete(relay); if (item.relay === relay) item.relay = null; },
           });
+          let noted = 0;
+          body.on("data", () => { if (Date.now() - noted >= 1000) { noted = Date.now(); streams.served(item); } });
+          body.once("error", () => { if (!conversion.signal.aborted) { streams.seen(item); streams.ended(item); } });
           relays.set(relay, { session: req.session?.id, connectionId: item.connectionId });
           conversion.signal.addEventListener("abort", relay.end, { once: true });
           if (!relay.attach(0, res)) { relay.end(); res.destroy(); }
           return;
         }
+        carries(item, res, body, "end", "error");
         res.once("close", () => { converted.destroy(); body.destroy(); });
         body.once("error", () => res.destroy());
         body.pipe(res);
@@ -793,6 +817,7 @@ export function createMediaService(ctx) {
       // then piped through FFmpeg, which copies the video and re-encodes only
       // the audio to AAC. The client receives one continuous MPEG-TS stream.
       if (item.remux === "audio") {
+        if (stream) streams.opened(stream);
         const upstream = await requestRemote(item.url, {
           headers, allowedPrivateHosts: item.allowedPrivateHosts,
           timeout: 45000, signal: controller.signal, onSocket: retainSocket,
@@ -811,6 +836,7 @@ export function createMediaService(ctx) {
         let job;
         try { job = remuxer.start({ input: upstream, signal: controller.signal }); }
         catch (error) { upstream.destroy(); throw error; }
+        if (stream) carries(stream, res, upstream, "end", "error");
         let sent = 0;
         job.output.on("data", (chunk) => { sent += chunk.length; });
         // The response ends from the exit handler, so an empty conversion can still report its error.
@@ -844,6 +870,9 @@ export function createMediaService(ctx) {
       const before = item.film ? readsBefore(item.film, res, () => upstream) : [];
       if (oneAtATime.has(item.connectionId)) await Promise.all(before);
       await pauseAfterCuts(item.film, controller.signal);
+      // A channel's playlist is read again and again; everything else opens a stream each time.
+      const playlist = item === stream && item.kind === "hls";
+      if (item === stream && !playlist) streams.opened(stream);
       upstream = await ask();
       if (before.length && upstream.statusCode >= 400 && ![404, 410, 416].includes(upstream.statusCode)) {
         upstream.resume();
@@ -856,12 +885,13 @@ export function createMediaService(ctx) {
       // viewer. Retry only authenticated playlist children, within a bounded
       // startup budget; never retry a denied catalog or unrelated media URL.
       for (let attempt = 0; item.hlsChild && connection?.type === 'xtream' &&
-           [403, 408, 429, 502, 503, 504].includes(upstream.statusCode) && attempt < 2; attempt++) {
+           [403, 408, 429, 502, 503, 504].includes(upstream.statusCode) && attempt < 2 && !(stream && streams.taken(stream)); attempt++) {
         upstream.resume();
         const parent = resources.get(item.parentToken);
         if (attempt === 0 && upstream.statusCode === 403 && parent?.entryUrl) {
           // Renewed a moment ago, for the playlist or for another segment: the new address is known already.
-          const [listUrl, listHeaders] = mayRenew(parent) ? [parent.entryUrl, parent.entryHeaders] : [parent.url, parent.headers];
+          const again = mayRenew(parent), [listUrl, listHeaders] = again ? [parent.entryUrl, parent.entryHeaders] : [parent.url, parent.headers];
+          if (again && stream) streams.opened(stream);
           const renewed = await requestRemote(listUrl, {
             headers: listHeaders, allowedPrivateHosts: parent.allowedPrivateHosts,
             timeout: 45000, signal: controller.signal, onSocket: retainSocket,
@@ -869,6 +899,7 @@ export function createMediaService(ctx) {
           if (renewed.statusCode >= 200 && renewed.statusCode < 300) {
             const text = await readBody(renewed, 2 * 1024 * 1024);
             if (text.trimStart().startsWith('#EXTM3U')) {
+              if (stream) streams.served(stream);
               let replacement;
               rewriteHls(text, renewed.finalUrl, (url, metadata) => {
                 if (metadata && metadata.sequence === item.hlsSequence)
@@ -894,10 +925,17 @@ export function createMediaService(ctx) {
           timeout: 45000, signal: controller.signal, onSocket: retainSocket,
         });
       }
+      // Refused what it was given before: another screen or app may have the account's stream by now. (Not found is
+      // said of a playlist then, too; of a segment or a film it means just that.)
+      if (stream && upstream.statusCode >= 400 && upstream.statusCode < 500 && ![408, 416, 425, 429, ...(playlist ? [] : [404, 410])].includes(upstream.statusCode)) {
+        const taken = streams.ended(stream);
+        if (taken) { upstream.resume(); return streamTaken(res, taken); }
+      }
       // The playlist's own address carries a token, which the provider can retire while the
       // channel plays, and names a server that can go away. The account's address gives a new one.
       const renewed = upstream.statusCode >= 400 && !!item.entryUrl && mayRenew(item);
       if (renewed) {
+        if (stream) streams.opened(stream);
         upstream.resume();
         upstream = await requestRemote(item.entryUrl, {
           headers: item.entryHeaders, allowedPrivateHosts: item.allowedPrivateHosts,
@@ -928,7 +966,10 @@ export function createMediaService(ctx) {
         // A provider can retire its redirect token while the channel is warming
         // up. Renew through the original authenticated entry once, rather than
         // handing the decoder an HTML error or restarting every normal refresh.
+        const taken = playlist && !manifest.trimStart().startsWith("#EXTM3U") && !renewed ? streams.ended(stream) : null;
+        if (taken) return streamTaken(res, taken);
         if (!manifest.trimStart().startsWith("#EXTM3U") && item.entryUrl && !renewed && mayRenew(item)) {
+          if (stream) streams.opened(stream);
           manifestOrigin = item.entryUrl;
           sourceHeaders = item.entryHeaders;
           upstream = await requestRemote(manifestOrigin, {
@@ -947,6 +988,7 @@ export function createMediaService(ctx) {
             "The provider did not return an HLS playlist.",
             502,
           );
+        if (stream) streams.served(stream);
         // Until this viewer has asked for a segment the stream is still starting:
         // hand out the list from where playback begins (see trimLivePlaylist).
         // Later refreshes carry the provider's whole window again. Playlists
@@ -1020,6 +1062,7 @@ export function createMediaService(ctx) {
         return res.end();
       }
       const began = Date.now();
+      if (stream) carries(stream, res, upstream, ...(item !== stream ? [] : item.film ? ["error"] : ["end", "error"]));
       res.once("close", () => upstream.destroy());
       upstream.once("error", () => {
         // Its viewer is still there, so it was the provider that broke off.
@@ -1214,6 +1257,7 @@ export function createMediaService(ctx) {
     item.opening = null;
     res.once("close", close);
     readsBefore(item.film, res, () => rest.upstream);
+    if (item.chosen) carries(item, res, rest.upstream, "error");
     rest.upstream.once("error", () => res.destroy());
     res.status(206).set({ "Content-Type": rest.type, "Accept-Ranges": "bytes", "Content-Range": `bytes ${rest.at}-${rest.total - 1}/${rest.total}`, "Content-Length": String(rest.total - rest.at), "X-Csp-Representation-Id": representationId(req.params.token, item, rest.total, rest.headers) });
     rest.upstream.pipe(res);
@@ -1386,6 +1430,7 @@ export function createMediaService(ctx) {
       for (const active of resource.controllers || []) active.abort();
       resource.relay?.end();
       closeIdle(resource, idle);
+      streams.closed(resource);
       resources.delete(id);
     }
   }
@@ -1537,8 +1582,15 @@ export function createMediaService(ctx) {
       return typeof landed === "number" && landed >= 0 && landed <= seconds + 0.5 ? landed : null;
     } catch { return null; }
   }
+  /** Why this screen must not go on by itself on this account, or null when it may. */
+  const takenFrom = (req, connection) => connection.type === "xtream" ? streams.taken(viewerOf(req, connection)) : null;
+  /** With somebody watching on another screen it matters how many streams the account allows: `ask` the provider, now and then. */
+  const learnLimit = (req, connection, ask) => {
+    const viewer = viewerOf(req, connection);
+    if (streams.unsure(viewer)) ask().then((count) => streams.allows(viewer, count), () => { /* It shows, too. */ });
+  };
   /** Whether someone is watching: something is being relayed, or was a moment ago (a channel comes in pieces). */
   const watching = (withinMs = 60_000) => relaying > 0 || Date.now() - relayedAt < withinMs;
   const liveStart = (req, res, playback) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS);
-  return { register, handler, release, releaseHandler, liveStart, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, carModeAvailable: !!transcoder };
+  return { register, handler, release, releaseHandler, liveStart, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, takenFrom, learnLimit, carModeAvailable: !!transcoder };
 }

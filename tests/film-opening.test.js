@@ -107,12 +107,14 @@ test('what is not a film, is cut short, is too large or changes on the way is le
 
 /** The relay in front of a provider that serves `state.bytes` slowly enough to see what is left open. */
 async function relay(t, bytes, options = {}) {
-  const state = { bytes, etag: '"one"', ranges: [], open: 0, refused: 0, failed: 0, partial: true };
+  const state = { bytes, etag: '"one"', ranges: [], open: 0, refused: 0, failed: 0, partial: true, running: [] };
   const provider = http.createServer(async (req, res) => {
     state.ranges.push(req.headers.range); state.open++;
     let drained = () => {};
     // A provider may go on counting a connection for `lag` milliseconds after it was closed.
     const uncount = () => { state.open--; };
+    // Or let the newest one end those before it.
+    if (state.newest) { for (const other of state.running) other.destroy(); state.running = [res]; }
     res.once('close', () => { if (state.lag) setTimeout(uncount, state.lag); else uncount(); drained(); }).on('drain', () => drained());
     if (state.open > (state.limit ?? Infinity)) { state.refused++; res.writeHead(state.refusal ?? 403); return res.end('Too many connections'); }
     const range = state.partial && parseRange(req.headers.range, state.bytes.length);
@@ -129,9 +131,9 @@ async function relay(t, bytes, options = {}) {
   const original = http.request;
   http.request = (url, options, callback) => original(new URL(`http://127.0.0.1:${provider.address().port}${url.pathname}`), { ...options, agent: false, lookup: undefined }, callback);
   const service = createMediaService({ getProfileId: () => 'profile', getConnection: () => null, ...options }), app = express();
-  app.use((req, _res, next) => { req.user = { id: req.headers['x-viewer'] || 'viewer' }; next(); });
+  app.use((req, _res, next) => { req.user = { id: req.headers['x-viewer'] || 'viewer' }; req.session = { id: 'browser' }; next(); });
   app.get('/play', (req, res) => {
-    const url = service.register(req, { id: req.query.account }, { url: 'http://203.0.113.10/film.mp4', kind: 'video', film: { fromStart: req.query.start === '0', failed: () => { state.failed++; } } });
+    const url = service.register(req, { id: req.query.account, config: { url: 'http://203.0.113.10', username: req.query.account } }, { url: 'http://203.0.113.10/film.mp4', kind: 'video', chosen: {}, film: { fromStart: req.query.start === '0', failed: () => { state.failed++; } } });
     if (req.query.hang === undefined) res.json({ url });
   });
   app.get('/api/media/:token', service.handler);
@@ -144,7 +146,7 @@ async function relay(t, bytes, options = {}) {
     http.request = original; provider.closeAllConnections(); server.closeAllConnections();
     await Promise.all([new Promise(resolve => provider.close(resolve)), new Promise(resolve => server.close(resolve))]);
   });
-  const play = async (start = 0, account = 'one') => base + (await (await fetch(`${base}/play?start=${start}&account=${account}`)).json()).url;
+  const play = async (start = 0, account = 'one', screen = 'screen-one') => base + (await (await fetch(`${base}/play?start=${start}&account=${account}`, { headers: { 'x-tesplay-screen': screen } })).json()).url;
   const quiet = async () => { for (let i = 0; i < 400 && state.open; i++) await delay(10); return state.open; };
   return { state, base, play, quiet };
 }
@@ -322,6 +324,26 @@ test('a film that the provider cuts off time after time is left alone for longer
   // The viewer's own line breaking is not that.
   state.cut = false; const other = await play(4000, 'two'); await opening(other);
   for (let i = 0; i < 5; i++) { const leave = new AbortController(), at = performance.now(), response = await fetch(other, { headers: { Range: `bytes=${5 * MB}-` }, signal: leave.signal }); await response.body.getReader().read(); assert.ok(performance.now() - at < 150); leave.abort(); await delay(20); }
+});
+
+test('a film gives way to what somebody chose on another screen, and does not end it again', async t => {
+  const { state, play } = await relay(t, long), at = (url, from, to = '') => fetch(url, { headers: { Range: `bytes=${from}-${to}` } });
+  const taken = async response => { assert.equal(response.status, 409); const { error, code } = await response.json(); assert.equal(code, 'stream-taken'); return error; };
+  // Read up to there, a transfer stays open.
+  state.newest = true; state.stopAt = 6 * MB;
+  const read = async url => { const response = await at(url, 5 * MB); assert.equal(response.status, 206); return { cut: assert.rejects(response.arrayBuffer()) }; };
+  const first = await play(4000); await opening(first); const older = await read(first);
+  const second = await play(4000, 'one', 'screen-two'); await opening(second); const newer = await read(second);
+  await older.cut; assert.match(await taken(await at(first, 5 * MB)), /^Another screen started watching/);
+  const { length } = state.ranges; await taken(await at(first, 0)); assert.equal(state.ranges.length, length, 'the provider is not asked any more');
+  // Asked for there again, it plays on. If the other one had nothing open, it hears of it only after it has read on once more.
+  const again = await play(4000); await opening(again); await newer.cut; await taken(await at(second, 0));
+  const third = await play(4000, 'one', 'screen-two'); await opening(third); await same(await at(third, 0, 9999), long.subarray(0, 10000));
+  const last = await play(4000); await opening(last); const open = await read(last);
+  await same(await at(third, 0, 9999), long.subarray(0, 10000)); await open.cut;
+  await read(last); await taken(await at(third, 0, 9999));
+  // An account of its own is nobody else's concern.
+  const other = await play(4000, 'two', 'screen-two'); await opening(other); assert.equal((await at(other, 5 * MB)).status, 206);
 });
 
 test('the index at the end is read as well while the provider still counts the connection before', async t => {

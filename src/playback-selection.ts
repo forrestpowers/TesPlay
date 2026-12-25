@@ -25,15 +25,15 @@ export async function resolvePlayback(item: MediaItem, settings: PlaybackSetting
   // Ask for the preferences alongside the stream rather than one round trip before it.
   const preferencesRequest = defaults ? Promise.resolve(defaults) : api<PlayerPreferences>('/player/preferences',undefined,undefined,signal).catch(() => { signal.throwIfAborted(); return defaultPlayerPreferences; });
   preferencesRequest.catch(() => {});
-  const effective = { ...settings };
+  const { again, ...effective } = settings;
   let playback: Playback;
   const isYouTube = item.providerType === 'youtube' || !!(item.playbackUrl && youtubeId(item.playbackUrl));
   const chosenHeight = isYouTube ? readYouTubeHeight() : null;
   const reducedHeight = isYouTube && !chosenHeight ? youtubeAuto.height : null;
   const youtubeHeight = chosenHeight ?? reducedHeight;
   const sized = (path: string) => youtubeHeight ? `${path}${path.includes('?') ? '&' : '?'}height=${youtubeHeight}` : path;
-  if (sendsStart(item)) playback = await requestLive(playbackPath(item,effective),signal);
-  else if (!item.playbackUrl) playback = await api<Playback>(playbackPath(item,{...effective,youtubeHeight}),undefined,undefined,signal);
+  if (sendsStart(item)) playback = await requestLive(playbackPath(item,settings),signal);
+  else if (!item.playbackUrl) playback = await api<Playback>(playbackPath(item,{...settings,youtubeHeight}),undefined,undefined,signal);
   else {
     const id = youtubeId(item.playbackUrl);
     const resolver = id ? sized(`/youtube/resolve/${id}`) : item.playbackUrl.startsWith('/api/youtube/resolve/') ? sized(item.playbackUrl.slice(4)) : null;

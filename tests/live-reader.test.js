@@ -180,12 +180,14 @@ test('a list that stands still is asked for less and less often', async (t) => {
   state.list = [1, 2, 3]; await until(() => state.segments().length === 3, 400);
 });
 
-test('a list the server does not know any more is reported at once', async (t) => {
-  const state = channel(), reader = opened(t, state);
-  await bytes(await reader.fetch(url(1))); await reader.fetch(LIST);
-  state.fault = (ask) => ask.url === LIST ? new Response('{"error":"This media link expired."}', { status: 404 }) : null;
-  await wait(190); const before = performance.now(), answer = await reader.fetch(LIST);
-  assert.equal(answer.status, 404); assert.ok(performance.now() - before < 300);
+test('a list the server does not know any more, or that somebody else took the stream of, is reported at once', async (t) => {
+  for (const status of [404, 409]) {
+    const state = channel(), reader = opened(t, state);
+    await bytes(await reader.fetch(url(1))); await reader.fetch(LIST);
+    state.fault = (ask) => ask.url === LIST ? new Response('{"error":"This media link expired."}', { status }) : null;
+    await wait(190); const before = performance.now(), answer = await reader.fetch(LIST);
+    assert.equal(answer.status, status); assert.ok(performance.now() - before < 300);
+  }
 });
 
 test('lists that fail are asked for again without troubling the engine', async (t) => {

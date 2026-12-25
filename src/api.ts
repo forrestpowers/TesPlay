@@ -9,6 +9,8 @@ type StartupSource = { take(path: string): Promise<Response> | undefined; note(p
 let startup: StartupSource | undefined;
 export function connectStartupRequests(source: StartupSource | undefined): void { startup = source; }
 
+/** This page, for the server: two of them in one browser are two screens (see server/account-streams.js). */
+const SCREEN = Math.random().toString(36).slice(2).padEnd(8, '0');
 /** Ask a reverse proxy's sign-in layer for an HTTP error instead of following an HTML login redirect. */
 export const tesPlayFetch: typeof fetch = (input, init) => request(input, init);
 async function request(input: RequestInfo | URL, init?: RequestInit, started?: Promise<Response>): Promise<Response> {
@@ -17,6 +19,7 @@ async function request(input: RequestInfo | URL, init?: RequestInit, started?: P
   if (!ownApi) return fetch(input, init);
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   headers.set('X-Requested-With', 'XMLHttpRequest');
+  headers.set('X-TesPlay-Screen', SCREEN);
   // An answer that was asked for early stands in for this request only if it succeeded;
   // a failed or refused one is asked again here, so errors are handled exactly as before.
   let res = started ? await started.then(early => (early.ok ? early : undefined), () => undefined) : undefined;
@@ -28,9 +31,8 @@ async function request(input: RequestInfo | URL, init?: RequestInit, started?: P
   // Read the short explanation now: the player aborts a failed request at once, which also ends its body.
   if (!res.ok && /^\/api\/media\//.test(url.pathname) && res.headers.get('content-type')?.includes('application/json')) {
     const text = await res.text().catch(() => '');
-    let message: string | null = null;
-    try { const body = JSON.parse(text) as { error?: unknown }; if (typeof body?.error === 'string') message = body.error.slice(0, 300); } catch { /* Not an explanation. */ }
-    lastMediaError = { at: Date.now(), message: Promise.resolve(message) };
+    lastMediaError = null;
+    try { const { error, code } = JSON.parse(text) as { error?: unknown; code?: unknown }; if (typeof error === 'string') lastMediaError = { at: Date.now(), message: error.slice(0, 300), taken: code === STREAM_TAKEN }; } catch { /* Not an explanation. */ }
     return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers });
   }
   return res;
@@ -46,10 +48,12 @@ export function reachable(patienceMs = 3000): Promise<boolean> {
 export const arrival = { at: 0 };
 export function arrived(): void { arrival.at = performance.now(); }
 
-let lastMediaError: { at: number; message: Promise<string | null> } | null = null;
+/** The server's word for a stream that somebody else on the IPTV account has now: only a person may ask for it again. */
+export const STREAM_TAKEN = 'stream-taken';
+let lastMediaError: { at: number; message: string; taken: boolean } | null = null;
 /** The explanation the server gave for the most recent failed media request, if it was recent. */
-export function recentMediaError(maxAgeMs = 20_000): Promise<string | null> | null {
-  return lastMediaError && Date.now() - lastMediaError.at <= maxAgeMs ? lastMediaError.message : null;
+export function recentMediaError(maxAgeMs = 20_000) {
+  return lastMediaError && Date.now() - lastMediaError.at <= maxAgeMs ? lastMediaError : null;
 }
 export function clearMediaError(): void { lastMediaError = null; }
 

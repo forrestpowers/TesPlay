@@ -11,6 +11,7 @@ import { categoryLoaded } from './iptv-selection.js';
 import { validateConnection } from './connection-routes.js';
 import { lightEnough } from "./transcoder.js";
 import { createTitleFiles } from "./title-files.js";
+import { STREAM_TAKEN } from "./account-streams.js";
 import { rateLimit } from "express-rate-limit";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -719,6 +720,9 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       const c = connection(req, req.query.connectionId);
       const id = String(req.query.itemId || "");
       const kind = String(req.query.kind || "movie");
+      // A player that goes on by itself does not take the stream from somebody who has chosen something since.
+      const again = req.query.again === "1", taken = again && media.takenFrom(req, c);
+      if (taken) throw Object.assign(providerError(taken, 409), { code: STREAM_TAKEN });
       // The channel this one takes over from: many accounts allow one connection at a time.
       for (const token of String(req.query.replaces || "").split(",", 4))
         try { if (token) media.release(req, token); } catch { /* Another profile's stream: it ends when its player leaves. */ }
@@ -740,6 +744,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       const conversion = () => compatibility === "video" ? { remux: "video", transcodeHeight: carHeight } : compatibility ? { remux: compatibility } : {};
       const converted = () => compatibility ? { compatibility, isLive: true, ...(compatibility === "video" ? { carModeHeight: carHeight } : {}) } : {};
       if (c.type === "xtream") {
+        media.learnLimit(req, c, async () => Number((await xtream(c)).user_info?.max_connections));
         if (!IPTV_KINDS.includes(kind === "episode" ? "series" : kind)) throw iptvOnDemandOff();
         let category, extension, streamId, titleSource = null, titleDirect = {};
         if (kind === "live") {
@@ -799,7 +804,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
                 ...(plan.fps ? { transcodeFps: plan.fps } : {}),
                 ...(plan.copyVideo ? { transcodeCopyVideo: true } : {}),
                 ...(plan.hdr ? { transcodeHdr: plan.hdr } : {}),
-                ...(input ? { transcodeInput: input } : {}), ...(playing ? { viewer } : {}), failed: title.failed,
+                ...(input ? { transcodeInput: input } : {}), ...(playing ? { viewer, chosen: { again } } : {}), failed: title.failed,
               }),
               type: "video", streamKind: "continuous-ts", compatibility: "vod",
               durationSeconds, startSeconds: start, ...carMode,
@@ -814,6 +819,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
             kind: type,
             ...conversion(),
             ...(film ? { film } : {}),
+            // A title's details only ask how it plays; whoever plays it asks for a place in it.
+            ...(kind === "live" || req.query.start !== undefined ? { chosen: { again, live: kind === "live" } } : {}),
           }),
           type,
           streamKind: extension === "ts" ? "continuous-ts" : "direct-file",

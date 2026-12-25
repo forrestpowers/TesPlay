@@ -33,6 +33,7 @@ export function playbackPath(item: MediaItem, settings: PlaybackSettings & { you
   else if (settings.audioRemux) params.set('compatibility','audio');
   // This browser decodes AC-3 and E-AC-3 sound itself (see dolby-decoder.ts): no need to convert a title for it.
   if (settings.dolby) params.set('sound','dolby');
+  if (settings.again) params.set('again','1');
   // A YouTube picture size chosen on this screen, served straight from YouTube.
   if (settings.youtubeHeight) params.set('height', String(settings.youtubeHeight));
   return `/playback?${params}`;

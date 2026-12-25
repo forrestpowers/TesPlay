@@ -138,6 +138,24 @@ test('the engine\'s first read of a live playlist is answered from the read the 
   assert.deepEqual(requests.map(url=>new URL(url).pathname),['/api/media/channel','/api/media/channel','/api/media/seg41']);
 });
 
+test('a channel that comes as one long answer says when that has ended, and a refusal is passed on as it is',async t=>{
+  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+  globalThis.location={origin:'https://tesplay.test',href:'https://tesplay.test/'};
+  t.after(()=>{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;});
+  let feed,refuse=false,left=false;
+  globalThis.fetch=async(_input,init)=>init?.method==='DELETE'?Response.json({ok:true}):refuse?Response.json({error:'Car mode is unavailable'},{status:502})
+    :new Response(new ReadableStream({start(controller){feed=controller;},cancel(){left=true;}}),{headers:{'Content-Type':'video/mp2t'}});
+  const lifetime=new AbortController();t.after(()=>lifetime.abort());
+  const open=()=>createTesPlayAdapter({type:'video',url:'/api/media/car',isLive:true,streamKind:'continuous-ts',compatibility:'video'},{id:'7',type:'live',source:'fixture'},lifetime.signal);
+  const adapter=await open(),response=await adapter.fetch('https://tesplay.test/api/media/car'),reader=response.body.getReader();
+  assert.equal(response.headers.get('content-type'),'video/mp2t');
+  for(const byte of [1,2]){feed.enqueue(new Uint8Array([byte]));assert.deepEqual([...(await reader.read()).value],[byte]);}
+  assert.equal(adapter.channelBrokeOff,false);feed.close();assert.equal((await reader.read()).done,true);assert.equal(adapter.channelBrokeOff,true);
+  // Closed by the player, it has not ended.
+  const other=await open();await (await other.fetch('https://tesplay.test/api/media/car')).body.cancel();assert.equal(left,true);assert.equal(other.channelBrokeOff,false);
+  refuse=true;const refused=await other.fetch('https://tesplay.test/api/media/car');assert.equal(refused.status,502);assert.match((await refused.json()).error,/unavailable/);assert.equal(other.channelBrokeOff,false);
+});
+
 test('a playlist read is replayed only while the server would have sent the same copy',async()=>{
   globalThis.location??={origin:'https://tesplay.test',href:'https://tesplay.test/'};
   const saved={url:'https://tesplay.test/api/media/channel',text:'#EXTM3U\n',contentType:'application/vnd.apple.mpegurl',at:1000};

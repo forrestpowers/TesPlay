@@ -54,16 +54,16 @@ const sizeLabel = (size: Pick<YouTubeQuality, 'fps'> & { height: number | null }
  */
 export type Kept = { item: string; volume: number; muted: boolean; audioTrackId: string | null; endedAt: number | null };
 export default function TesPlayer({ playback, item, resume, kept, fullscreen = false, immersive = false, onFullscreen, onRetry, onVodSeek, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
-  playback: Playback; item: MediaItem; resume: number; kept: RefObject<Kept | null>; onRetry:()=>void;
+  playback: Playback; item: MediaItem; resume: number; kept: RefObject<Kept | null>; onRetry:(again?:boolean)=>void;
   /** Full screen belongs to the page around the player; `immersive` is the page's own, for browsers without it. */
   fullscreen?: boolean; immersive?: boolean; onFullscreen: () => void;
   /** Restart a converted movie or episode at this position in the title. */
-  onVodSeek?:(seconds:number)=>void;
+  onVodSeek?:(seconds:number,again?:boolean)=>void;
   getAudioContext: () => AudioContext | undefined; autoStart: boolean;
   onRemoteState?: (state:RemotePlayback)=>void;
   remoteOnly?: boolean;
   previous?:MediaItem; next?:MediaItem; onNavigate?:(item:MediaItem)=>void;
-  onProgress: (seconds: number, duration: number, state?:"playing"|"paused"|"stopped") => void; onEnded: () => void; onPlaying: () => void; onError: (message: string) => void;
+  onProgress: (seconds: number, duration: number, state?:"playing"|"paused"|"stopped") => void; onEnded: () => void; onPlaying: () => void; onError: (message: string, taken?: boolean) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<PlayerEngine | null>(null);
@@ -101,7 +101,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
   // YouTube size on Auto, or car mode for a live channel. Choices made in the player are kept.
   const [notice, setNotice] = useState(() => adaptNotice && adaptNotice.until > Date.now() ? adaptNotice.text : '');
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(''), Math.max(1000, (adaptNotice?.until ?? 0) - Date.now())); return () => clearTimeout(timer); }, [notice]);
-  const reopen = (text: string) => { adaptNotice = { text, until: Date.now() + 6000 }; freshRetry.current(); };
+  const reopen = (text: string) => { adaptNotice = { text, until: Date.now() + 6000 }; freshRetry.current(true); };
   const adapt = useRef<(verdict: HealthVerdict) => void>(() => undefined);
   adapt.current = (verdict) => {
     if (!verdict) return;
@@ -190,15 +190,11 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     console.warn('[TesPlayer] playback error', typed?.code ?? '', reason instanceof Error ? reason.message : reason, (reason as { safeCause?: string })?.safeCause ?? '');
     // A codec the browser cannot decode surfaces as an exhausted recovery; name the real cause instead.
     const unsupported = adapterRef.current?.compatibilityFailure;
-    const text = reason instanceof TesPlaySourceError ? reason.message : unavailable ? 'This browser does not support TesPlayer canvas playback. Use an updated browser with WebCodecs enabled.' : unsupported && ['RECOVERY_EXHAUSTED','DEMUX_FAILED','DECODE_FAILED'].includes(typed?.code || '') ? `${unsupported} Try another channel.` : typed?.code ? `Playback could not continue (${typed.code}${reason instanceof Error && reason.message ? `: ${reason.message}` : ''}). Reopen this title or try another stream.` : 'This source could not play. Check its connection and browser codec support, then try again.';
-    setMessage(text); setFailed(true); setBusy(false); reportError.current(text);
     // Name what the server said about the failed stream (car mode, a provider refusal), not just the code.
-    const explained = ['DEMUX_FAILED','NETWORK_TIMEOUT','NETWORK_FAILED','RECOVERY_EXHAUSTED'].includes(typed?.code || '') ? recentMediaError() : null;
-    void explained?.then(detail => {
-      if (!detail) return;
-      const better = `${detail.replace(/\.?$/, '.')} ${playback.compatibility === 'video' ? 'Try again, or play the native stream.' : 'Reopen this title or try another stream.'}`;
-      setMessage(better); reportError.current(better);
-    });
+    const said = recentMediaError(), told = said?.taken || ['DEMUX_FAILED','NETWORK_TIMEOUT','NETWORK_FAILED','RECOVERY_EXHAUSTED'].includes(typed?.code || '') ? said : null;
+    const text = told ? `${told.message.replace(/\.?$/, '.')}${told.taken ? '' : playback.compatibility === 'video' ? ' Try again, or play the native stream.' : ' Reopen this title or try another stream.'}`
+      : reason instanceof TesPlaySourceError ? reason.message : unavailable ? 'This browser does not support TesPlayer canvas playback. Use an updated browser with WebCodecs enabled.' : unsupported && ['RECOVERY_EXHAUSTED','DEMUX_FAILED','DECODE_FAILED'].includes(typed?.code || '') ? `${unsupported} Try another channel.` : typed?.code ? `Playback could not continue (${typed.code}${reason instanceof Error && reason.message ? `: ${reason.message}` : ''}). Reopen this title or try another stream.` : 'This source could not play. Check its connection and browser codec support, then try again.';
+    setMessage(text); setFailed(true); setBusy(false); reportError.current(text, told?.taken);
   };
   useEffect(() => {
     const controller = new AbortController();
@@ -224,8 +220,8 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
       if (controller.signal.aborted) return;
       // A decoder that could not be loaded says nothing about this title: every title rests for a while then.
       if (decodesDolby(options.current.item)) refuseDolby(options.current.item);
-      if (options.current.item.type === 'live') freshRetry.current();
-      else vodSeek.current?.(didPlay && active ? timeline(active.getSnapshot()).positionSeconds : resumeAt);
+      if (options.current.item.type === 'live') freshRetry.current(true);
+      else vodSeek.current?.(didPlay && active ? timeline(active.getSnapshot()).positionSeconds : resumeAt, true);
     };
     if (kept.current?.item !== itemKey(options.current.item)) kept.current = null;
     const before = kept.current;
@@ -237,7 +233,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     const elsewhere = () => {
       const at = active ? timeline(active.getSnapshot()).positionSeconds : 0;
       if (!vodSeek.current || !rested && !mayFollow({ at, from: asked })) return false;
-      vodSeek.current(at);
+      vodSeek.current(at, !rested);
       return true;
     };
     const dolbyDone = playDolby(options.current.item, withoutDolby);
@@ -259,13 +255,21 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
         // The decoder gets ready while the engine opens the file.
         if (dolby && ['ac3', 'eac3'].includes(adapter.session.tracks.find(track => track.id === adapter.session.selectedAudioTrackId)?.codec || '')) void loadDolbyDecoder();
         const audioContext = getAudioContext();
-        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: adapter.fetch, createInput: adapter.createInput, readsAtOnce: adapter.readsAtOnce, decodesAudio: async config => ['ac-3', 'ec-3'].includes(config.codec) && decodesDolby(options.current.item) && loadDolbyDecoder() },
+        // Once what was read ahead has been played, and somebody else has the stream, the engine need not try again and again.
+        let gone = false;
+        const taken = () => {
+          if (gone || controller.signal.aborted || !recentMediaError(5000)?.taken || !['loading', 'seeking', 'stalled'].includes(active?.getSnapshot().phase || '')) return;
+          gone = true; error(new Error('Somebody else has the stream.'));
+        };
+        const read: typeof fetch = async (input, init) => { const response = await adapter.fetch(input, init); if (response.status === 409) taken(); return response; };
+        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: read, createInput: adapter.createInput, readsAtOnce: adapter.readsAtOnce, decodesAudio: async config => ['ac-3', 'ec-3'].includes(config.codec) && decodesDolby(options.current.item) && loadDolbyDecoder() },
           policy: { ...DEFAULT_PLAYER_POLICY, ...playbackBufferLimits(navigator.userAgent), halfFrameRate, directProbeTimeoutMs: 10000, progressTimeoutMs: 30000, softStallMs: 30000, hardStallMs: 90000, startupTimeoutMs: { direct: 30000, provider: 60000, compatibility: 120000 } },
         });
         engine.current = active;
         unsubscribe = active.subscribe((event) => {
           if (controller.signal.aborted) return;
           if (event.type === 'state') {
+            taken();
             const state = event.snapshot;
             latest.current = state;
             if (!drawn.current || playerViewChanged(timeline(drawn.current), timeline(state), seekBarShown.current)) draw(state);
@@ -293,7 +297,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
             const end = vod ? conversionEnd({ at, from: asked, duration: vodDuration, whole, endedAt: kept.current?.endedAt ?? null }) : 'over';
             if (whole && kept.current) kept.current.endedAt = at;
             if (end === 'over') { save(true); ended.current(); }
-            else if (end === 'go-on') vodSeek.current?.(at);
+            else if (end === 'go-on') vodSeek.current?.(at, true);
             else error(new TesPlaySourceError('This title stopped before its end. Check the connection, then try again.'));
           }
           if (event.type === 'audio-unlock-required') { setMessage('Press play to enable sound'); setBusy(false); }
@@ -310,10 +314,14 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     setupQueue.current = task.catch(() => {});
     const interval = window.setInterval(()=>save(), 10000);
     const health = createPlaybackHealth(), began = performance.now();
-    let still = { at: 0, position: -1 };
+    let still = { at: 0, position: -1 }, shown = { at: 0, pictures: -1 };
     const watch = window.setInterval(() => {
       if (!active || controller.signal.aborted) return;
       const state = active.getSnapshot();
+      if (state.diagnostics.renderedFrames !== shown.pictures) shown = { at: performance.now(), pictures: state.diagnostics.renderedFrames };
+      // All that came of the channel has been shown: it goes on with a new stream, or the server says who has it now.
+      // (One that ends right after it began would only do so again. That is left to the engine.)
+      if (adapterRef.current?.channelBrokeOff && state.phase === 'playing' && performance.now() - shown.at >= 1000 && performance.now() - began >= 20000) { window.clearInterval(watch); freshRetry.current(true); return; }
       if (state.phase !== 'playing' || state.positionSeconds !== still.position) still = { at: performance.now(), position: state.positionSeconds };
       setStarved(performance.now() - still.at >= STARVED_MS);
       const gap = cutOff({ at: performance.now(), began, arrivedAt: arrival.at, movedAt: still.at });

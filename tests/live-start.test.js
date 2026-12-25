@@ -28,6 +28,7 @@ async function panel(t, options = {}) {
     if (/^\/live\/.*\.m3u8$/.test(url.pathname) && !token) {
       if (state.closed) return res.writeHead(403).end('no');
       if (state.leadsTo) return res.writeHead(302, { Location: state.leadsTo, 'Content-Length': 0 }).end();
+      if (state.newest) state.tokens.clear();
       const id = `t${++state.next}`; state.tokens.add(id);
       return res.writeHead(302, { Location: `http://203.0.113.21${url.pathname}?token=${id}` }).end();
     }
@@ -49,9 +50,9 @@ async function panel(t, options = {}) {
   // Keep DNS/address validation intact; route the transport to this owned server.
   http.request = (target, settings, callback) => original(new URL(`http://127.0.0.1:${server.address().port}${target.pathname}${target.search}`), { ...settings, lookup: undefined }, callback);
   const app = express(), connections = new Map([['c', { id: 'c', type: 'xtream', name: 'IPTV', config: { url: 'http://203.0.113.20', username: 'viewer', password: 'fixture-password' } }]]);
-  app.use(express.json(), (req, _res, next) => { req.user = { id: 'owner' }; req.session = { id: 'session' }; req.profile = req.headers['x-profile'] || 'p1'; next(); });
+  app.use(express.json(), (req, _res, next) => { req.user = { id: 'owner' }; req.session = { id: req.headers['x-session'] || 'session' }; req.profile = req.headers['x-profile'] || 'p1'; next(); });
   registerProviderRoutes(app, { stars: () => [], getProfileId: (req) => req.profile, getConnection: (_req, id) => connections.get(id), sealMedia: () => '', openMedia: () => null }, { innertube: null, iptvOnDemand: true });
-  app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
+  app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message, code: error.code }));
   const viewer = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => viewer.once('listening', resolve));
   const base = `http://127.0.0.1:${viewer.address().port}`, oldFetch = globalThis.fetch, oldLocation = globalThis.location;
@@ -188,15 +189,36 @@ test('a player that goes on after a break takes the provider’s connection from
 });
 
 test('a playlist whose token the provider retired is renewed at the account’s address', async (t) => {
-  const state = await panel(t), { url } = await (await state.fetch('/api/playback?connectionId=c&itemId=7&kind=live')).json();
-  assert.equal((await state.fetch(url)).status, 200); assert.equal(state.next, 1);
-  for (const status of [403, 404, 502]) {
+  const state = await panel(t); let url;
+  const read = async () => { const answer = await state.fetch(url); return { status: answer.status, text: await answer.text() }; };
+  for (const status of [502, 404, 403]) {
+    ({ url } = await (await state.fetch('/api/playback?connectionId=c&itemId=7&kind=live')).json());
+    assert.equal((await read()).status, 200); const { next } = state;
     state.tokens.clear(); state.expired = status; await wait(1050);
-    const again = await state.fetch(url);
-    if (status === 403) { assert.equal(again.status, 200); assert.match(await again.text(), /^#EXTM3U/); assert.equal(state.next, 2); }
-    // Not over and over: each renewal may count as another viewer.
-    else { assert.equal(again.status, 502); assert.equal(state.next, 2); }
+    const again = await read(); assert.equal(again.status, 200); assert.match(again.text, /^#EXTM3U/); assert.equal(state.next, next + 1);
   }
+  // Not over and over: a provider that ends it again and again at once has somebody else on the account.
+  ({ url } = await (await state.fetch('/api/playback?connectionId=c&itemId=7&kind=live&again=1')).json()); assert.equal((await read()).status, 200);
+  state.tokens.clear(); await wait(1050); assert.equal((await read()).status, 200);
+  const { next } = state; state.tokens.clear(); await wait(1050);
+  const ended = await read(); assert.equal(ended.status, 409); assert.match(JSON.parse(ended.text).error, /keeps ending this stream/); assert.equal(state.next, next);
+});
+
+test('whoever chose a channel last keeps the account’s only stream, and the other screen does not take it back', async (t) => {
+  const state = await panel(t, { newest: true }), on = (screen) => ({ headers: { 'x-session': screen } });
+  const play = (screen, more = '') => state.fetch(`/api/playback?connectionId=c&itemId=7&kind=live${more}`, on(screen));
+  const watch = async (screen, more) => { const { url } = await (await play(screen, more)).json(); return async () => { const answer = await state.fetch(url, on(screen)); return { status: answer.status, text: await answer.text() }; }; };
+  const one = await watch('one'); assert.equal((await one()).status, 200);
+  const two = await watch('two'); assert.equal((await two()).status, 200); assert.equal(state.next, 2);
+  await wait(1050);
+  const refused = await one(); assert.equal(refused.status, 409);
+  assert.equal(JSON.parse(refused.text).code, 'stream-taken'); assert.match(JSON.parse(refused.text).error, /^Another screen started watching/);
+  assert.equal((await two()).status, 200);
+  // By itself the first screen does not get it back. Its viewer does, and then the second one hears of it.
+  const again = await play('one', '&again=1'); assert.equal(again.status, 409); assert.equal((await again.json()).code, 'stream-taken');
+  assert.equal(state.next, 2, 'nobody signed in meanwhile');
+  const asked = await watch('one'); assert.equal((await asked()).status, 200); assert.equal(state.next, 3);
+  await wait(1050); assert.equal((await two()).status, 409); assert.equal((await asked()).status, 200); assert.equal(state.next, 3);
 });
 
 test('two screens that end each other’s session renew it less and less often', () => {

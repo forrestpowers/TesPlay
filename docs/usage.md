@@ -23,6 +23,8 @@ Both devices must reach the same installation. A QR containing `localhost` or `1
 
 When the connection goes away on the road, what has been loaded plays on. Then the player says **Waiting for the connection** and goes on by itself once it is back; a channel returns to what is on the air by then, a film to where it stopped.
 
+Many IPTV accounts allow one stream at a time. Then the screen where something was chosen last plays, and the other one says **Another screen started watching** once it has played what it had ready. **Try again** brings the stream back there. The same message in other words (**The provider keeps ending this stream**) means that another app on the account keeps taking it.
+
 Existing accounts keep using the original database filename, session cookie and Docker volume name. These internal names are retained deliberately so the TesPlay rename does not create a fresh installation or sign out saved accounts.
 
 

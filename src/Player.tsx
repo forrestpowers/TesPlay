@@ -6,7 +6,7 @@ import {
   LoaderCircle,
   SkipForward,
 } from "lucide-react";
-import { errorMessage, reachable } from "./api";
+import { ApiError, STREAM_TAKEN, errorMessage, reachable } from "./api";
 import type { MediaItem, Playback, PlaybackSettings } from "./types";
 import EpisodeSelector from "./EpisodeSelector";
 import {resolvePlayback} from "./playback-selection";
@@ -64,11 +64,15 @@ export default function Player({
     playback = answer?.item === itemId ? answer.playback : null,
     setPlayback = (value: Playback | null) => setAnswer(value && { item: itemId, playback: value });
   const [error, setError] = useState(""),
+    // Somebody else has the IPTV account's stream: only a person takes it back.
+    [taken, setTaken] = useState(false),
     [loading, setLoading] = useState(true),
     [ended, setEnded] = useState(false),
     [countdown, setCountdown] = useState<number | null>(null),
     [autoplayCancelled, setAutoplayCancelled] = useState(false),
     [resolveAttempt,setResolveAttempt]=useState(0);
+  // Whether the player goes on by itself or somebody has asked for it.
+  const byItself = useRef(false), openAgain = (again = false) => { byItself.current = again; setResolveAttempt(n => n + 1); };
   // A converted IPTV movie or episode seeks by restarting its conversion at a new position. The next title does not begin there.
   const [jump, setJump] = useState<{ item: string; at: number } | null>(null), jumped = jump?.item === itemId ? jump.at : null;
   const kept = useRef<Kept | null>(null);
@@ -138,8 +142,10 @@ export default function Player({
   useEffect(() => {
     const controller = new AbortController();
     let dead = false;
+    const again = byItself.current;
+    byItself.current = false;
     setLoading(true);
-    setError("");
+    setError(""); setTaken(false);
     setEnded(false);
     setAutoplayCancelled(false);
     setPlayback(null);
@@ -148,7 +154,7 @@ export default function Player({
       try {
         // Car mode is a per-device choice for live IPTV; the server ignores it without a transcoder.
         const carMode = carModeItem ? effectiveCarMode(carModeChannel, defaultCarMode) : null;
-        const p = await resolvePlayback(item,{...settings,...(carMode?{carMode}:{}),...(convertible?{vodStart:jumped ?? resumeRef.current ?? 0,dolby:decodesDolby(item)}:{})},controller.signal);
+        const p = await resolvePlayback(item,{...settings,...(carMode?{carMode}:{}),...(convertible?{vodStart:jumped ?? resumeRef.current ?? 0,dolby:decodesDolby(item)}:{}),again},controller.signal);
         if (!dead&&!resumeLoaded.current) {
           if (settings.startOver) resumeRef.current=0;
           resumeLoaded.current=true;
@@ -156,7 +162,7 @@ export default function Player({
         if (!dead) { setPlayback(p); setLoading(false); }
       } catch (e) {
         if (!dead) {
-          setError(errorMessage(e));
+          setError(errorMessage(e)); setTaken(e instanceof ApiError && e.code === STREAM_TAKEN);
           setLoading(false);
         }
       }
@@ -174,7 +180,7 @@ export default function Player({
     (item.type === 'live' || playing.failedAt === undefined || Math.abs(resumeRef.current - playing.failedAt) * 1000 > WELL_AGAIN_MS);
   // Whether it goes on trying, once the first look has told: without a connection also what never played.
   const [trying, setTrying] = useState<{ attempt: number; on: boolean } | null>(null);
-  const keepsTrying = stopped && (trying?.attempt === resolveAttempt ? trying.on : !!playing && (wellAgain() || playing.retries < RETRY_SECONDS.length));
+  const keepsTrying = stopped && !taken && (trying?.attempt === resolveAttempt ? trying.on : !!playing && (wellAgain() || playing.retries < RETRY_SECONDS.length));
   useEffect(() => {
     if (!stopped) return;
     leaveFailedCarMode(carModeChannel);
@@ -182,8 +188,9 @@ export default function Player({
       if (wellAgain()) playing.retries = 0;
       playing.at = 0; playing.failedAt = resumeRef.current;
     }
+    if (taken) return;
     let timer = 0, over = false, looks = 0;
-    const again = () => { over = true; if (playing) playing.retries++; setResolveAttempt(n => n + 1); };
+    const again = () => { over = true; if (playing) playing.retries++; openAgain(true); };
     // Without a connection there is nothing to ask for, and once it is back no reason to wait.
     const look = async (gone = false) => {
       const there = await reachable();
@@ -237,8 +244,8 @@ export default function Player({
               fullscreen={filled} immersive={immersive} onFullscreen={toggleFullscreen}
               getAudioContext={getAudioContext}
               autoStart={true}
-              onRetry={()=>setResolveAttempt(n=>n+1)}
-              onVodSeek={seconds=>{const at=Math.max(0,seconds);setJump({item:itemId,at});resumeRef.current=at;setResolveAttempt(n=>n+1);}}
+              onRetry={openAgain}
+              onVodSeek={(seconds,again)=>{const at=Math.max(0,seconds);setJump({item:itemId,at});resumeRef.current=at;openAgain(again);}}
               previous={previous} next={next} onNavigate={onNext}
               onProgress={(seconds, duration, state) => {
                 resumeRef.current=seconds;
@@ -253,8 +260,8 @@ export default function Player({
                 if (playback.compatibility === 'video') carModePlays(carModeChannel);
               }}
               onEnded={() => setEnded(true)}
-              onError={message=>{
-                setError(message);
+              onError={(message,taken=false)=>{
+                setError(message); setTaken(taken);
                 // TesPlayer clears its error when playing; keep that successful stream mounted.
                 if(!message)return;
                 setPlayback(null);
@@ -265,7 +272,7 @@ export default function Player({
         {!remoteOnly&&item.type==='episode'&&<div className="player-episode-picker">{episodesLoading?<p role="status">Loading seasons and episodes…</p>:episodesError?<p className="form-error" role="alert">{episodesError}</p>:episodes.length>0&&onNext?<EpisodeSelector compact items={episodes} current={item} onSelect={onNext}/>:null}</div>}
         {error && (
           <div className="player-error" role="alert">
-            <span>{error}{keepsTrying?" TesPlay keeps trying.":remoteOnly?" Choose another title on your phone.":""}</span>{!remoteOnly&&!playback&&<button className="button ghost small" onClick={()=>setResolveAttempt(n=>n+1)}>Try again</button>}{!remoteOnly&&!playback&&carModeItem&&effectiveCarMode(carModeChannel, defaultCarMode)&&<button className="button ghost small" onClick={()=>{writeCarModeOverride(carModeChannel,'off');setResolveAttempt(n=>n+1);}}>Play native</button>}
+            <span>{error}{keepsTrying?" TesPlay keeps trying.":remoteOnly?" Choose another title on your phone.":taken?" Try again to watch here instead.":""}</span>{!remoteOnly&&!playback&&<button className="button ghost small" onClick={()=>openAgain()}>Try again</button>}{!remoteOnly&&!playback&&carModeItem&&effectiveCarMode(carModeChannel, defaultCarMode)&&<button className="button ghost small" onClick={()=>{writeCarModeOverride(carModeChannel,'off');setResolveAttempt(n=>n+1);}}>Play native</button>}
           </div>
         )}
         {!remoteOnly && <footer className={`player-footer ${ended && next ? "has-next" : ""}`}>

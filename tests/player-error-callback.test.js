@@ -14,7 +14,7 @@ const code = ts.transpileModule(readFileSync(new URL('../src/Player.tsx', import
 // Exercise the actual parent component's JSX and callbacks with controlled
 // browser effects. TesPlayer reports onError('') when it enters playing.
 async function mount(item = { id: 'fixture', type: 'video', title: 'Playback regression', source: 'Local' }) {
-  const slots = [], calls = [], events = [], timers = [], resolved = [], looks = [], asked = [], listeners = new Map(), network = { there: true };
+  const slots = [], calls = [], events = [], timers = [], resolved = [], looks = [], asked = [], listeners = new Map(), network = { there: true, taken: false };
   let cursor = 0, pending = [];
   function slot(create) { const index = cursor++; return slots[index] ??= create(); }
   const hooks = {
@@ -32,7 +32,7 @@ async function mount(item = { id: 'fixture', type: 'video', title: 'Playback reg
     },
   };
   function TesPlayerStub() {}
-  class ApiError extends Error {}
+  class ApiError extends Error { constructor(message, status, code) { super(message); Object.assign(this, { status, code }); } }
   const modules = {
     react: hooks,
     'react/jsx-runtime': require('react/jsx-runtime'),
@@ -40,11 +40,11 @@ async function mount(item = { id: 'fixture', type: 'video', title: 'Playback reg
     './playback-audio': { getPlaybackAudio() {} },
     './retain-player-dialog': { retainPlayerDialog: () => () => {} },
     './api': {
-      ApiError, errorMessage: error => error.message,
+      ApiError, STREAM_TAKEN: 'stream-taken', errorMessage: error => error.message,
       async reachable() { looks.push(network.there); return network.there; },
       async api(path, body) { calls.push({ path, body }); return {}; },
     },
-    './playback-selection': { async resolvePlayback(title, settings) { resolved.push(title.id); asked.push(settings); return { url: '/api/media/fixture', type: 'video' }; } },
+    './playback-selection': { async resolvePlayback(title, settings) { resolved.push(title.id); asked.push(settings); if (network.taken) throw new ApiError('Another screen started watching.', 409, 'stream-taken'); return { url: '/api/media/fixture', type: 'video' }; } },
     './dolby-decoder': { decodesDolby: () => false },
     './TesPlayer': { default: TesPlayerStub },
     './EpisodeSelector': { default: () => null },
@@ -134,6 +134,23 @@ test('what never played keeps its message, unless it was the connection that was
   // Now it is there and the channel is not.
   quiet.player().props.onError('This channel is off the air.'); quiet.render(); await settle(quiet); quiet.render();
   assert.equal(quiet.timers.length, 2); assert.doesNotMatch(text(quiet.alert()), /keeps trying/);
+});
+
+test('a stream that somebody else on the account has now is not taken back, unless someone asks for it here', async () => {
+  const f = await mount(channel), retry = () => f.find(node => node.type === 'button' && text(node) === 'Try again');
+  f.player().props.onPlaying(); f.player().props.onError('Another screen started watching.', true); f.render(); await settle(f); f.render();
+  assert.equal(f.timers.length, 0); assert.equal(f.listeners.has('online'), false);
+  assert.match(text(f.alert()), /^Another screen started watching\. Try again to watch here instead\./);
+  retry().props.onClick({}); f.render(); await settle(f); assert.ok(f.player()); assert.equal(f.asked.at(-1).again, false);
+  // The player says so when it goes on by itself, and hears of it then as well.
+  f.player().props.onPlaying(); f.network.taken = true; f.player().props.onError('The connection was lost.'); f.render(); await settle(f);
+  assert.match(text(f.alert()), /TesPlay keeps trying/); f.timers.at(-1).run(); f.render(); await settle(f); f.render();
+  assert.equal(f.asked.at(-1).again, true); assert.equal(f.timers.length, 1); assert.match(text(f.alert()), /^Another screen started watching\. Try again to watch here instead\./);
+  // A lighter picture or a new conversion is not a choice either; a jump and another channel are.
+  f.network.taken = false; retry().props.onClick({}); f.render(); await settle(f);
+  for (const [change, again] of [[() => f.player().props.onRetry(true), true], [() => f.player().props.onRetry(), false], [() => f.player().props.onVodSeek(600, true), true], [() => f.player().props.onVodSeek(600), false], [() => { f.props.item = { ...channel, id: '8' }; }, false]]) {
+    change(); f.render(); await settle(f); assert.equal(f.asked.at(-1).again, again);
+  }
 });
 
 test('a server that stays away is looked for less often after a while, and not for ever', async () => {

@@ -503,8 +503,8 @@ export class LiveReader {
 /** An answer that is an error, kept to be passed on. */
 class Refusal extends Error {
   constructor(private from: Response, private text: string) { super(`HTTP ${from.status}`); }
-  /** The server does not know the channel's address any more, after a restart for example. A provider's refusal comes as another status. */
-  get gone() { return this.from.status === 404; }
+  /** The server does not know the channel's address any more, after a restart for example, or somebody else has the account's stream. A provider's refusal comes as another status. */
+  get gone() { return [404, 409].includes(this.from.status); }
   response() { return new Response(this.text, { status: this.from.status, headers: { 'Content-Type': this.from.headers.get('content-type') || 'text/plain' } }); }
 }
 class Silence extends Error {}
