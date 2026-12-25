@@ -160,7 +160,7 @@ export class LiveReader {
   }
   fetch: typeof fetch = async (input, init) => {
     if (!this.answers(input, init)) return this.network(input, init);
-    init?.signal?.throwIfAborted();
+    this.closing.signal.throwIfAborted(); init?.signal?.throwIfAborted();
     if (input === this.url) return this.playlist(init?.signal);
     return this.segment(this.byUrl.get(input as string)!, new Headers(init?.headers).get('range'), init?.signal);
   };
