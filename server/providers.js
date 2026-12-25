@@ -10,6 +10,7 @@ import { queryIndexes, tmdbSized, TMDB_CARD, TMDB_STILL, TMDB_BACKDROP } from ".
 import { categoryLoaded } from './iptv-selection.js';
 import { validateConnection } from './connection-routes.js';
 import { lightEnough } from "./transcoder.js";
+import { createTitleFiles } from "./title-files.js";
 import { rateLimit } from "express-rate-limit";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -362,19 +363,9 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       }));
     }))).flat();
   }
-  // What the transcoder found in each IPTV movie or episode, kept for six hours.
-  const titleProbes = new Map();
-  async function probeTitle(c, key, url) {
-    const cacheKey = `${c.id}:${key}`, hit = titleProbes.get(cacheKey);
-    if (hit && Date.now() - hit.at < 6 * 3600000) return hit.value;
-    // Without an answer the title plays directly, as it did before conversion existed.
-    const value = await media.probeTitle(url).catch(() => null);
-    if (value) {
-      titleProbes.set(cacheKey, { at: Date.now(), value });
-      if (titleProbes.size > 1000) titleProbes.delete(titleProbes.keys().next().value);
-    }
-    return value;
-  }
+  // What is in the file of each IPTV movie or episode, and so how it plays; see title-files.js.
+  const titles = createTitleFiles({ media, store: ctx });
+  const titleOf = (c, kind, id) => ({ key: `${cacheKey(c)}:${kind}:${id}`, connectionId: c.id, fingerprint: cacheKey(c), name: `title:${kind}:${id}` });
   /**
    * The file behind a movie or episode, as the provider lists it: `{ extension, duration }`. Its
    * details ask for this, and so does Play a moment later, so the answer is kept for an hour. An
@@ -386,6 +377,9 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     const file = (extension, seconds) => ({ extension: String(extension || "mp4"), duration: Number(seconds) || 0 });
     let files = hit && Date.now() - hit.at < 3600000 ? hit.files : null;
     if (!files?.has(id)) {
+      // Played before: its file is known, and so is what to do when it turns out to have changed.
+      const title = titleOf(c, kind, id), known = titles.recall(title);
+      if (known) return { extension: known.extension, duration: known.duration, forget: () => titles.forget(title) };
       if (kind === "episode") {
         const data = await xtream(c, "get_series_info", { series_id: series });
         files = new Map(Object.values(data.episodes || {}).flatMap(array).map((x) => [String(x.id), file(x.container_extension, x.info?.duration_secs)]));
@@ -770,20 +764,30 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
           u.pathname.replace(/\/?(?:player_api\.php)?$/, "/") +
           `${category}/${encodeURIComponent(c.config.username)}/${encodeURIComponent(c.config.password)}/${streamId}.${extension}`;
         u.search = "";
+        const type = extension === "m3u8" ? "hls" : "video";
+        // Read the index ahead of the player: it is what a film played as a file needs first.
+        const file = kind !== "live" && type === "video" && extension !== "ts";
+        const film = file ? { fromStart: req.query.start === "0", failed: titleSource.forget } : null;
         // IPTV movies and episodes the browser cannot decode (most are H.265)
         // are converted to H.264 by the transcoder, from the requested position.
         if (kind !== "live" && media.carModeAvailable) {
-          const probe = await probeTitle(c, `${kind}:${streamId}`, u.toString());
-          const plan = planTitleConversion(probe, titleCarHeight, { dolby: req.query.sound === "dolby" });
+          const title = { ...titleOf(c, kind, streamId), extension, duration: titleSource.duration, url: u.toString(), allowedPrivateHosts: privateHosts(c.config.url), readable: file,
+            failed() { titleSource.forget(); titles.forget(title); } };
+          // The same title in the same browser: this playback follows another, and takes its provider connection.
+          const viewer = createHash("sha256").update([req.session?.id, ctx.getProfileId(req), title.key].join("\0")).digest("base64url");
+          const again = req.query.start !== undefined && media.endConversion(viewer);
+          const { probe, plan, opening } = await titles.decide(title, (probe) => planTitleConversion(probe, titleCarHeight, { dolby: req.query.sound === "dolby" }), { fromStart: film?.fromStart, answer: res });
+          if (film) Object.assign(film, { opening, failed: title.failed });
           // Already light enough for car mode, sound included: it plays as it is.
           if (plan?.direct) titleDirect = { carModeHeight: plan.carModeHeight, carModeDirect: true };
           else if (plan) {
             const durationSeconds = probe.durationSeconds || (titleSource.duration > 0 ? Math.round(titleSource.duration) : null);
             const requested = Math.max(0, Math.floor(Number(req.query.start) || 0));
-            let start = durationSeconds ? Math.min(requested, Math.max(0, durationSeconds - 5)) : requested;
-            // A passed-through picture can only begin on a keyframe: start there, so the
-            // timeline shows where playback really is.
-            if (plan.copyVideo && start > 0) start = (await media.keyframeBefore?.(u.toString(), start)) ?? start;
+            const wanted = durationSeconds ? Math.min(requested, Math.max(0, durationSeconds - 5)) : requested;
+            // A title's details only ask how it plays. Play asks for a place in it, and the
+            // conversion begins while this answer travels.
+            const playing = req.query.start !== undefined;
+            const { start, input } = playing ? await titles.place(title, plan, wanted, { answer: res, again }) : { start: wanted };
             return res.json({
               url: media.register(req, c, {
                 url: u.toString(), allowedPrivateHosts: privateHosts(c.config.url), kind: "video",
@@ -791,6 +795,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
                 ...(plan.fps ? { transcodeFps: plan.fps } : {}),
                 ...(plan.copyVideo ? { transcodeCopyVideo: true } : {}),
                 ...(plan.hdr ? { transcodeHdr: plan.hdr } : {}),
+                ...(input ? { transcodeInput: input } : {}), ...(playing ? { viewer } : {}), failed: title.failed,
               }),
               type: "video", streamKind: "continuous-ts", compatibility: "vod",
               durationSeconds, startSeconds: start, ...carMode,
@@ -798,16 +803,13 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
             });
           }
         }
-        const type = extension === "m3u8" ? "hls" : "video";
-        // Read the index ahead of the player: it is what a film played as a file needs first.
-        const file = kind !== "live" && type === "video" && extension !== "ts";
         return res.json({
           url: media.register(req, c, {
             url: u.toString(),
             allowedPrivateHosts: privateHosts(c.config.url),
             kind: type,
             ...conversion(),
-            ...(file ? { film: { fromStart: req.query.start === "0", failed: titleSource.forget } } : {}),
+            ...(film ? { film } : {}),
           }),
           type,
           streamKind: extension === "ts" ? "continuous-ts" : "direct-file",

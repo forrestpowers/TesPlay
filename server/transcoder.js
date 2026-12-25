@@ -38,7 +38,9 @@ function fileInput(source, { keyframeStart = false } = {}) {
   // A copied picture can only begin on a keyframe, so the sound starts there too
   // instead of at the exact second.
   // The copied start is a keyframe's own time (see keyframeProbeArguments), kept to the millisecond.
-  const start = Number(source.start) > 0 ? (keyframeStart ? ["-noaccurate_seek", "-ss", (Number(source.start) + 0.001).toFixed(3)] : ["-ss", String(Math.floor(Number(source.start)))]) : [];
+  // Part of a film (see film-excerpt.js) begins at that part, so the place is given in the film's own times.
+  const at = (seconds) => source.origin === undefined ? ["-ss", String(seconds)] : ["-seek_timestamp", "1", "-ss", String(+(Number(seconds) + source.origin).toFixed(3))];
+  const start = Number(source.start) > 0 ? (keyframeStart ? ["-noaccurate_seek", ...at((Number(source.start) + 0.001).toFixed(3))] : at(Math.floor(Number(source.start)))) : [];
   return ["-protocol_whitelist", "http,tcp", "-format_whitelist", FILE_FORMATS, ...start, "-i", source.url];
 }
 

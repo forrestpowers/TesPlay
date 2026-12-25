@@ -21,6 +21,17 @@ test('provider catalog persists encrypted across restarts, rejects changed confi
   assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM provider_catalog_cache').get().n,0);
 });
 
+test('what is known of played titles is kept for the last two hundred, apart from the series',t=>{
+  const dataDir=mkdtempSync(join(tmpdir(),'tesplay-catalog-'));t.after(()=>rmSync(dataDir,{recursive:true,force:true}));
+  const store=createStore({dataDir});t.after(()=>store.close());
+  const owner=store.createOwner({name:'Test',username:'owner',passwordHash:'unused'}),c=store.saveConnection(owner.id,{type:'xtream',name:'IPTV',config:{url:'https://iptv.example',password:'secret'}});
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  store.writeProviderCatalog(c.id,'series:1','fingerprint',{});store.writeProviderCatalog(c.id,'get_vod_streams','fingerprint',[]);
+  for(let i=0;i<203;i++){t.mock.timers.tick(1000);store.writeProviderCatalog(c.id,`title:movie:${i}`,'fingerprint',{i});}
+  const kept=name=>store.readProviderCatalog(c.id,name,'fingerprint');
+  assert.deepEqual([kept('title:movie:2'),kept('title:movie:3'),kept('title:movie:202'),kept('series:1'),kept('get_vod_streams')],[undefined,{i:3},{i:202},{},[]]);
+});
+
 test('provider cache expires metadata and fingerprints every connection setting', async () => {
   let now = 1_000;
   let reads = 0;
