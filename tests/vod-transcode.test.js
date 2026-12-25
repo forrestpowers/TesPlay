@@ -6,11 +6,13 @@ import { promisify } from "node:util";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import express from "express";
 import { createTranscoder, describeProbe, fileProbeArguments, transcodeArguments, FILE_FORMATS } from "../server/transcoder.js";
 import { createFileProbe, createInputRelay, createTranscoderHandler } from "../server/transcoder-service.js";
 import { createMediaService } from "../server/media.js";
+import { filmExcerpt, filmMap, readCues } from "../server/film-excerpt.js";
+import { readFilmOpening } from "../server/film-opening.js";
 import { planTitleConversion, titleNeedsConversion } from "../server/providers.js";
 
 const run = promisify(execFile);
@@ -82,8 +84,8 @@ test("the relay forwards byte ranges through the address checks and serves only 
   assert.equal(response.headers.get("content-range"), "bytes 10-13/100");
   assert.equal(response.headers.get("set-cookie"), null, "only media headers pass");
   assert.equal(await response.text(), "abcd");
-  assert.deepEqual(asked, [{ url: "http://203.0.113.9/movie/user/secret/1.mp4", range: "bytes=10-13", privateHosts: ["nas.local"] }]);
-  job.release();
+  assert.deepEqual(asked, [{ url: "http://203.0.113.9/movie/user/secret/1.mp4", range: "bytes=10-", privateHosts: ["nas.local"] }], "open-ended, so that reading on needs no other connection");
+  await job.release();
   assert.equal((await fetch(job.url)).status, 404, "a finished job's address stops working");
   assert.equal((await fetch(job.url.replace(/\/[^/]+$/, "/guess"))).status, 404);
 });
@@ -131,10 +133,10 @@ test("an H.265 movie with its index at the end converts from a later position", 
     "-t", "8", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error", "-tag:v", "hvc1", "-c:a", "ac3", "-y", source], { timeout: 60_000 }).catch(() => t.skip("FFmpeg without libx265"));
   const body = await readFile(source).catch(() => null);
   if (!body) return;
-  const ranges = [];
+  let open = 0, most = 0;
   const provider = await serve(t, (req, res) => {
+    most = Math.max(most, ++open); res.once("close", () => { open--; });
     const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || "");
-    ranges.push(req.headers.range || "full");
     const start = m ? Number(m[1]) : 0, end = m && m[2] ? Number(m[2]) : body.length - 1;
     res.writeHead(m ? 206 : 200, { "content-type": "video/mp4", "content-length": end - start + 1, "accept-ranges": "bytes", ...(m ? { "content-range": `bytes ${start}-${end}/${body.length}` } : {}) });
     res.end(body.subarray(start, end + 1));
@@ -142,7 +144,7 @@ test("an H.265 movie with its index at the end converts from a later position", 
   // The relay's checks refuse loopback; route its requests to the local provider instead.
   const relay = createInputRelay({ request: (url, options) => new Promise((resolve, reject) => {
     const target = new URL(new URL(url).pathname, provider);
-    http.request(target, { method: options.method, headers: options.headers }, resolve).on("error", reject).end();
+    http.request(target, { method: options.method, headers: options.headers, signal: options.signal, agent: false }, resolve).on("error", reject).end();
   }) });
   t.after(() => relay.close());
   const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder: createTranscoder({ encoder: "software", limit: 1 }), relay, probe: createFileProbe() }));
@@ -161,7 +163,7 @@ test("an H.265 movie with its index at the end converts from a later position", 
   assert.deepEqual({ height: video.height, fps: video.avg_frame_rate }, { height: 180, fps: "24/1" });
   assert.equal(report.streams.find((s) => s.codec_name === "aac")?.channels, 2);
   assert.ok(Number(report.format.duration) > 2 && Number(report.format.duration) < 4, `about 3 s from 0:05, got ${report.format.duration}`);
-  assert.ok(ranges.some((range) => range !== "full" && range !== "bytes=0-"), "the index at the end was read by range");
+  assert.equal(most, 1, "over one provider connection at a time");
 });
 
 test("the media proxy asks the transcoder for a file conversion from the saved position", async (t) => {
@@ -188,4 +190,90 @@ test("the media proxy asks the transcoder for a file conversion from the saved p
   assert.equal(response.status, 200);
   await response.arrayBuffer();
   assert.deepEqual(received, [{ url: "http://203.0.113.21/movie/user/secret/7.mkv", height: 1080, mode: "vod", start: 1234, fps: 30 }]);
+});
+
+// A service with a transcoder that only notes what it is asked, and fails where `works(attempt)` says so.
+async function noted(t, { works = () => true, reads = false, request = async () => { throw new Error("not used"); }, limit = 3 } = {}) {
+  const started = [], running = new Set();
+  const transcoder = { encoder: "software", limit, get active() { return running.size; }, start({ file, copyVideo = false, tonemap = null, signal }) {
+    const attempt = { start: file.start, origin: file.origin, url: file.url, copyVideo, tonemap }, output = new PassThrough(), good = works(attempt);
+    started.push(attempt); running.add(attempt);
+    let ended; const exit = new Promise((resolve) => { ended = resolve; });
+    const stop = () => { if (!running.has(attempt)) return; setTimeout(() => { running.delete(attempt); ended({ code: good ? null : 1, stderr: "" }); }, 20); output.end(); };
+    if (good) output.write(Buffer.alloc(188, 0x47)); else if (reads) fetch(file.url).then((answer) => answer.arrayBuffer()).catch(() => {}).finally(stop); else stop();
+    signal?.addEventListener("abort", stop, { once: true });
+    return { output, stop, exit };
+  } };
+  const relay = createInputRelay({ request });
+  t.after(() => relay.close());
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, relay, probe: async () => ({}), log: {} }));
+  return { started, running, relay, post: (body, signal) => fetch(base + "/transcode", { method: "POST", signal, headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ mode: "vod", height: 1080, url: "http://203.0.113.9/movie/u/p/1.mkv", ...body }) }), health: async () => (await fetch(base + "/health")).json() };
+}
+const input = { head: Buffer.alloc(20_000, 1).toString("base64"), from: 5000, size: 90_000_000, origin: 0.04 };
+
+test("a conversion from the film's own header falls back to the film alone, and a bad header is ignored", async (t) => {
+  const film = (_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener("abort", reject)), leave = new AbortController();
+  const all = await noted(t, { request: film, limit: 9 });
+  assert.equal((await all.health()).excerpts, true);
+  assert.equal((await all.post({ start: 60, input }, leave.signal)).status, 200);
+  assert.deepEqual([all.started[0].start, all.started[0].origin], [60, 0.04]);
+  for (const bad of [{ ...input, from: -1 }, { ...input, head: 7 }, { ...input, size: 10 }, { ...input, origin: "x" }, "text"]) await all.post({ start: 60, input: bad }, leave.signal);
+  assert.ok(all.started.length === 6 && all.started.slice(1).every(({ origin }) => origin === undefined), "such a header is not used");
+  leave.abort();
+  const plain = await noted(t, { request: film, works: ({ origin }) => origin === undefined });
+  const response = await plain.post({ start: 60, copyVideo: true, input }, AbortSignal.timeout(5000));
+  assert.equal(response.status, 200); await response.body.cancel();
+  assert.deepEqual(plain.started.map(({ copyVideo, origin }) => [copyVideo, origin]), [[true, 0.04], [false, 0.04], [true, undefined]]);
+  assert.notEqual(plain.started[1].url, plain.started[2].url);
+});
+
+test("another place in a film waits until the conversion before has let go of the provider", async (t) => {
+  const service = await noted(t, { limit: 1 });
+  const first = await service.post({ start: 60, viewer: "someone" });
+  assert.equal(first.status, 200);
+  const second = await service.post({ start: 900, viewer: "someone" });
+  assert.equal(second.status, 200, "not refused for the limit of one");
+  assert.deepEqual(service.started.map(({ start }) => start), [60, 900]); assert.equal(service.running.size, 1); assert.equal(service.relay.open, 1);
+  assert.equal((await service.post({ start: 60, viewer: "someone else" })).status, 503);
+  await first.body.cancel().catch(() => {}); await second.body.cancel();
+});
+
+test("a film the provider refuses is said to be refused, after one try and without blaming the way it was converted", async (t) => {
+  let status = 404;
+  const service = await noted(t, { reads: true, works: () => status === 200, request: async () => Object.assign(Readable.from([]), { statusCode: status, headers: {} }) });
+  const answer = await service.post({ start: 60, copyVideo: true, input });
+  assert.equal(answer.status, 502); assert.match((await answer.json()).error, /provider returned HTTP 404/); assert.equal(service.started.length, 1);
+  status = 200;
+  await (await service.post({ start: 60, copyVideo: true })).body.cancel();
+  assert.equal(service.started[1].copyVideo, true, "the picture may still be passed through next time");
+});
+
+test("the service converts the film's own header and the bytes after it, over one connection", { skip: !hasFfmpeg }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tesplay-excerpt-")), source = join(directory, "film.mkv");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await run("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "20", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "50", "-c:a", "ac3", source], { timeout: 60_000 });
+  const bytes = await readFile(source); let facts;
+  const { starts, cues, rest } = await readFilmOpening(async (from) => ({ total: bytes.length, identity: "same", close() {}, body: (async function* () { yield bytes.subarray(from); })() }), () => {}, { header: (found) => { facts = found; } });
+  rest?.connection.close();
+  const map = filmMap({ ...facts, starts }); map.cues = readCues(cues, map);
+  const { head, from } = filmExcerpt(map, 12), asked = [];
+  const provider = await serve(t, (req, res) => {
+    asked.push(req.headers.range);
+    const start = Number(/\d+/.exec(req.headers.range)[0]);
+    res.writeHead(206, { "content-type": "video/x-matroska", "content-range": `bytes ${start}-${bytes.length - 1}/${bytes.length}` }).end(bytes.subarray(start));
+  });
+  const relay = createInputRelay({ request: (url, options) => new Promise((resolve, reject) => { http.request(new URL(new URL(url).pathname, provider), { headers: options.headers, signal: options.signal, agent: false }, resolve).on("error", reject).end(); }) });
+  t.after(() => relay.close());
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder: createTranscoder({ encoder: "software", limit: 1 }), relay, probe: createFileProbe() }));
+  const convert = async (payload) => {
+    const response = await fetch(base + "/transcode", { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ url: "http://203.0.113.9/movie/u/p/1.mkv", mode: "vod", start: 12, height: 1080, ...payload }) }), output = join(directory, "out.ts");
+    assert.equal(response.status, 200);
+    await writeFile(output, Buffer.from(await response.arrayBuffer()));
+    return Number(JSON.parse((await run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "json", output])).stdout).format.duration);
+  };
+  const sent = { head: head.toString("base64"), from, size: bytes.length, origin: map.origin };
+  assert.ok(Math.abs(await convert({ input: sent }) - 8) < 0.2); assert.deepEqual(asked, [`bytes=${from}-`]);
+  // The provider has another file there now: the conversion reads that one from its front.
+  asked.length = 0;
+  assert.ok(Math.abs(await convert({ input: { ...sent, size: bytes.length + 1 } }) - 8) < 0.2); assert.equal(asked[1], "bytes=0-");
 });

@@ -1,7 +1,8 @@
 import http from "node:http";
 import { execFile } from "node:child_process";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { PassThrough } from "node:stream";
+import { createInputRelay } from "./input-relay.js";
 import { requestRemote, validateRemoteUrl } from "./media.js";
 import { createTranscoder, describeProbe, detectEncoder, DEFAULT_PROFILE, fileProbeArguments, keyframeProbeArguments, lightEnough, liveProbeArguments, profileForHeight, tonemapChoices } from "./transcoder.js";
 
@@ -13,7 +14,8 @@ import { createTranscoder, describeProbe, detectEncoder, DEFAULT_PROFILE, filePr
 // position. Only requests carrying TRANSCODER_TOKEN are served, so it is not an
 // open relay.
 
-const MAX_BODY_BYTES = 16 * 1024;
+// A conversion's request can carry the header of the film to convert (see film-excerpt.js).
+const MAX_BODY_BYTES = 128 * 1024;
 const FIRST_BYTES_MS = 30_000;
 // A live channel's first bytes are inspected before FFmpeg starts, to see whether
 // its picture can be passed through: this much of it, or this long after it begins.
@@ -25,6 +27,12 @@ const number = (value, fallback, min, max) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
 };
+export { createInputRelay };
+/** The film's own header for the place a conversion starts at, as TesPlay read it from the file (see film-excerpt.js). */
+function excerptOf(input) {
+  const head = typeof input?.head === "string" ? Buffer.from(input.head, "base64") : null, whole = (value) => Number.isSafeInteger(value) && value > 0;
+  return head?.length && whole(input.from) && whole(input.size) && input.from < input.size && Math.abs(input.origin) < 86400 ? { head, from: input.from, size: input.size, origin: input.origin } : null;
+}
 const digest = (value) => createHash("sha256").update(String(value)).digest();
 
 export function transcoderConfig(env = process.env) {
@@ -68,49 +76,6 @@ async function readJson(req) {
   }
   try { return JSON.parse(Buffer.concat(parts).toString("utf8")); }
   catch { throw Object.assign(new Error("Send a JSON body."), { status: 400 }); }
-}
-
-/**
- * Movies and episodes must be read by byte range so FFmpeg can seek. FFmpeg
- * reads them from this loopback relay, one random address per job, and the
- * relay makes every provider request itself through the usual address checks
- * (private networks refused, redirects validated). FFmpeg never sees the
- * provider's address or connects anywhere else.
- */
-export function createInputRelay({ request = requestRemote, allowedPrivateHosts = [] } = {}) {
-  const jobs = new Map();
-  const server = http.createServer(async (req, res) => {
-    const job = jobs.get(String(req.url || "").slice(1));
-    if (!job || !["GET", "HEAD"].includes(req.method)) return res.writeHead(404).end();
-    const controller = new AbortController();
-    res.once("close", () => controller.abort());
-    try {
-      const upstream = await request(job.url, {
-        method: req.method, headers: req.headers.range ? { Range: req.headers.range } : {},
-        allowedPrivateHosts, timeout: 45000, signal: controller.signal,
-      });
-      const headers = {};
-      for (const name of ["content-type", "content-length", "content-range", "accept-ranges"])
-        if (upstream.headers[name]) headers[name] = upstream.headers[name];
-      res.writeHead(upstream.statusCode, headers);
-      if (req.method === "HEAD") { upstream.destroy(); return res.end(); }
-      upstream.once("error", () => res.destroy());
-      upstream.pipe(res);
-    } catch {
-      if (res.headersSent) res.destroy(); else res.writeHead(502).end();
-    }
-  });
-  const ready = new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return {
-    async register(url) {
-      await ready;
-      const id = randomBytes(18).toString("base64url");
-      jobs.set(id, { url });
-      return { url: `http://127.0.0.1:${server.address().port}/${id}`, release: () => jobs.delete(id) };
-    },
-    get open() { return jobs.size; },
-    close() { server.close(); server.closeAllConnections(); },
-  };
 }
 
 /**
@@ -194,6 +159,9 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
     if (noCopy.size > 500) noCopy.clear();
     noCopy.set(digest(url).toString("hex"), now() + NO_COPY_MS);
   };
+  // The conversions that are running, by who is watching: going to another place in a film starts a
+  // new one, and the one before must let go of the provider first, as many accounts allow one connection.
+  const viewers = new Map();
   // A way of converting HDR colours that has never worked here is skipped after two failures.
   const tonemapHealth = new Map();
   const tonemapUsable = (choice) => { const health = tonemapHealth.get(choice); return !choice || !health || health.worked || health.failed < 2; };
@@ -218,7 +186,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
     res.once("close", () => { if (!res.writableFinished) controller.abort(); });
     try {
       if (req.method === "GET" && req.url === "/health")
-        return json(res, 200, { ok: true, encoder: transcoder.encoder, active: transcoder.active, limit: transcoder.limit });
+        return json(res, 200, { ok: true, encoder: transcoder.encoder, active: transcoder.active, limit: transcoder.limit, ...(relay ? { excerpts: true } : {}) });
       if (req.method !== "POST" || !["/transcode", "/probe"].includes(req.url)) return json(res, 404, { error: "Not found" });
       if (!authorized(req, token)) return json(res, 401, { error: "A valid transcoder token is required." });
       const body = await readJson(req);
@@ -231,39 +199,55 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
         const entry = await relay.register(source.toString());
         const at = Number(body?.keyframeBefore);
         try { return json(res, 200, await probe(entry.url, Number.isFinite(at) && at > 0 && at < 86400 ? { keyframeBefore: at } : {})); }
-        finally { entry.release(); }
+        finally { void entry.release(); }
       }
       const vod = body?.mode === "vod";
       if (vod && !relay) return json(res, 404, { error: "This transcoder does not convert movies." });
+      let job, entry = null, sent = 0;
+      const viewer = vod && typeof body.viewer === "string" ? body.viewer.slice(0, 100) : null, before = viewers.get(viewer);
+      if (viewer) {
+        const leave = async () => { res.destroy(); controller.abort(); job?.stop(); await job?.exit; await entry?.release(); };
+        viewers.set(viewer, leave);
+        res.once("close", () => { if (viewers.get(viewer) === leave) viewers.delete(viewer); });
+        await before?.();
+        if (controller.signal.aborted) return;
+      }
       if (transcoder.active >= transcoder.limit)
         return json(res, 503, { error: "Too many titles are converting right now. Try again shortly." });
       // The player chooses the size; the bitrate follows it. Files keep their own
       // frame rate unless TesPlay asks for 30 (a 50/60 fps source).
       const sized = profileForHeight(profile, body?.height);
-      let job, entry = null, sent = 0;
       if (vod) {
-        const start = Number(body?.start);
-        entry = await relay.register(source.toString());
-        res.once("close", () => entry.release());
-        const file = { url: entry.url, start: Number.isFinite(start) && start > 0 && start < 86400 ? start : 0 };
-        const converting = { file, signal: controller.signal, profile: { ...sized, fps: Number(body?.fps) === 30 ? 30 : null } };
+        const start = Number(body?.start), begin = Number.isFinite(start) && start > 0 && start < 86400 ? start : 0;
+        const converting = { signal: controller.signal, profile: { ...sized, fps: Number(body?.fps) === 30 ? 30 : null } };
         // TesPlay asks for the picture to be passed through when its probe found it
         // light enough; an HDR title has its colours converted, by the best way that
         // works here. Each way that fails before producing anything gives way to the next.
-        const copying = passthrough && body?.copyVideo === true && copyAllowed(source.toString());
-        const attempts = [
+        const copying = passthrough && body?.copyVideo === true && copyAllowed(source.toString()), excerpt = excerptOf(body?.input);
+        const ways = [
           ...(copying ? [{ copyVideo: true }] : []),
           ...tonemapChoices(transcoder.encoder, body?.hdr).filter(tonemapUsable).map((tonemap) => ({ tonemap })),
         ];
-        for (const [index, attempt] of attempts.entries()) {
-          job = transcoder.start({ ...converting, ...attempt });
+        // With the header TesPlay has read, and when that does not work from the film's file alone.
+        const attempts = [...(excerpt ? ways.map((way) => ({ way, excerpt })) : []), ...ways.map((way) => ({ way, excerpt: null }))];
+        res.once("close", () => void entry?.release());
+        for (const [index, { way, excerpt }] of attempts.entries()) {
+          if (excerpt && entry?.replaced) continue;
+          if (!entry || !excerpt && attempts[index - 1]?.excerpt) {
+            await entry?.release();
+            entry = await relay.register(source.toString(), { excerpt });
+            if (controller.signal.aborted) return void entry.release();
+          }
+          job = transcoder.start({ ...converting, ...way, file: { url: entry.url, start: begin, ...(excerpt ? { origin: excerpt.origin } : {}) } });
           if (index === attempts.length - 1) break;
-          const worked = await produced(job);
-          tonemapResult(attempt.tonemap, worked);
-          if (worked || controller.signal.aborted) break;
+          const worked = await produced(job), { replaced, refused } = entry;
+          // The way is not to blame when the viewer left, or the provider does not give the file.
+          if (controller.signal.aborted || !worked && refused != null) break;
+          if (worked || !replaced) tonemapResult(way.tonemap, worked);
+          if (worked) break;
           const { code, stderr } = await job.exit;
-          if (attempt.copyVideo) refuseCopy(source.toString());
-          log.warn?.(`${attempt.copyVideo ? "Passing the picture through" : `HDR colour conversion (${attempt.tonemap})`} failed (exit ${code ?? "?"}), trying another way: ${String(stderr || "").trim().slice(0, 300)}`);
+          if (way.copyVideo && !replaced) refuseCopy(source.toString());
+          log.warn?.(`${replaced ? "The film is not the file TesPlay read; converting it" : way.copyVideo ? "Passing the picture through" : way.tonemap ? `HDR colour conversion (${way.tonemap})` : "Converting from the film's header"} failed (exit ${code ?? "?"}), trying another way: ${String(stderr || "").trim().slice(0, 300)}`);
         }
       } else {
         const upstream = await request(source.toString(), {
@@ -329,7 +313,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       if (sent) return res.end();
       // FFmpeg only sees pipes, so its messages name no provider address or credential.
       log.warn?.(`Car-mode conversion ended (exit ${code ?? error?.code ?? "?"}): ${String(stderr || "").trim().slice(0, 500)}`);
-      return json(res, error?.code === "ENOENT" ? 503 : 502, { error: error?.code === "ENOENT" ? "FFmpeg is not installed on the transcoder." : vod ? "This title could not be converted." : "This channel could not be converted." });
+      return json(res, error?.code === "ENOENT" ? 503 : 502, { error: error?.code === "ENOENT" ? "FFmpeg is not installed on the transcoder." : entry?.refused >= 400 ? `Media provider returned HTTP ${entry.refused}.` : vod ? "This title could not be converted." : "This channel could not be converted." });
     } catch (error) {
       if (controller.signal.aborted) return;
       json(res, error.status && error.status < 600 ? error.status : 502, { error: error.message || "The transcoder failed." });
