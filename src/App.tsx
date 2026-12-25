@@ -1,4 +1,6 @@
 import { beginPlaybackGesture, closePlaybackAudio } from "./playback-audio";
+import { askLive } from "./live-start";
+import { carModeChannel, effectiveCarMode } from "./device-preferences";
 import {
   lazy,
   Suspense,
@@ -386,7 +388,7 @@ export default function App() {
       try {
         const command = JSON.parse(e.data);
         if(command.command === "queue-changed") {void loadLibrary().catch(()=>{});return;}
-        if(command.command === "load" && command.item) { setPlayerIdentity(libraryIdentity);setRemoteLoadId(n=>n+1);setPlayerSettings({});setPlayer(command.item);void loadLibrary().catch(()=>{});return;}
+        if(command.command === "load" && command.item) { setPlayerIdentity(libraryIdentity);setRemoteLoadId(n=>n+1);setPlayerSettings({});askAheadLatest(command.item);setPlayer(command.item);void loadLibrary().catch(()=>{});return;}
         window.dispatchEvent(
           new CustomEvent("aperture:remote", { detail: command }),
         );
@@ -503,9 +505,18 @@ export default function App() {
   );
   useEffect(()=>{setControllerRoom("");setRoomId("");setScreenPaired(false);},[auth?.user?.id,auth?.activeProfileId]);
   // The same functions on every render, so the cards on a page are not all drawn again with it.
+  const askAheadLatest = useStableCallback(askAhead);
   const openItem = useStableCallback(open), inspectItem = useStableCallback(inspect);
   const cardActions = useMemo(() => ({ onDetails: inspectItem, onPlay: openItem }), [inspectItem, openItem]);
   function inspect(item:MediaItem) {seriesOpenRequest.current?.abort();setDetails(item);}
+  /** Asks for a live channel before the player is drawn; with the settings the player will ask with. */
+  function askAhead(item: MediaItem, settings:PlaybackSettings = {}) {
+    if(player&&itemKey(player)===itemKey(item))return;
+    // Behind a greeting the channel is asked for when the player opens, not to run while nobody sees it.
+    if(!player&&nextPlayTurn('closed',true,auth?.greeting)==='greeting')return;
+    const carMode=effectiveCarMode(carModeChannel(item),preferencesReady?preferences.carMode:undefined);
+    askLive(item,{...settings,...(carMode?{carMode}:{})});
+  }
   function open(item: MediaItem, settings:PlaybackSettings = {}) {
     seriesOpenRequest.current?.abort();
     if(item.type==='series') {
@@ -535,6 +546,7 @@ export default function App() {
       void api('/remote/command',{roomId:activeRemoteRoom,command:'load',item}).then(()=>showToast(`Opening ${item.title} on your paired screen.`)).catch(e=>showToast(errorMessage(e)));return;
     }
     if(remoteMode){showToast("Connect a screen before choosing a title.");return;}
+    askAhead(item,settings);
     if(!rearScreen)beginPlaybackGesture();
     setPlayerIdentity(libraryIdentity);
     setPlayerSettings(settings);

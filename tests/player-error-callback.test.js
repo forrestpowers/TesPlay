@@ -13,8 +13,8 @@ const code = ts.transpileModule(readFileSync(new URL('../src/Player.tsx', import
 
 // Exercise the actual parent component's JSX and callbacks with controlled
 // browser effects. TesPlayer reports onError('') when it enters playing.
-async function mount() {
-  const slots = [], calls = [], events = [];
+async function mount(item = { id: 'fixture', type: 'video', title: 'Playback regression', source: 'Local' }) {
+  const slots = [], calls = [], events = [], timers = [], resolved = [];
   let cursor = 0, pending = [];
   function slot(create) { const index = cursor++; return slots[index] ??= create(); }
   const hooks = {
@@ -43,7 +43,7 @@ async function mount() {
       ApiError, errorMessage: error => error.message,
       async api(path, body) { calls.push({ path, body }); return {}; },
     },
-    './playback-selection': { async resolvePlayback() { return { url: '/api/media/fixture', type: 'video' }; } },
+    './playback-selection': { async resolvePlayback(asked) { resolved.push(asked.id); return { url: '/api/media/fixture', type: 'video' }; } },
     './dolby-decoder': { decodesDolby: () => false },
     './TesPlayer': { default: TesPlayerStub },
     './EpisodeSelector': { default: () => null },
@@ -55,9 +55,9 @@ async function mount() {
     exports, crypto: webcrypto, AbortController,
     require(name) { if (name.endsWith('.css')) return {}; assert.ok(modules[name], `Unexpected dependency ${name}`); return modules[name]; },
     EventSource: class { constructor(url) { this.url = url; this.closed = false; events.push(this); } close() { this.closed = true; } },
-    window: { addEventListener() {}, removeEventListener() {}, setInterval: () => 1, clearInterval() {} },
+    window: { addEventListener() {}, removeEventListener() {}, setInterval: () => 1, clearInterval() {}, setTimeout: (run, ms) => timers.push({ run, ms }), clearTimeout(id) { if (id) timers[id - 1].cancelled = true; } },
   });
-  const props = { item: { id: 'fixture', type: 'video', title: 'Playback regression', source: 'Local' }, onClose() {} };
+  const props = { item, onClose() {} };
   let tree;
   function render() {
     cursor = 0; pending = []; tree = exports.default(props);
@@ -75,7 +75,7 @@ async function mount() {
   render();
   const player = () => find(tree, node => node.type === TesPlayerStub);
   assert.ok(player(), 'Resolved playback mounts TesPlayer');
-  return { player, calls, events, render, alert: () => find(tree, node => node.props?.role === 'alert') };
+  return { player, calls, events, timers, resolved, props, render, alert: () => find(tree, node => node.props?.role === 'alert') };
 }
 
 test('the playing error-clear callback retains the resolved video', async () => {
@@ -93,4 +93,41 @@ test('a real player error removes the failed video and displays its message', as
   f.render();
   assert.equal(f.player(), null);
   assert.ok(f.alert());
+});
+
+const settle = async f => { await new Promise(resolve => setImmediate(resolve)); f.render(); };
+const channel = { id: '7', type: 'live', providerType: 'xtream', connectionId: 'c', title: 'Channel', source: 'IPTV' };
+
+test('a live channel that was playing is asked for again by itself, less and less often', async () => {
+  const f = await mount(channel), waits = [];
+  f.player().props.onPlaying();
+  for (let i = 0; i < 9; i++) {
+    f.player().props.onError('The connection was lost.'); f.render();
+    assert.ok(f.alert(), 'the message and its button are there meanwhile');
+    const timer = f.timers.at(-1); if (timer.used) break;
+    waits.push(timer.ms / 1000); timer.used = true; timer.run(); f.render();
+    await settle(f); assert.equal(f.alert(), null); assert.ok(f.player());
+  }
+  assert.deepEqual(waits, [3, 5, 10, 20, 30, 30, 60, 60]);
+  assert.equal(f.resolved.length, 1 + waits.length);
+});
+
+test('a channel that never played, a film and a YouTube stream keep their message', async () => {
+  const quiet = await mount(channel);
+  quiet.player().props.onError('This channel is off the air.'); quiet.render();
+  assert.equal(quiet.timers.length, 0);
+  for (const item of [{ ...channel, type: 'movie' }, { ...channel, providerType: 'youtube' }]) {
+    const f = await mount(item);
+    f.player().props.onPlaying(); f.player().props.onError('The connection was lost.'); f.render();
+    assert.equal(f.timers.length, 0);
+  }
+});
+
+test('choosing another channel never opens the old stream once more', async () => {
+  const f = await mount(channel);
+  assert.ok(f.player());
+  f.props.item = { ...channel, id: '8' }; f.render();
+  assert.equal(f.player(), null, 'the answer on hand is for the channel before');
+  await settle(f);
+  assert.equal(f.player().props.item.id, '8'); assert.deepEqual(f.resolved, ['7', '8']);
 });

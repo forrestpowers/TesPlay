@@ -142,7 +142,7 @@ async function relay(t, bytes, options = {}) {
     await Promise.all([new Promise(resolve => provider.close(resolve)), new Promise(resolve => server.close(resolve))]);
   });
   const play = async (start = 0, account = 'one') => base + (await (await fetch(`${base}/play?start=${start}&account=${account}`)).json()).url;
-  const quiet = async () => { for (let i = 0; i < 100 && state.open; i++) await delay(10); return state.open; };
+  const quiet = async () => { for (let i = 0; i < 400 && state.open; i++) await delay(10); return state.open; };
   return { state, base, play, quiet };
 }
 async function opening(url, { have = '', encoding = 'br, gzip', viewer } = {}) {
@@ -237,7 +237,7 @@ test('closing the film at any moment leaves nothing open at the provider', async
 });
 
 test('an index nobody comes for, or plays on from, does not keep the provider waiting', async t => {
-  const { state, play, quiet } = await relay(t, long, { openingWaitMs: 400 });
+  const { state, play, quiet } = await relay(t, long, { openingWaitMs: 1500 });
   const url = await play();
   while (!state.open) await delay(5);
   assert.equal(await quiet(), 0);

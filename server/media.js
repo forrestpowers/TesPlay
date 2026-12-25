@@ -11,6 +11,7 @@ import { createAudioRemuxer } from "./audio-remux.js";
 import { FFMPEG_EARLY } from "./film-excerpt.js";
 import { frame, readFilmOpening } from "./film-opening.js";
 import { unpacked } from "./unpack.js";
+import { sendLiveStart } from "./live-start.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -282,6 +283,8 @@ export function rewriteHls(text, base, register) {
 // The player joins a live channel this many segments behind its newest one
 // (the engine's liveEdgeTargetDurations policy). Keep the two in step.
 export const LIVE_START_SEGMENTS = 2;
+/** The least between two times a playlist's address is renewed: each may count as a new viewer at the provider. */
+const RENEWAL_PAUSE_MS = 5000;
 const PLAIN_LIVE_TAG = /^#(?:EXTM3U$|EXT-X-VERSION:|EXT-X-TARGETDURATION:|EXT-X-MEDIA-SEQUENCE:|EXT-X-INDEPENDENT-SEGMENTS$|EXT-X-ALLOW-CACHE:|EXTINF:|EXT-X-PROGRAM-DATE-TIME:)/;
 
 /**
@@ -611,6 +614,9 @@ export function createMediaService(ctx) {
       item = authorized.item;
       const connection = authorized.connection;
       item.controllers ??= new Set();
+      // A player whose connection broke goes on with a new request. The old transfer may not have
+      // noticed yet, and many accounts allow one at a time.
+      if (item.hlsChild && req.headers["x-tesplay-resume"]) for (const stale of item.controllers) stale.abort();
       item.controllers.add(controller);
       res.once("close", () => item.controllers.delete(controller));
       if (item.kind !== "artwork") { relaying++; res.once("close", () => { relaying--; relayedAt = Date.now(); }); }
@@ -791,6 +797,17 @@ export function createMediaService(ctx) {
           timeout: 45000, signal: controller.signal, onSocket: retainSocket,
         });
       }
+      // The playlist's own address carries a token, which the provider can retire while the
+      // channel plays, and names a server that can go away. The account's address gives a new one.
+      const renewed = upstream.statusCode >= 400 && !!item.entryUrl && !(item.renewedAt > Date.now() - RENEWAL_PAUSE_MS);
+      if (renewed) {
+        upstream.resume();
+        item.renewedAt = Date.now();
+        upstream = await requestRemote(item.entryUrl, {
+          headers: item.entryHeaders, allowedPrivateHosts: item.allowedPrivateHosts,
+          timeout: 45000, signal: controller.signal, onSocket: retainSocket,
+        });
+      }
       const contentType = String(
         upstream.headers["content-type"] || "application/octet-stream",
       );
@@ -811,11 +828,11 @@ export function createMediaService(ctx) {
         item.kind === "hls";
       if (hls) {
         let manifest = await readBody(upstream, 2 * 1024 * 1024);
-        let manifestOrigin = item.url, sourceHeaders = currentHeaders;
+        let manifestOrigin = renewed ? item.entryUrl : item.url, sourceHeaders = renewed ? item.entryHeaders : currentHeaders;
         // A provider can retire its redirect token while the channel is warming
         // up. Renew through the original authenticated entry once, rather than
         // handing the decoder an HTML error or restarting every normal refresh.
-        if (!manifest.trimStart().startsWith("#EXTM3U") && item.entryUrl) {
+        if (!manifest.trimStart().startsWith("#EXTM3U") && item.entryUrl && !renewed) {
           manifestOrigin = item.entryUrl;
           sourceHeaders = item.entryHeaders;
           upstream = await requestRemote(manifestOrigin, {
@@ -1235,25 +1252,29 @@ export function createMediaService(ctx) {
       if (position > Math.min(requestedEnd ?? total - 1, total - 1)) return res.end();
     }
   }
+  /** Ends a stream: its provider connections are closed at once and its tickets no longer work. */
+  function release(req, token) {
+    const item = resources.get(token);
+    if (!item) return;
+    if (item.userId !== req.user.id || item.profileId !== ctx.getProfileId(req))
+      throw providerError("This stream belongs to another viewer.", 403);
+    const idle = idleSockets();
+    const pending = [token], visited = new Set();
+    while (pending.length) {
+      const id = pending.pop();
+      if (visited.has(id)) continue;
+      visited.add(id);
+      const resource = resources.get(id);
+      if (!resource || resource.userId !== req.user.id || resource.profileId !== item.profileId) continue;
+      for (const child of resource.children?.values() || []) pending.push(child.slice('/api/media/'.length));
+      for (const active of resource.controllers || []) active.abort();
+      closeIdle(resource, idle);
+      resources.delete(id);
+    }
+  }
   function releaseHandler(req, res, next) {
     try {
-      const item = resources.get(req.params.token);
-      if (!item) return res.json({ released: true });
-      if (item.userId !== req.user.id || item.profileId !== ctx.getProfileId(req))
-        throw providerError("This stream belongs to another viewer.", 403);
-      const idle = idleSockets();
-      const pending = [req.params.token], visited = new Set();
-      while (pending.length) {
-        const id = pending.pop();
-        if (visited.has(id)) continue;
-        visited.add(id);
-        const resource = resources.get(id);
-        if (!resource || resource.userId !== req.user.id || resource.profileId !== item.profileId) continue;
-        for (const child of resource.children?.values() || []) pending.push(child.slice('/api/media/'.length));
-        for (const active of resource.controllers || []) active.abort();
-        closeIdle(resource, idle);
-        resources.delete(id);
-      }
+      release(req, req.params.token);
       res.json({ released: true });
     } catch (error) { next(error); }
   }
@@ -1373,5 +1394,6 @@ export function createMediaService(ctx) {
   }
   /** Whether someone is watching: something is being relayed, or was a moment ago (a channel comes in pieces). */
   const watching = (withinMs = 60_000) => relaying > 0 || Date.now() - relayedAt < withinMs;
-  return { register, handler, releaseHandler, openFilm, endConversion, transcoderState, probeTitle, keyframeBefore, watching, carModeAvailable: !!transcoder };
+  const liveStart = (req, res, playback) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS);
+  return { register, handler, release, releaseHandler, liveStart, openFilm, endConversion, transcoderState, probeTitle, keyframeBefore, watching, carModeAvailable: !!transcoder };
 }

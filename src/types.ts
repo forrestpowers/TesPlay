@@ -1,3 +1,4 @@
+import type { LiveStart } from "./live-start";
 export type MediaItem = {
   id: string;
   connectionId?: string;
@@ -87,6 +88,8 @@ export type Playback = {
   streamKind?: "direct-file" | "continuous-ts" | "dual-input" | "growing-fmp4";
   /** The server is reading this film's index ahead of the player (see kept-files.ts). */
   opening?: boolean;
+  /** A live channel's playlist and first segment, on their way with this answer (see live-start.ts). */
+  liveStart?: LiveStart;
   compatibility?: "audio" | "video" | "vod";
   /** A converted movie or episode: its full length and where this stream starts within it. */
   durationSeconds?: number | null;

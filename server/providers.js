@@ -719,6 +719,9 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       const c = connection(req, req.query.connectionId);
       const id = String(req.query.itemId || "");
       const kind = String(req.query.kind || "movie");
+      // The channel this one takes over from: many accounts allow one connection at a time.
+      for (const token of String(req.query.replaces || "").split(",", 4))
+        try { if (token) media.release(req, token); } catch { /* Another profile's stream: it ends when its player leaves. */ }
       // Server audio conversion (AC-3 to AAC) and car mode (a 720p30 stream
       // from the transcoder) need a continuous MPEG-TS source and are offered
       // for live channels only. Car mode without a configured transcoder plays
@@ -803,7 +806,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
             });
           }
         }
-        return res.json({
+        const answer = {
           url: media.register(req, c, {
             url: u.toString(),
             allowedPrivateHosts: privateHosts(c.config.url),
@@ -817,7 +820,10 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
           ...converted(),
           ...carMode,
           ...titleDirect,
-        });
+        };
+        // A player that can take it gets the playlist and the first segment along with the address.
+        if (kind === "live" && type === "hls" && req.query.ahead === "1") return await media.liveStart(req, res, answer);
+        return res.json(answer);
       }
       if (c.type === "m3u") {
         const entry = (await playlist(c)).find((x) => x.id === id);

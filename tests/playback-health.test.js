@@ -80,7 +80,7 @@ test('a size the player reduced on its own is used on Auto only, and reported as
   globalThis.location = { origin: 'https://tesplay.test', href: 'https://tesplay.test/' };
   globalThis.fetch = async (input) => { requests.push(String(input)); const h = new URL(String(input), 'https://tesplay.test').searchParams.get('height'); return Response.json({ url: '/api/media/x', type: 'video', provider: 'youtube', youtubePicture: { height: Number(h || 720), fps: 30 }, ...(h ? { youtubeHeight: Number(h) } : {}) }); };
   t.after(() => { for (const [k, v] of Object.entries(old)) if (v === undefined) delete globalThis[k]; else globalThis[k] = v; });
-  const selection = await import(moduleUrl('../src/playback-selection.ts', { './api': moduleUrl('../src/api.ts'), './player-preferences': moduleUrl('../src/player-preferences.ts'), mediabunny: import.meta.resolve('mediabunny') }));
+  const selection = await import(moduleUrl('../src/playback-selection.ts', { './live-start': moduleUrl('../src/live-start.ts', { './api': moduleUrl('../src/api.ts') }), './api': moduleUrl('../src/api.ts'), './player-preferences': moduleUrl('../src/player-preferences.ts'), mediabunny: import.meta.resolve('mediabunny') }));
   const video = { id: 'abcdefghijk', type: 'video', connectionId: 'yt', providerType: 'youtube' };
   const defaults = { audioLanguage: null, subtitleLanguage: null, subtitlesEnabled: false, qualityId: 'auto' };
   const auto = await selection.resolvePlayback(video, {}, new AbortController().signal, defaults);

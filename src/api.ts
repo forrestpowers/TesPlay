@@ -65,6 +65,10 @@ export async function api<T = Record<string, never>>(
     signal,
     keepalive,
   }, verb === "GET" && body === undefined ? startup?.take(path) : undefined);
+  return answerOf<T>(res);
+}
+/** The content of an API answer, or its explanation as an error. */
+export async function answerOf<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => {
     if (!res.ok && res.status >= 500)
       throw new Error(`The TesPlay server is temporarily unavailable (${res.status}). Please try again in a moment.`);

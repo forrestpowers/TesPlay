@@ -3,6 +3,8 @@ import type { MediaTrack } from '@canvas-stream-player/contracts';
 import { AccessSessionExpiredError, api, tesPlayFetch, youtubeId } from './api';
 import type { MediaItem, Playback, PlaybackSettings, PlayerPreferences } from './types';
 import { defaultPlayerPreferences } from './player-preferences';
+import { playbackPath, requestLive, sendsStart } from './live-start';
+export { playbackPath };
 
 /** The YouTube picture size chosen in the player, kept for later videos on this screen; null is automatic. */
 export const YOUTUBE_HEIGHT_KEY = 'tesplay.youtubeHeight';
@@ -19,19 +21,6 @@ export function writeYouTubeHeight(height: number | null): void {
 let youtubeAuto: { height: number | null; autoDefault: number | null } = { height: null, autoDefault: null };
 export function writeYouTubeAutoHeight(height: number | null): void { youtubeAuto = { ...youtubeAuto, height }; }
 export function youtubeAutoDefault(): number | null { return youtubeAuto.autoDefault; }
-export function playbackPath(item: MediaItem, settings: PlaybackSettings & { youtubeHeight?: number | null } = {}) {
-  const params = new URLSearchParams({connectionId:item.connectionId || '',itemId:item.id,kind:item.type});
-  // Car mode also converts the audio, so it takes the place of audio conversion.
-  if (settings.carMode) { params.set('compatibility','video'); params.set('carHeight',String(settings.carMode)); }
-  // Where a converted IPTV movie or episode starts; ignored when the title plays directly.
-  if (settings.vodStart !== undefined) params.set('start', String(Math.max(0, Math.floor(settings.vodStart))));
-  else if (settings.audioRemux) params.set('compatibility','audio');
-  // This browser decodes AC-3 and E-AC-3 sound itself (see dolby-decoder.ts): no need to convert a title for it.
-  if (settings.dolby) params.set('sound','dolby');
-  // A YouTube picture size chosen on this screen, served straight from YouTube.
-  if (settings.youtubeHeight) params.set('height', String(settings.youtubeHeight));
-  return `/playback?${params}`;
-}
 export async function resolvePlayback(item: MediaItem, settings: PlaybackSettings, signal: AbortSignal, defaults?: PlayerPreferences): Promise<Playback> {
   // Ask for the preferences alongside the stream rather than one round trip before it.
   const preferencesRequest = defaults ? Promise.resolve(defaults) : api<PlayerPreferences>('/player/preferences',undefined,undefined,signal).catch(() => { signal.throwIfAborted(); return defaultPlayerPreferences; });
@@ -43,7 +32,8 @@ export async function resolvePlayback(item: MediaItem, settings: PlaybackSetting
   const reducedHeight = isYouTube && !chosenHeight ? youtubeAuto.height : null;
   const youtubeHeight = chosenHeight ?? reducedHeight;
   const sized = (path: string) => youtubeHeight ? `${path}${path.includes('?') ? '&' : '?'}height=${youtubeHeight}` : path;
-  if (!item.playbackUrl) playback = await api<Playback>(playbackPath(item,{...effective,youtubeHeight}),undefined,undefined,signal);
+  if (sendsStart(item)) playback = await requestLive(playbackPath(item,effective),signal);
+  else if (!item.playbackUrl) playback = await api<Playback>(playbackPath(item,{...effective,youtubeHeight}),undefined,undefined,signal);
   else {
     const id = youtubeId(item.playbackUrl);
     const resolver = id ? sized(`/youtube/resolve/${id}`) : item.playbackUrl.startsWith('/api/youtube/resolve/') ? sized(item.playbackUrl.slice(4)) : null;
