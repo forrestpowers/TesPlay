@@ -68,11 +68,13 @@ test('a short answer is believed only when it comes back the same, and a refresh
   state.outcome = (_name, _signal, believe) => { const yes = believe(400, 1000); believed.push(yes); return yes ? 'replaced' : 'kept'; };
   await refresh.step(); await refresh.step(); clock.now += 1.1 * HOUR; await refresh.step(); clock.now += 1.1 * HOUR; await refresh.step(); clock.now += HOUR; await refresh.step();
   assert.deepEqual(believed, [false, false, true]); assert.deepEqual(log, ['a1', 'a1', 'a1', 'join a']);
-  // An empty answer never empties a long list.
-  const empty = setup(['a1']); t.after(() => empty.refresh.close());
-  const answers = []; empty.state.outcome = (_name, _signal, believe) => { answers.push(believe(0, 5000)); return 'kept'; };
-  for (let i = 0; i < 6; i++) { await empty.refresh.step(); empty.clock.now += 40 * HOUR; }
-  assert.deepEqual(answers, Array(6).fill(false));
+  // An empty answer never empties a list, however short it is: chosen categories often are.
+  for (const stored of [5000, 100, 1]) {
+    const empty = setup(['a1']); t.after(() => empty.refresh.close());
+    const answers = []; empty.state.outcome = (_name, _signal, believe) => { answers.push(believe(0, stored)); return 'kept'; };
+    for (let i = 0; i < 6; i++) { await empty.refresh.step(); empty.clock.now += 40 * HOUR; }
+    assert.deepEqual(answers, Array(6).fill(false));
+  }
   const viewer = setup(['a1'], { stop: () => viewer.state.watching }); t.after(() => viewer.refresh.close());
   const awake = setInterval(() => {}, 100); t.after(() => clearInterval(awake));
   viewer.state.outcome = (_name, signal) => new Promise((_resolve, reject) => { viewer.state.watching = true; signal.addEventListener('abort', () => reject(signal.reason)); });

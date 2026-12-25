@@ -5,8 +5,6 @@
 // it has reached an age: one at a time, with time between them, and never while someone is
 // watching or browsing. The library shows the earlier lists until the new ones are stored.
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
-/** A list this short may lose all its entries for good (a category for one event). */
-const FEW = 200;
 
 /**
  * `lists()` gives what is stored now: `{ id, provider, group, storedAt, renew(signal, believe), join() }`.
@@ -30,7 +28,7 @@ export function createCatalogRefresh({ lists, busy = () => false, stop = busy, t
   const believe = (id) => (items, stored) => {
     const before = odd.get(id), times = before && Math.abs(before.items - items) <= before.items * 0.05 ? before.times + 1 : 1;
     odd.set(id, { items, times, until: now() + Math.min(12, 2 ** (times - 1)) * HOUR });
-    return times >= 3 && (items * 10 >= stored || stored < FEW);
+    return times >= 3 && items * 10 >= stored;
   };
   /** One step: at most one list. Returns how long to wait before the next. */
   async function step() {

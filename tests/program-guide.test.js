@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { createProgramGuide } from '../server/program-guide.js';
 
 const HOUR = 3600000, c = { id: 'c1' };
-function setup({ answer, store } = {}) {
+function setup({ answer, store, saveMs = 1 } = {}) {
   const clock = { now: Date.parse('2024-06-01T12:00:00Z') }, asked = [];
   let active = 0;
   const load = { most: 0 };
   const programs = (title, hours = 6) => [{ title, start: new Date(clock.now - HOUR).toISOString(), end: new Date(clock.now + hours * HOUR).toISOString() }];
-  const guide = createProgramGuide({ store, now: () => clock.now, saveMs: 1, ask: async (connection, id) => {
+  const guide = createProgramGuide({ store, now: () => clock.now, saveMs, ask: async (connection, id) => {
     asked.push(`${connection.id}/${id}`.replace('c1/', '')); load.most = Math.max(load.most, ++active);
     await new Promise((resolve) => setTimeout(resolve, 2)); active--;
     return answer ? answer(id, programs) : programs(`Show ${id}`);
@@ -85,16 +85,18 @@ test('a schedule is asked for again when it is old or has run out, behind the on
 test('schedules are kept across a restart, except old ones and those of a connection that changed', async () => {
   const rows = new Map(), store = { readGuide: (id, guide) => rows.get(`${id}|${guide}`), writes: 0,
     writeGuides(id, guides) { store.writes++; for (const { guide, at, programs } of guides) rows.set(`${id}|${guide}`, { at, programs }); } };
-  const first = setup({ store });
+  // Long enough for three answers to arrive within it, also on a busy machine.
+  const saveMs = 60, saved = () => new Promise((resolve) => setTimeout(resolve, 2 * saveMs));
+  const first = setup({ store, saveMs });
   await Promise.all(['1', '2', '3'].map((id) => first.guide.programs(c, id, `g${id}`, 12)));
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await saved();
   assert.equal(rows.size, 3); assert.equal(store.writes, 1, 'stored together');
-  const second = setup({ store });
+  const second = setup({ store, saveMs });
   assert.equal(title(await second.guide.programs(c, '9', 'g2', 12)), 'Show 2'); assert.equal(second.asked.length, 0);
   second.guide.forget('c1'); rows.clear();
   assert.equal(title(await second.guide.programs(c, '9', 'g2', 12)), 'Show 9');
-  second.clock.now += 13 * HOUR; await new Promise((resolve) => setTimeout(resolve, 10));
-  const third = setup({ store }); third.clock.now = second.clock.now;
+  second.clock.now += 13 * HOUR; await saved();
+  const third = setup({ store, saveMs }); third.clock.now = second.clock.now;
   assert.equal(title(await third.guide.programs(c, '10', 'g2', 12)), 'Show 10');
   // A store that cannot write changes nothing for the viewer.
   const broken = setup({ store: { writeGuides() { throw new Error('disk full'); } } });

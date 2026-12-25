@@ -263,8 +263,8 @@ test(
               {
                 title: Buffer.from("World Tonight").toString("base64"),
                 description: Buffer.from("Headlines").toString("base64"),
-                start_timestamp: "1700000000",
-                stop_timestamp: "1700003600",
+                start_timestamp: String(Math.floor(Date.now() / 1000) - 60),
+                stop_timestamp: String(Math.floor(Date.now() / 1000) + 3600),
               },
             ],
           },
