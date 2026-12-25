@@ -160,8 +160,8 @@ export async function createApp(options = {}) {
     writeProviderCatalog: (...args) => store.writeProviderCatalog(...args),
     readProviderCatalogBytes: (...args) => store.readProviderCatalogBytes(...args),
     deleteProviderCatalog: (...args) => store.deleteProviderCatalog(...args),
-    ...Object.fromEntries(['readProviderCatalogTime', 'readCatalogPart', 'writeCatalogPart', 'deleteCatalogParts', 'readCatalogList', 'writeCatalogList', 'catalogLists', 'catalogPartNames']
-      .map((name) => [name, (...args) => store[name](...args)])),
+    ...Object.fromEntries(['readProviderCatalogTime', 'readCatalogPart', 'writeCatalogPart', 'deleteCatalogParts', 'readCatalogList', 'writeCatalogList', 'catalogLists', 'catalogPartNames',
+      'readGuide', 'writeGuides', 'deleteGuides'].map((name) => [name, (...args) => store[name](...args)])),
     sealMedia: (value) => store.sealMedia(value),
     openMedia: (token) => store.openMedia(token),
   };

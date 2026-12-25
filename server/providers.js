@@ -3,6 +3,7 @@ import { createYouTubeResolver } from "./youtube.js";
 import { createInnertubeService, registerInnertubeRoutes, youtubeHeight, YOUTUBE_HEIGHTS } from "./youtube-innertube.js";
 import { createSabrBridge } from "./youtube-sabr.js";
 import { createProviderCache, pacer } from "./provider-cache.js";
+import { createProgramGuide } from "./program-guide.js";
 import { marksHeavy } from "./catalog-text.js";
 import { queryIndexes, tmdbSized, TMDB_CARD, TMDB_STILL, TMDB_BACKDROP } from "./catalog-index.js";
 import { categoryLoaded } from './iptv-selection.js';
@@ -223,6 +224,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   // Settings that change or remove a connection drop what is held in memory for it.
   ctx.forgetCatalog = (id) => {
     forget(id);
+    guide.forget(id);
+    ctx.deleteGuides?.(id);
     innertube?.forgetPages?.(id);
   };
   const request = dependencies.requestRemote || requestRemote;
@@ -416,6 +419,9 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       }),
     );
   }
+  const guide = createProgramGuide({ store: ctx, ask: async (c, streamId, limit) =>
+    epgPrograms(await xtream(c, "get_short_epg", { stream_id: streamId, limit: String(limit) })) });
+
   const youtubeSignInLimit = rateLimit({ windowMs: 60000, limit: 6, keyGenerator: (req) => req.user.id, standardHeaders: "draft-8", legacyHeaders: false, message: { error: "Too many Google sign-in attempts. Try again in a minute." } });
   if (innertube) registerInnertubeRoutes(app, { connection, route, art, service: innertube, limiter: youtubeSignInLimit,
     favorites: ctx.favoriteChannels });
@@ -786,31 +792,15 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     route(async (req, res) => {
       const c = connection(req, req.query.connectionId, "xtream");
       await ensureXtream(req,c,"live",req.query.itemId);
-      res.json({ programs: await shortEpg(c, numeric(req.query.itemId), 30) });
+      const id = numeric(req.query.itemId), index = await xtreamIndex(c, "live").catch(() => null);
+      res.json({ programs: await guide.programs(c, id, index?.guideOf(id), 30) });
     }),
   );
 
   // The guide view asks for the channels on screen, a few dozen at most. Each schedule is
   // kept for a while so scrolling back, changing page or reopening Live TV costs the
-  // provider nothing, and only a few provider requests run at once.
-  const EPG_FRESH_MS = 15 * 60_000, EPG_ENTRIES = 5000, EPG_PARALLEL = 6, EPG_BATCH = 40;
-  const epgCache = new Map();
-  function shortEpg(c, streamId, limit = 12) {
-    const key = `${c.id}:${streamId}:${limit}`, now = Date.now(), hit = epgCache.get(key);
-    // A cached schedule that has run out (its last program ended) is fetched again early.
-    if (hit && now - hit.at < EPG_FRESH_MS && !(hit.lastEnd && hit.lastEnd < now)) return hit.programs;
-    const entry = { at: now, lastEnd: 0, programs: null };
-    entry.programs = xtream(c, "get_short_epg", { stream_id: streamId, limit: String(limit) })
-      .then((data) => {
-        const programs = epgPrograms(data);
-        entry.lastEnd = programs.length ? Date.parse(programs.at(-1).end) : 0;
-        return programs;
-      })
-      .catch((error) => { if (epgCache.get(key) === entry) epgCache.delete(key); throw error; });
-    epgCache.delete(key); epgCache.set(key, entry);
-    while (epgCache.size > EPG_ENTRIES) epgCache.delete(epgCache.keys().next().value);
-    return entry.programs;
-  }
+  // provider nothing, and only a few provider requests run at once (program-guide.js).
+  const EPG_BATCH = 40;
   app.get(
     "/api/epg/guide",
     route(async (req, res) => {
@@ -818,16 +808,11 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       const ids = [...new Set(String(req.query.ids || "").split(",").filter(Boolean))];
       if (!ids.length || ids.length > EPG_BATCH || ids.some((id) => !/^\d{1,20}$/.test(id)))
         throw providerError(`Ask for 1 to ${EPG_BATCH} channel numbers.`);
-      const guides = {}, failed = [];
-      let next = 0;
-      const worker = async () => {
-        while (next < ids.length) {
-          const id = ids[next++];
-          try { await ensureXtream(req, c, "live", id); guides[id] = await shortEpg(c, id); }
-          catch { failed.push(id); }
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(EPG_PARALLEL, ids.length) }, worker));
+      const guides = {}, failed = [], index = await xtreamIndex(c, "live").catch(() => null);
+      await Promise.all(ids.map(async (id) => {
+        try { await ensureXtream(req, c, "live", id); guides[id] = await guide.programs(c, id, index?.guideOf(id), 12); }
+        catch { failed.push(id); }
+      }));
       res.json({ guides, failed });
     }),
   );

@@ -383,6 +383,26 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     catalogPartNames(connectionId) {
       return db.prepare('SELECT resource,MAX(part)+1 AS parts FROM provider_catalog_parts WHERE connection_id=? GROUP BY resource').all(connectionId);
     },
+    /** A channel's programmes: `{ at, programs }`, or undefined. */
+    readGuide(connectionId, guide) {
+      const row = db.prepare('SELECT encrypted_value,stored_at FROM provider_guides WHERE connection_id=? AND guide=?').get(connectionId, guide);
+      if (!row) return undefined;
+      try { return { at: row.stored_at, programs: JSON.parse(decryptBytes(row.encrypted_value, key, `provider-guide:v1:${connectionId}:${guide}`).toString('utf8')) }; }
+      catch { return undefined; }
+    },
+    deleteGuides(connectionId) {
+      db.prepare('DELETE FROM provider_guides WHERE connection_id=?').run(connectionId);
+    },
+    /** Stores programmes of several channels in one step, and drops those older than `since`. */
+    writeGuides(connectionId, guides, since = 0) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const write = db.prepare('INSERT INTO provider_guides(connection_id,guide,encrypted_value,stored_at) VALUES(?,?,?,?) ON CONFLICT(connection_id,guide) DO UPDATE SET encrypted_value=excluded.encrypted_value,stored_at=excluded.stored_at');
+        for (const { guide, at, programs } of guides) write.run(connectionId, guide, encryptBytes(Buffer.from(JSON.stringify(programs)), key, `provider-guide:v1:${connectionId}:${guide}`), at);
+        db.prepare('DELETE FROM provider_guides WHERE connection_id=? AND stored_at<?').run(connectionId, since);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
     readCatalogPart(connectionId, resource, part) {
       const row = readPart.get(connectionId, resource, part);
       if (!row) return undefined;
