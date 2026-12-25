@@ -104,6 +104,7 @@
 - YouTube plays at 720p30 by default (`YOUTUBE_MAX_HEIGHT` raises the ceiling); video selection prefers 30 fps over 60 fps before resolution, and the plain original soundtrack over dubbed, compressed or voice-boosted copies.
 - Optional `pot` Compose profile with a proof-of-origin token provider (`YOUTUBE_POT_PROVIDER_URL`) for servers on datacenter addresses; the InnerTube path and the yt-dlp resolver both use it.
 - YouTube playback resolves streams through InnerTube first (signed-in TV client, then an anonymous visionOS client with page visitor data): best H.264 track at or below 1080p plus AAC audio, re-chunked into bounded byte ranges by the media proxy. yt-dlp remains the fallback and the live-stream path.
+- Build tools: Vite 7.3.8 closes a hole in the development server through which anybody who could reach it over the network could run commands on that computer. `npm run dev` opens it to your own computer only, and an installed TesPlay never starts it. Two smaller advisories, for semver and for a part of Vitest that comes along with the player, are closed as well.
 
 ## 0.2.2 — 2026-11-05
 
