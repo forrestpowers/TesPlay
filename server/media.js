@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { constants, createBrotliCompress, createGzip } from "node:zlib";
 import { createAudioRemuxer } from "./audio-remux.js";
 import { frame, readFilmOpening } from "./film-opening.js";
+import { sendLiveStart } from "./live-start.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
 // reuse a socket to an address that the current request did not authorize.
@@ -589,6 +590,9 @@ export function createMediaService(ctx) {
       item = authorized.item;
       const connection = authorized.connection;
       item.controllers ??= new Set();
+      // A player whose connection broke goes on with a new request. The old transfer may not have
+      // noticed yet, and many accounts allow one at a time.
+      if (item.hlsChild && req.headers["x-tesplay-resume"]) for (const stale of item.controllers) stale.abort();
       item.controllers.add(controller);
       res.once("close", () => item.controllers.delete(controller));
       item.expires = Date.now() + 12 * 3600000;
@@ -1199,28 +1203,32 @@ export function createMediaService(ctx) {
       if (position > Math.min(requestedEnd ?? total - 1, total - 1)) return res.end();
     }
   }
+  /** Ends a stream: its provider connections are closed at once and its tickets no longer work. */
+  function release(req, token) {
+    const item = resources.get(token);
+    if (!item) return;
+    if (item.userId !== req.user.id || item.profileId !== ctx.getProfileId(req))
+      throw providerError("This stream belongs to another viewer.", 403);
+    const idle = new Set([httpPool, httpsPool].flatMap(pool => Object.values(pool.freeSockets).flat()));
+    const pending = [token], visited = new Set();
+    while (pending.length) {
+      const id = pending.pop();
+      if (visited.has(id)) continue;
+      visited.add(id);
+      const resource = resources.get(id);
+      if (!resource || resource.userId !== req.user.id || resource.profileId !== item.profileId) continue;
+      for (const child of resource.children?.values() || []) pending.push(child.slice('/api/media/'.length));
+      for (const active of resource.controllers || []) active.abort();
+      // Close only this stream's idle transports. A pooled socket currently
+      // being used by another viewer must remain connected.
+      for (const socket of resource.sockets || [])
+        if (idle.has(socket) && socketOwners.get(socket) === resource) socket.destroy();
+      resources.delete(id);
+    }
+  }
   function releaseHandler(req, res, next) {
     try {
-      const item = resources.get(req.params.token);
-      if (!item) return res.json({ released: true });
-      if (item.userId !== req.user.id || item.profileId !== ctx.getProfileId(req))
-        throw providerError("This stream belongs to another viewer.", 403);
-      const idle = new Set([httpPool, httpsPool].flatMap(pool => Object.values(pool.freeSockets).flat()));
-      const pending = [req.params.token], visited = new Set();
-      while (pending.length) {
-        const id = pending.pop();
-        if (visited.has(id)) continue;
-        visited.add(id);
-        const resource = resources.get(id);
-        if (!resource || resource.userId !== req.user.id || resource.profileId !== item.profileId) continue;
-        for (const child of resource.children?.values() || []) pending.push(child.slice('/api/media/'.length));
-        for (const active of resource.controllers || []) active.abort();
-        // Close only this stream's idle transports. A pooled socket currently
-        // being used by another viewer must remain connected.
-        for (const socket of resource.sockets || [])
-          if (idle.has(socket) && socketOwners.get(socket) === resource) socket.destroy();
-        resources.delete(id);
-      }
+      release(req, req.params.token);
       res.json({ released: true });
     } catch (error) { next(error); }
   }
@@ -1257,5 +1265,6 @@ export function createMediaService(ctx) {
       return typeof landed === "number" && landed >= 0 && landed <= seconds + 0.5 ? landed : null;
     } catch { return null; }
   }
-  return { register, handler, releaseHandler, probeTitle, keyframeBefore, carModeAvailable: !!transcoder };
+  const liveStart = (req, res, playback) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS);
+  return { register, handler, release, releaseHandler, liveStart, probeTitle, keyframeBefore, carModeAvailable: !!transcoder };
 }
