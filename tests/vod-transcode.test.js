@@ -40,11 +40,11 @@ test("files are read through the relay from a start position, with only ordinary
 });
 
 test("a probe report becomes duration and codecs", () => {
-  assert.deepEqual(describeProbe({ format: { duration: "7265.4" }, streams: [
+  assert.deepEqual(describeProbe({ format: { format_name: "matroska,webm", duration: "7265.4" }, streams: [
     { codec_type: "video", codec_name: "hevc", height: 2160, avg_frame_rate: "24000/1001" },
     { codec_type: "audio", codec_name: "eac3" }, { codec_type: "audio", codec_name: "aac" },
-  ] }), { durationSeconds: 7265, bitrateKbps: null, video: { codec: "hevc", height: 2160, fps: 24000 / 1001, eightBit: false, progressive: true, hdr: null }, audio: { codec: "eac3" } });
-  assert.deepEqual(describeProbe({}), { durationSeconds: null, bitrateKbps: null, video: null, audio: null });
+  ] }), { container: "matroska,webm", durationSeconds: 7265, bitrateKbps: null, video: { codec: "hevc", height: 2160, fps: 24000 / 1001, eightBit: false, progressive: true, hdr: null }, audio: { codec: "eac3" } });
+  assert.deepEqual(describeProbe({}), { container: null, durationSeconds: null, bitrateKbps: null, video: null, audio: null });
 });
 
 test("only titles the browser cannot decode are converted", () => {

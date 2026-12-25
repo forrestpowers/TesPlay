@@ -219,7 +219,7 @@ export function createTranscoder({
  */
 export function fileProbeArguments(url) {
   return ["-v", "error", "-protocol_whitelist", "http,tcp", "-format_whitelist", FILE_FORMATS,
-    "-show_entries", "format=duration,bit_rate:stream=codec_type,codec_name,height,avg_frame_rate,r_frame_rate,pix_fmt,field_order,color_transfer",
+    "-show_entries", "format=format_name,duration,bit_rate:stream=codec_type,codec_name,height,avg_frame_rate,r_frame_rate,pix_fmt,field_order,color_transfer",
     "-of", "json", url];
 }
 
@@ -248,6 +248,7 @@ export function describeProbe(report, { live = false } = {}) {
   const audio = streams.find((stream) => stream.codec_type === "audio");
   const duration = Number(report?.format?.duration), bitrate = Number(report?.format?.bit_rate);
   return {
+    container: String(report?.format?.format_name || "") || null,
     durationSeconds: Number.isFinite(duration) && duration > 0 ? Math.round(duration) : null,
     // Everything in the file, sound included, as the container reports it.
     bitrateKbps: bitrate > 0 ? Math.round(bitrate / 1000) : null,

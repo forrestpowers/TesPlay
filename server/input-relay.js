@@ -1,5 +1,5 @@
 import http from "node:http";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { PASSING, requestRemote, RETRY_MS } from "./media.js";
 
 // The files FFmpeg reads for a movie or an episode.
@@ -12,9 +12,20 @@ import { PASSING, requestRemote, RETRY_MS } from "./media.js";
 // FFmpeg opens a second connection before it closes the first, and opens the front of a file up to
 // three times. Here one job has one provider connection at a time, what was read stays in memory
 // for a while, and a connection the provider drops is opened again where it stopped.
+//
+// Looking into a film, converting it and going to another place in it are a job each. All of them
+// begin with the same two parts of the file, its front and its index, which is often at the very
+// end. The next job of a film finds them here, and opens the file only where it goes on.
 
-/** How much of what FFmpeg has read is kept for it to come back to; it looks at five megabytes before it seeks. */
-const KEEP_BYTES = 8 * 1024 * 1024;
+/**
+ * How much of what FFmpeg has read elsewhere in the file is kept, and how much of one place. It looks at five
+ * megabytes of the front before it seeks; the index of an AVI film has about three megabytes for each hour.
+ */
+const KEEP_BYTES = 20 * 1024 * 1024, KEEP_OF_ONE = 10 * 1024 * 1024;
+/** How far it can go back in what it is reading. */
+const BEHIND_BYTES = 8 * 1024 * 1024;
+/** So long, and for so many films, that is also there for the next job. */
+const REMEMBER_MS = 10 * 60_000, REMEMBER_FILMS = 3;
 /** How far the relay reads ahead of FFmpeg. */
 const AHEAD_BYTES = 4 * 1024 * 1024;
 /** Skipping less than this is quicker by reading on than by opening the file again. */
@@ -25,7 +36,7 @@ const CLUSTER = 0x1f43b675;
 
 /** Bytes in a row, from `start` to `end`. */
 class Run {
-  constructor(start) { this.start = this.end = start; this.chunks = []; }
+  constructor(start) { this.start = this.end = start; this.chunks = []; this.forgotten = false; }
   has(position) { return position >= this.start && position < this.end; }
   add(chunk) { this.chunks.push(chunk); this.end += chunk.length; }
   /** What is there from `position` on, up to the end of a chunk. */
@@ -35,22 +46,23 @@ class Run {
   }
   /** Keeps the beginning: the end was read ahead, and FFmpeg comes back to the front of a file. */
   cut(length) { while (this.end - this.start > length) this.end -= this.chunks.pop().length; return this; }
-  forgetBefore(position) { while (this.chunks.length && this.start + this.chunks[0].length <= position) this.start += this.chunks.shift().length; }
+  forgetBefore(position) { while (this.chunks.length && this.start + this.chunks[0].length <= position) { this.start += this.chunks.shift().length; this.forgotten = true; } }
 }
 
 /**
  * One film for FFmpeg. With an excerpt ({ head, from, size }, see film-excerpt.js) it is `head`
  * followed by the film's bytes from `from`; the provider is asked for those at once, while FFmpeg
- * is still starting. Without, it is the film's file as it is.
+ * is still starting. Without, it is the film's file as it is; `memory` is then what the job before
+ * has left (`{ kept, total, type }`), and `remember` takes what this one leaves, or null when that is of no use.
  */
 class Feed {
-  constructor({ url, excerpt, request, allowedPrivateHosts }) {
-    Object.assign(this, { url, excerpt, request, allowedPrivateHosts });
+  constructor({ url, excerpt, memory = null, remember = () => {}, request, allowedPrivateHosts }) {
+    Object.assign(this, { url, excerpt, memory, remember, request, allowedPrivateHosts });
     /** Where the provider's file is ahead of FFmpeg's. */
     this.shift = excerpt ? excerpt.from - excerpt.head.length : 0;
-    this.total = excerpt ? excerpt.size - this.shift : null;
-    this.type = "application/octet-stream";
-    this.kept = []; this.current = null; this.closing = Promise.resolve(); this.waiting = new Set();
+    this.total = excerpt ? excerpt.size - this.shift : memory?.total ?? null;
+    this.type = memory?.type ?? "application/octet-stream";
+    this.kept = [...memory?.kept ?? []]; this.current = null; this.closing = Promise.resolve(); this.waiting = new Set();
     this.reader = 0; this.turn = 0; this.opening = 0; this.failures = 0; this.closed = false; this.replaced = false;
     /** Why the provider's file cannot be read, once that is certain: its HTTP status, or 0 when it cannot be reached. */
     this.refused = null;
@@ -75,7 +87,7 @@ class Feed {
     if (current) {
       this.current = null;
       current.controller.abort();
-      const run = current.run.cut(KEEP_BYTES - this.kept.reduce((sum, part) => sum + part.end - part.start, 0));
+      const run = current.run.cut(Math.min(KEEP_OF_ONE, KEEP_BYTES - this.kept.reduce((sum, part) => sum + part.end - part.start, 0)));
       if (run.end > run.start) this.kept.push(run);
       this.closing = Promise.all([this.closing, current.over]);
     }
@@ -98,7 +110,8 @@ class Feed {
       const partial = statusCode === 206 && Number(range?.[1]) === position + this.shift;
       // A provider that sends the whole file whatever it is asked for.
       current.whole = statusCode === 200 && position === 0 && !this.excerpt;
-      this.replaced ||= !!this.excerpt && (statusCode === 200 || partial && Number(range[2]) !== this.excerpt.size);
+      const size = this.excerpt?.size ?? this.memory?.total;
+      this.replaced ||= size !== undefined && (statusCode === 200 || partial && Number(range[2]) !== size);
       if (controller.signal.aborted || this.replaced || !partial && !current.whole) { current.status = statusCode; current.passing = PASSING.includes(statusCode); return void response.destroy(); }
       if (partial) this.total = Number(range[2]) - this.shift;
       this.type = String(response.headers["content-type"] || this.type);
@@ -107,7 +120,7 @@ class Feed {
         // An excerpt goes on where the film's index says a cluster begins.
         if (this.excerpt && position === this.excerpt.head.length && run.end === position && chunk.length >= 4 && chunk.readUInt32BE(0) !== CLUSTER) { this.replaced = true; current.passing = false; return void response.destroy(); }
         run.add(chunk); this.failures = 0;
-        run.forgetBefore(this.reader - KEEP_BYTES);
+        run.forgetBefore(this.reader - BEHIND_BYTES);
         if (run.end - this.reader > AHEAD_BYTES) response.pause();
         this.tell();
       });
@@ -161,7 +174,16 @@ class Feed {
     this.broken = turn === this.turn && !res.destroyed;
     res.destroy();
   }
-  close() { this.closed = true; this.tell(); this.kept = []; return this.drop(); }
+  close() {
+    this.closed = true; this.tell();
+    // What was read for long was the film itself, not a part that every job begins with.
+    if (this.current?.run.forgotten) this.current.run.cut(0);
+    const closing = this.drop();
+    if (this.replaced) this.remember(null);
+    else if (!this.excerpt && this.total !== null && this.kept.length) this.remember({ kept: this.kept, total: this.total, type: this.type });
+    this.kept = [];
+    return closing;
+  }
 }
 
 /**
@@ -171,8 +193,16 @@ class Feed {
  * FFmpeg could not read on to the end of the file; and `release()`, which resolves when the job's
  * provider connection is closed.
  */
-export function createInputRelay({ request = requestRemote, allowedPrivateHosts = [] } = {}) {
-  const jobs = new Map();
+export function createInputRelay({ request = requestRemote, allowedPrivateHosts = [], rememberMs = REMEMBER_MS } = {}) {
+  // What is remembered of films, by a hash of their address, which has the login in it.
+  const jobs = new Map(), films = new Map();
+  const forget = (film) => { clearTimeout(films.get(film)?.timer); films.delete(film); };
+  const remember = (film, memory) => {
+    forget(film);
+    if (!memory) return;
+    films.set(film, { ...memory, timer: setTimeout(forget, rememberMs, film).unref() });
+    if (films.size > REMEMBER_FILMS) forget(films.keys().next().value);
+  };
   const server = http.createServer((req, res) => {
     const feed = jobs.get(String(req.url || "").slice(1));
     if (!feed || !["GET", "HEAD"].includes(req.method)) return res.writeHead(404).end();
@@ -182,11 +212,12 @@ export function createInputRelay({ request = requestRemote, allowedPrivateHosts 
   return {
     async register(url, { excerpt = null } = {}) {
       await ready;
-      const id = randomBytes(18).toString("base64url"), feed = new Feed({ url, excerpt, request, allowedPrivateHosts });
+      const id = randomBytes(18).toString("base64url"), film = createHash("sha256").update(url).digest("base64url");
+      const feed = new Feed({ url, excerpt, memory: excerpt ? null : films.get(film), remember: (memory) => remember(film, memory), request, allowedPrivateHosts });
       jobs.set(id, feed);
       return { url: `http://127.0.0.1:${server.address().port}/${id}`, get replaced() { return feed.replaced; }, get refused() { return feed.refused; }, get broken() { return feed.broken; }, release: () => { jobs.delete(id); return feed.close(); } };
     },
     get open() { return jobs.size; },
-    close() { for (const feed of jobs.values()) void feed.close(); jobs.clear(); server.close(); server.closeAllConnections(); },
+    close() { for (const feed of jobs.values()) void feed.close(); jobs.clear(); for (const film of [...films.keys()]) forget(film); server.close(); server.closeAllConnections(); },
   };
 }

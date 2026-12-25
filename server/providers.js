@@ -31,6 +31,13 @@ const numeric = (input) => {
   return String(input);
 };
 const cleanText = plainText;
+/**
+ * Kinds of files the player has no reader for, by their usual names, whatever the picture in them: they are
+ * always converted. Nor could TesPlay read their header, so only the transcoder looks into them. It says
+ * what a file really is, in FFmpeg's names; providers call many a file something else.
+ */
+const UNREADABLE = /^(?:avi|divx|mpe?g|vob|wmv|asf|flv|rm|rmvb)$/i, READABLE = /\b(?:matroska|mp4|mpegts)\b/;
+const unreadable = (probe, extension) => probe?.container ? !READABLE.test(probe.container) : UNREADABLE.test(extension);
 const privateHosts = (url) => [
   validateRemoteUrl(url).hostname.replace(/^\[|\]$/g, ""),
 ];
@@ -65,8 +72,8 @@ export function titleNeedsConversion(probe, { dolby = false } = {}) {
  * its picture passed through (`copyVideo`), or plays directly (`direct`) when
  * its sound is fine too. HDR titles have their colours converted (`hdr`).
  *
- * `anew`: the browser cannot begin with the title's own picture at this place, so nothing but
- * converting it will do.
+ * `anew`: the browser cannot begin with the title's own picture at this place, or cannot read the
+ * file at all, so nothing but converting it will do.
  */
 export function planTitleConversion(probe, carHeight = null, { dolby = false, anew = false } = {}) {
   const video = probe?.video;
@@ -799,14 +806,14 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         // IPTV movies and episodes the browser cannot decode (most are H.265)
         // are converted to H.264 by the transcoder, from the requested position.
         if (kind !== "live" && media.carModeAvailable) {
-          const title = { ...titleOf(c, kind, streamId), extension, duration: titleSource.duration, url: u.toString(), allowedPrivateHosts: privateHosts(c.config.url), readable: file,
+          const title = { ...titleOf(c, kind, streamId), extension, duration: titleSource.duration, url: u.toString(), allowedPrivateHosts: privateHosts(c.config.url), readable: file && !UNREADABLE.test(extension),
             failed({ again = false } = {}) { if (again && titles.doubt(title)) return; titleSource.forget(); titles.forget(title); } };
           // The same title in the same browser: this playback follows another, and takes its provider connection.
           const viewer = createHash("sha256").update([req.session?.id, ctx.getProfileId(req), title.key].join("\0")).digest("base64url");
           if (req.query.start !== undefined) media.endConversion(viewer);
           if (["0", "1"].includes(req.query.convertFrom)) titles.convertFrom(title, Number(req.query.convertFrom));
           const begins = Math.max(0, Math.floor(Number(req.query.start) || 0));
-          const { probe, plan, opening } = await titles.decide(title, (probe, { convertFrom = Infinity } = {}) => planTitleConversion(probe, titleCarHeight, { dolby: req.query.sound === "dolby", anew: begins >= convertFrom }), { fromStart: film?.fromStart, answer: res });
+          const { probe, plan, opening } = await titles.decide(title, (probe, { convertFrom = Infinity } = {}) => planTitleConversion(probe, titleCarHeight, { dolby: req.query.sound === "dolby", anew: begins >= convertFrom || unreadable(probe, extension) }), { fromStart: film?.fromStart, answer: res });
           if (film) Object.assign(film, { opening, failed: title.failed });
           // Already light enough for car mode, sound included: it plays as it is.
           if (plan?.direct) titleDirect = { carModeHeight: plan.carModeHeight, carModeDirect: true };

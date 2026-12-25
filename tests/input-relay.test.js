@@ -11,7 +11,7 @@ const MB = 1024 * 1024, bytes = Buffer.alloc(24 * MB);
 for (let i = 0; i < bytes.length; i += 4) bytes.writeUInt32LE(i, i);
 
 /** A provider that allows `limit` connections and counts them, and the relay in front of it. */
-async function fixture(t, { body = bytes, limit = Infinity } = {}) {
+async function fixture(t, { body = bytes, limit = Infinity, rememberMs } = {}) {
   const state = { ranges: [], open: 0, most: 0, refused: 0, body, limit, cutAfter: Infinity, stopAt: Infinity, status: 206 };
   const provider = http.createServer(async (req, res) => {
     state.ranges.push(req.headers.range); state.open++; state.most = Math.max(state.most, state.open);
@@ -27,7 +27,7 @@ async function fixture(t, { body = bytes, limit = Infinity } = {}) {
     res.end();
   });
   await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
-  const relay = createInputRelay({ request: (url, options) => new Promise((resolve, reject) => {
+  const relay = createInputRelay({ rememberMs, request: (url, options) => new Promise((resolve, reject) => {
     const request = http.request(new URL(new URL(url).pathname, `http://127.0.0.1:${provider.address().port}`), { headers: options.headers, signal: options.signal, agent: false }, resolve);
     request.on('error', reject).end();
   }) });
@@ -37,10 +37,10 @@ async function fixture(t, { body = bytes, limit = Infinity } = {}) {
 /** Reads `length` bytes from `start`, as FFmpeg does: with an open range, leaving when it has enough. */
 async function read(url, start, length) {
   const controller = new AbortController(), response = await fetch(url, { headers: { Range: `bytes=${start}-` }, signal: controller.signal });
-  if (!response.ok) return response.status;
+  if (!response.ok) return { status: response.status };
   const parts = []; let size = 0;
   for await (const chunk of response.body) { parts.push(chunk); size += chunk.length; if (size >= length) break; }
-  return { got: Buffer.concat(parts).subarray(0, length), leave: () => controller.abort() };
+  return { status: response.status, got: Buffer.concat(parts).subarray(0, length), leave: () => controller.abort() };
 }
 const FILM = 'http://203.0.113.9/movie/user/secret/1.mkv';
 
@@ -59,6 +59,52 @@ test('one job reads a film from several places over one provider connection at a
   await job.release();
   assert.equal(relay.open, 0);
   await delay(50); assert.equal(state.open, 0);
+});
+
+test('the next job of a film finds its front and its index here, and opens the file only where it goes on', async (t) => {
+  const { state, relay } = await fixture(t, { limit: 1 }), front = [0, 3 * MB], index = [17 * MB, 7 * MB];
+  const opened = async (film, ...places) => {
+    const job = await relay.register(film), before = state.ranges.length;
+    for (const [start, length] of places) {
+      const { got, leave } = await read(job.url, start, length);
+      assert.ok(got.equals(bytes.subarray(start, start + length)), `from ${start}`);
+      leave();
+    }
+    await job.release();
+    return state.ranges.slice(before).map((range) => Number(/\d+/.exec(range)[0]) / MB);
+  };
+  // Looking into the file, converting it, and going to another place are a job each.
+  assert.deepEqual(await opened(FILM, front, index), [0, 17]);
+  assert.deepEqual(await opened(FILM, front, index, [11 * MB, 2 * MB]), [11]);
+  assert.deepEqual(await opened(FILM, front, index, front), []);
+  assert.equal(state.most, 1); assert.equal(state.refused, 0);
+  // What was read for long was the film itself, and is not kept.
+  const other = FILM.replace('1.mkv', '2.mkv');
+  assert.deepEqual(await opened(other, [0, 23 * MB]), [0]);
+  assert.deepEqual(await opened(other, [20 * MB, MB]), [20]);
+});
+
+test('what was read of a film is not mixed with another file that has taken its place', async (t) => {
+  const { state, relay } = await fixture(t), other = Buffer.concat([bytes.subarray(MB), bytes.subarray(0, 2 * MB)]);
+  let job = await relay.register(FILM);
+  (await read(job.url, 0, MB)).leave(); await job.release();
+  state.body = other;
+  job = await relay.register(FILM);
+  (await read(job.url, 0, MB)).leave();
+  assert.equal((await read(job.url, 12 * MB, MB)).status, 502); assert.equal(job.replaced, true); assert.equal(job.refused, null);
+  await job.release();
+  job = await relay.register(FILM);
+  assert.ok((await read(job.url, 0, MB)).got.equals(other.subarray(0, MB))); assert.equal(job.replaced, false);
+  await job.release();
+});
+
+test('only the latest films are remembered, and not for long', async (t) => {
+  const { state, relay } = await fixture(t, { rememberMs: 300 }), film = (n) => FILM.replace('1.mkv', `${n}.mkv`);
+  const opened = async (n) => { const before = state.ranges.length, job = await relay.register(film(n)); (await read(job.url, 0, MB)).leave(); await job.release(); return state.ranges.length - before; };
+  for (const n of [1, 2, 3, 4]) assert.equal(await opened(n), 1);
+  assert.deepEqual([await opened(4), await opened(1)], [0, 1]);
+  await delay(400);
+  assert.equal(await opened(1), 1);
 });
 
 test('it does not run far ahead of FFmpeg, and takes up a connection that broke where it stopped', async (t) => {
@@ -81,9 +127,11 @@ test('a provider that still counts the connection before is asked again; one tha
   state.status = 403; setTimeout(() => { state.status = 206; }, 400);
   assert.ok((await read(job.url, 0, MB)).got.equals(bytes.subarray(0, MB))); assert.equal(job.refused, null);
   await job.release();
-  for (const [status, times] of [[404, 1], [403, 4]]) {
-    job = await relay.register(FILM); state.status = status; state.refused = 0;
-    assert.equal(await read(job.url, 0, MB), status);
+  // The front of the first film is still there; whoever reads on is told.
+  for (const [film, start, status, times] of [['2.mkv', 0, 404, 1], ['3.mkv', 0, 403, 4], ['1.mkv', 12 * MB, 404, 1]]) {
+    job = await relay.register(FILM.replace('1.mkv', film)); state.status = status; state.refused = 0;
+    if (start) { const { got, leave } = await read(job.url, 0, MB); assert.ok(got.equals(bytes.subarray(0, MB))); assert.equal(job.refused, null); leave(); }
+    assert.equal((await read(job.url, start, MB)).status, status);
     assert.equal(state.refused, times); assert.equal(job.refused, status);
     await job.release();
   }

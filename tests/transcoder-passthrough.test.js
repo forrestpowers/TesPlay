@@ -24,7 +24,7 @@ const light = { bitrateKbps: 2500, video: { codec: "h264", height: 720, fps: 25,
 test("a probe reports what pass-through and colour conversion need", () => {
   const probe = describeProbe({ format: { duration: "5400", bit_rate: "2515912" }, streams: [
     { codec_type: "video", codec_name: "h264", height: 720, avg_frame_rate: "25/1", pix_fmt: "yuv420p", field_order: "progressive" }, { codec_type: "audio", codec_name: "ac3" }] });
-  assert.deepEqual(probe, { durationSeconds: 5400, bitrateKbps: 2516, video: { codec: "h264", height: 720, fps: 25, eightBit: true, progressive: true, hdr: null }, audio: { codec: "ac3" } });
+  assert.deepEqual(probe, { container: null, durationSeconds: 5400, bitrateKbps: 2516, video: { codec: "h264", height: 720, fps: 25, eightBit: true, progressive: true, hdr: null }, audio: { codec: "ac3" } });
   const hdr = (transfer) => describeProbe({ streams: [{ codec_type: "video", codec_name: "hevc", pix_fmt: "yuv420p10le", color_transfer: transfer }] }).video;
   assert.equal(hdr("smpte2084").hdr, "pq"); assert.equal(hdr("arib-std-b67").hdr, "hlg"); assert.equal(hdr("bt709").hdr, null);
   assert.equal(hdr("smpte2084").eightBit, false);

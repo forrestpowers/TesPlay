@@ -9,6 +9,7 @@ import { mkv, RECORDS, track } from './fixtures/films.js';
 
 const film = (video, record, sound) => mkv({ tracks: [track(1, video, { record }), track(2, sound)], pictureBytes: 20_000 }).bytes;
 const FILMS = { 1: film('V_MPEG4/ISO/AVC', RECORDS.h264, 'A_AAC'), 2: film('V_MPEGH/ISO/HEVC', RECORDS.hevc, 'A_EAC3'), 3: film('V_MPEG4/ISO/AVC', RECORDS.h264, 'A_AC3') };
+FILMS[4] = FILMS[1];
 const listen = async (t, handler) => {
   const server = http.createServer(handler);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -20,11 +21,11 @@ const numbered = (size, from = 0) => { const bytes = Buffer.alloc(size); for (le
 const until = async (condition, what) => { for (let i = 0; i < 400; i++) { if (condition()) return; await delay(5); } assert.fail(what); };
 
 /** The app with a provider and a transcoder that only notes what it is asked and sends `state.sends` bytes without end. */
-async function fixture(t, { openingWaitMs, conversionWaitMs, userInfo } = {}) {
+async function fixture(t, { openingWaitMs, conversionWaitMs, userInfo, extension = 'mkv' } = {}) {
   const state = { log: [], asked: 0, open: 0, most: 0, converting: 0, health: { ok: true, excerpts: true }, status: 200, sends: 188 * 40 };
   const provider = await listen(t, async (req, res) => {
     if (state.refuse > 0) { state.refuse--; return res.writeHead(403).end(); }
-    const bytes = FILMS[/(\d+)\.mkv$/.exec(req.url)?.[1]], start = Number(/\d+/.exec(req.headers.range)?.[0]);
+    const bytes = FILMS[/(\d+)\.\w+$/.exec(req.url)?.[1]], start = Number(/\d+/.exec(req.headers.range)?.[0]);
     state.most = Math.max(state.most, ++state.open); state.log.push('provider');
     let drained = () => {};
     res.once('close', () => { state.open--; drained(); }).on('drain', () => drained());
@@ -36,6 +37,7 @@ async function fixture(t, { openingWaitMs, conversionWaitMs, userInfo } = {}) {
     let text = ''; for await (const chunk of req) text += chunk;
     if (req.url === '/health') return state.health ? res.end(JSON.stringify(state.health)) : undefined;
     state.log.push({ path: req.url, open: state.open, converting: state.converting, ...JSON.parse(text) });
+    if (req.url === '/probe') return res.end(JSON.stringify(state.probe));
     state.converting++; res.once('close', () => { state.converting--; });
     if (state.status !== 200) return res.writeHead(state.status).end(JSON.stringify({ error: 'This title could not be converted.' }));
     res.writeHead(200, { 'Content-Type': 'video/mp2t' }).write(numbered(state.sends)); state.more = (bytes) => res.write(bytes); state.finish = (bytes) => res.end(bytes); state.breakOff = () => res.destroy();
@@ -50,7 +52,7 @@ async function fixture(t, { openingWaitMs, conversionWaitMs, userInfo } = {}) {
     readProviderCatalog: (id, name) => rows.get(name) ?? null, writeProviderCatalog: (id, name, _fingerprint, value) => rows.set(name, structuredClone(value)), deleteProviderCatalog: (id, name) => rows.delete(name),
   }, { remoteData: async (url) => {
     if (!new URL(url).searchParams.has('action')) { state.asked++; return { user_info: userInfo }; }
-    return { movie_data: { container_extension: 'mkv' }, info: { duration_secs: 600 } };
+    return { movie_data: { container_extension: extension }, info: { duration_secs: 600 } };
   }, innertube: null, iptvOnDemand: true });
   app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
   const base = await listen(t, app);
@@ -94,6 +96,22 @@ test('a conversion begins while the answer travels, from the header read here, w
   await play(2, '&start=10', { 'x-session': 'two' });
   await until(() => state.converting === 2, 'both go on'); assert.notEqual(conversions()[2].viewer, asked.viewer);
   await cancel().catch(() => {});
+});
+
+test('a kind of file that no browser reads is converted whatever is in it, and only the transcoder looks into it', async (t) => {
+  const { state, play, conversions } = await fixture(t, { extension: 'avi' }), asked = () => state.log.map((entry) => entry.path).filter(Boolean);
+  const facts = (container, codec, sound) => ({ container, durationSeconds: 6367, bitrateKbps: 1847, video: { codec, height: 400, fps: 25, eightBit: true, progressive: true, hdr: null }, audio: { codec: sound } });
+  for (const [id, codec, sound, query] of [[1, 'mpeg4', 'ac3', ''], [2, 'h264', 'mp3', ''], [3, 'h264', 'aac', '&compatibility=video&carHeight=720']]) {
+    state.probe = facts('avi', codec, sound); state.log.length = 0;
+    const answer = await play(id, `&start=0${query}`);
+    assert.equal(answer.compatibility, 'vod', codec); assert.equal(answer.durationSeconds, 6367); assert.equal(answer.carModeHeight, query ? 720 : undefined);
+    await until(() => conversions().length, 'the conversion should begin');
+    assert.deepEqual(asked(), ['/probe', '/transcode']); assert.ok(!state.log.includes('provider'), 'not opened here');
+    assert.equal(conversions()[0].copyVideo, undefined, 'the picture in such a file has no times of its own to pass on');
+  }
+  // Many a file is called something it is not.
+  state.probe = facts('mov,mp4,m4a,3gp,3g2,mj2', 'h264', 'aac'); state.log.length = 0;
+  assert.equal((await play(4, '&start=0')).streamKind, 'direct-file'); assert.deepEqual(asked(), ['/probe']);
 });
 
 test('a conversion nobody comes for ends, and one whose player has gone after a while', async (t) => {

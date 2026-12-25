@@ -99,8 +99,9 @@ test('it agrees with ffprobe on files FFmpeg writes', { skip: !hasFfmpeg }, asyn
     // An FFmpeg without one of the encoders.
     if (!await run('ffmpeg', [...args, '-y', file], { timeout: 60_000 }).then(() => true, () => false)) continue;
     const { probe, complete } = await facts(await readFile(file)), { stdout } = await run('ffprobe', fileProbeArguments(file).map((each) => each === 'http,tcp' ? 'file' : each));
-    const known = describeProbe(JSON.parse(stdout));
-    assert.ok(complete, name); assert.ok(Math.abs(probe.video.fps - known.video.fps) < 0.03, name); assert.ok(Math.abs(probe.bitrateKbps - known.bitrateKbps) <= 2 + known.bitrateKbps / 200, name);
+    // Only the kind of file is not told: what can be read here is one the player reads too.
+    const { container, ...known } = describeProbe(JSON.parse(stdout));
+    assert.match(container, /matroska|mp4/, name); assert.ok(complete, name); assert.ok(Math.abs(probe.video.fps - known.video.fps) < 0.03, name); assert.ok(Math.abs(probe.bitrateKbps - known.bitrateKbps) <= 2 + known.bitrateKbps / 200, name);
     probe.video.fps = known.video.fps; probe.bitrateKbps = known.bitrateKbps;
     assert.deepEqual(probe, known, name); compared++;
   }
