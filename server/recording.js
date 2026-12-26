@@ -36,8 +36,11 @@ export const RECORDING_TIMES = {
 };
 /** The last minutes of a programme take a while to get into the archive. */
 export const RECORDED_LATE = 180;
-/** What was sent and can be joined again: a minute and a half of a broadcast in high definition. */
-const KEEP_BYTES = 48 * 1024 * 1024;
+/**
+ * What was sent and can be joined again. More than half of it is still ahead of the picture, as a player reads about
+ * 40 MB ahead: of a broadcast in high definition (5 Mbit/s) the last minute that was seen is here as well.
+ */
+const KEEP_BYTES = 80 * 1024 * 1024;
 /** A question costs about as much time as reading this. A second one for the same place has to save that many times more. */
 const HOP_BYTES = 4 * 1024 * 1024, HOPS = 3, WORTH = 4;
 /** An archive's minutes do not begin with the clock's. Two places further apart than this are not the same. */
