@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { ArrowLeft, Search, SlidersHorizontal } from "lucide-react";
 import { Busy, ConnectorLogo, Empty, Modal } from "./components";
 import GlobalSearch from "./GlobalSearch";
-import type { Connection, Library, MediaItem, Starred } from "./types";
+import type { Connection, Library, MediaItem, PlaybackSettings, Starred } from "./types";
 import { isIptv } from "./iptv-library";
 const LibraryBrowser = lazy(() => import("./LibraryBrowser"));
 const YouTube = lazy(() => import("./YouTube"));
@@ -26,7 +26,7 @@ export default function RemoteLibrary({
   hideYouTubeShorts?: boolean;
   remoteOnly?: boolean;
   cacheIdentity?: string;
-  onOpen: (item: MediaItem) => void;
+  onOpen: (item: MediaItem, settings?: PlaybackSettings) => void;
   onFavorite: (item: MediaItem) => void;
   onStar: (value: Starred) => void;
   onControls?: () => void;
@@ -50,13 +50,13 @@ export default function RemoteLibrary({
   useEffect(() => {
     if (!source && connections.length) setSource(connections[0]);
   }, [source, connections]);
-  const open = (item: MediaItem) => {
+  const open = (item: MediaItem, settings?: PlaybackSettings) => {
     if (item.type === "folder" || item.type === "series") {
       setSource(connections.find((c) => c.id === item.connectionId) || null);
       setParent(item);
       setQuery("");
       setSearch("");
-    } else onOpen(item);
+    } else onOpen(item, settings);
   };
   return (
     <section className="remote-library" aria-label="Screen library">
@@ -208,9 +208,9 @@ export default function RemoteLibrary({
           <ChannelGuide
             channel={guideOf}
             onClose={() => setGuideOf(null)}
-            onOpen={(item) => {
+            onOpen={(item, settings) => {
               setGuideOf(null);
-              open(item);
+              open(item, settings);
             }}
           />
         </Suspense>
