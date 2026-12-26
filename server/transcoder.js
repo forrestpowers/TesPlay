@@ -100,18 +100,19 @@ export function tonemapChoices(encoder, hdr) {
  * of which there must be one only; the output gets a new one in front.
  */
 const HEADER_FIRST = "h264_mp4toannexb,filter_units=remove_types=9,dump_extra=freq=keyframe";
+/** The same with a clock rate in the header, whose place camera-order.js uses. */
+const CAMERA_HEADER = HEADER_FIRST.replace(",", ",h264_metadata=tick_rate=60,");
 
 /**
  * FFmpeg arguments for one conversion.
  * encoder: "vaapi" (Intel/AMD GPU), "vaapi-lp" (low-power GPU encoder, which
  * some Intel chips such as the N97 offer exclusively) or "software" (libx264).
  */
-export function transcodeArguments({ encoder = "software", device = "/dev/dri/renderD128", profile = DEFAULT_PROFILE, source = null, camera = null, copyVideo = false, level = null, tonemap = null, skip = 0 } = {}) {
+export function transcodeArguments({ encoder = "software", device = "/dev/dri/renderD128", profile = DEFAULT_PROFILE, source = null, camera = null, copyVideo = false, tonemap = null, skip = 0 } = {}) {
   const map = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1"];
   const quiet = ["-nostdin", "-hide_banner", "-loglevel", "error"];
   if (camera && copyVideo)
-    return [...quiet, ...cameraInput(camera), ...map, "-c:v", "copy",
-      "-bsf:v", level ? HEADER_FIRST.replace(",", `,h264_metadata=level=${level},`) : HEADER_FIRST, ...CAMERA_CLOCK, ...audioAndContainer(profile)];
+    return [...quiet, ...cameraInput(camera), ...map, "-c:v", "copy", "-bsf:v", CAMERA_HEADER, ...CAMERA_CLOCK, ...audioAndContainer(profile)];
   // A picture that is already light enough (H.264, small, 30 fps or less) is passed
   // through untouched: no GPU work and no loss. Only the sound is converted.
   if (copyVideo)
@@ -197,11 +198,11 @@ export function createTranscoder({
     // Starts FFmpeg on `input` (a readable MPEG-TS stream) and returns its
     // output stream; `camera` is an address FFmpeg opens itself. `stop` ends the conversion; `exit` resolves once the
     // process has finished, with its bounded stderr for logging.
-    start({ input: source, file = null, camera = null, signal, profile: requested = profile, copyVideo = false, level = null, tonemap = null, skip = 0 }) {
+    start({ input: source, file = null, camera = null, signal, profile: requested = profile, copyVideo = false, tonemap = null, skip = 0 }) {
       if (active >= limit)
         throw httpError(503, "Too many channels are in car mode right now. Try again shortly.");
       active++;
-      const child = spawnProcess(ffmpeg, transcodeArguments({ encoder, device, profile: requested, source: file, camera, copyVideo, level, tonemap, skip }), {
+      const child = spawnProcess(ffmpeg, transcodeArguments({ encoder, device, profile: requested, source: file, camera, copyVideo, tonemap, skip }), {
         stdio: [file || camera ? "ignore" : "pipe", "pipe", "pipe"],
         windowsHide: true,
       });

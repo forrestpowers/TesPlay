@@ -66,31 +66,20 @@ export const withoutAddress = (text) => String(text || "").replace(/\b(?:rtsps?|
 export function createCameraProbe({ ffprobe = "ffprobe", run = execFile } = {}) {
   return (url, signal) => new Promise((resolve, reject) =>
     run(ffprobe, ["-v", "error", ...cameraInput(url),
-      "-show_entries", "stream=codec_type,codec_name,width,height,refs,avg_frame_rate,r_frame_rate,pix_fmt,field_order", "-of", "json"],
+      "-show_entries", "stream=codec_type,codec_name,height,has_b_frames,avg_frame_rate,r_frame_rate,pix_fmt,field_order", "-of", "json"],
     { timeout: 20000, maxBuffer: 256 * 1024, windowsHide: true, signal }, (error, stdout, stderr) => {
       if (error?.code === "ENOENT") return reject(fault("FFmpeg is not installed on the transcoder.", 503));
       let seen = null;
       if (!error) try {
-        const report = JSON.parse(stdout), { width, refs } = report.streams.find((stream) => stream.codec_type === "video") || {};
+        const report = JSON.parse(stdout);
         seen = describeProbe(report);
-        if (seen.video) Object.assign(seen.video, { width: Number(width) || null, refs: Number(refs) || 1 });
+        // Whether every picture is shown as it comes: FFmpeg has decoded some and looked.
+        if (seen.video) seen.video.ordered = report.streams.find((stream) => stream.codec_type === "video").has_b_frames === 0;
       } catch { /* Told below. */ }
       if (seen?.video) return resolve(seen);
       reject(fault(cameraTrouble(error?.killed ? "timed out" : stderr), 502));
     }));
 }
-// H.264 levels: the largest picture and the room for decoded ones, in blocks of 16 x 16.
-const LEVELS = [["3", 1620, 8100], ["3.1", 3600, 18000], ["4", 8192, 32768], ["5", 22080, 110400], ["5.1", 36864, 184320]];
-/**
- * The lowest level a picture of this size fits in, or null. Cameras often claim one for 4K whatever they send, and do
- * not say that their pictures come in order. The device's decoder then holds back as many as that level has room for:
- * 16 at 720p, which is 1.6 seconds at ten a second, and every one of them is shown too late or not at all.
- */
-export function fittingLevel({ width, height, refs = 1 }) {
-  const blocks = Math.ceil(width / 16) * Math.ceil(height / 16);
-  return blocks ? LEVELS.find(([, size, room]) => blocks <= size && Math.floor(room / blocks) >= refs)?.[0] ?? null : null;
-}
-
 /**
  * How a camera is shown at a height, or as it is (null). H.264 passes through where it is no larger than asked.
  * Everything else is converted, H.265 above all, which browsers do not play: to 1080p where no height is asked for.
@@ -99,8 +88,8 @@ export function planCamera(probe, height, { passthrough = true } = {}) {
   const video = probe.video, fps = video.fps >= 5 && video.fps <= 30 ? video.fps : 30;
   const plays = video.codec === "h264" && video.eightBit && video.progressive;
   const fits = !height || !!video.height && video.height <= height && !(video.fps > 31);
-  const copyVideo = passthrough && plays && fits, level = copyVideo ? fittingLevel(video) : null;
-  return { copyVideo, height: height || 1080, fps, ...(level ? { level } : {}) };
+  const copyVideo = passthrough && plays && fits;
+  return { copyVideo, ordered: copyVideo && video.ordered === true, height: height || 1080, fps };
 }
 
 const MAX_STILL_BYTES = 16 * 1024 * 1024;

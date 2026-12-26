@@ -2,6 +2,7 @@ import http from "node:http";
 import { execFile } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { PassThrough } from "node:stream";
+import { createOrderWriter } from "./camera-order.js";
 import { cameraTrouble, createCameraProbe, createCameraStill, openableCamera, planCamera, withoutAddress } from "./camera-input.js";
 import { createInputRelay } from "./input-relay.js";
 import { requestRemote, validateRemoteUrl } from "./media.js";
@@ -257,7 +258,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       // A past programme comes like a channel, only faster. TesPlay may want some seconds at its start left out.
       const vod = body?.mode === "vod", recording = !vod && body?.recording === true, skip = recording ? number(body.skip, 0, 0, 120) : 0;
       if (vod && !relay) return json(res, 404, { error: "This transcoder does not convert movies." });
-      let job, entry = null, sent = 0, skipped = 0, changed = false, stuck = false, watchdog, named = false, whole = () => false;
+      let job, entry = null, sent = 0, skipped = 0, changed = false, stuck = false, watchdog, named = false, corrected = null, whole = () => false;
       // A conversion that never produces output is stuck on the provider.
       const watch = () => { watchdog = setTimeout(() => { if (sent) return; stuck = true; job?.stop(); }, firstBytesMs); };
       const viewer = (vod || recording) && typeof body.viewer === "string" ? body.viewer.slice(0, 100) : null, before = viewers.get(viewer);
@@ -312,9 +313,10 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
         }
       } else if (camera) {
         const address = source.toString();
-        const { copyVideo, height, fps, level } = planCamera(await seenCamera(address, controller.signal), Number(body?.height) || null, { passthrough: passthrough && copyAllowed(address) });
+        const { copyVideo, ordered, height, fps } = planCamera(await seenCamera(address, controller.signal), Number(body?.height) || null, { passthrough: passthrough && copyAllowed(address) });
         if (controller.signal.aborted) return;
-        job = transcoder.start({ camera: address, signal: controller.signal, profile: { ...profileForHeight(profile, height), fps }, copyVideo, level });
+        job = transcoder.start({ camera: address, signal: controller.signal, profile: { ...profileForHeight(profile, height), fps }, copyVideo });
+        if (ordered) corrected = createOrderWriter();
         // Perhaps it sends something else by now: next time it is looked at again, and converted.
         job.exit.then(() => { if (sent || controller.signal.aborted) return; seen.delete(address); if (copyVideo) refuseCopy(address); });
       } else {
@@ -377,6 +379,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
         held = null;
       };
       job.output.on("data", (chunk) => {
+        if (corrected && !(chunk = corrected(chunk)).length) return;
         sent += chunk.length;
         if (!res.headersSent) res.writeHead(200, { "content-type": "video/mp2t", "cache-control": "no-store", ...(changed ? { "x-tesplay-replaced": "1" } : {}), ...(skipped ? { "x-tesplay-skipped": String(skipped) } : {}), ...(named ? { "x-tesplay-whole": "1" } : {}) });
         const come = clock?.(chunk);

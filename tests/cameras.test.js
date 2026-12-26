@@ -5,7 +5,9 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { assertCameraHost, cameraStill, cameraStream, cameraTrouble, createCameraProbe, createCameraStill, fittingLevel, planCamera, withoutAddress } from "../server/camera-input.js";
+import { parseAvcSps } from "../node_modules/mediabunny/dist/modules/src/codec-data.js";
+import { createOrderWriter, inOrder } from "../server/camera-order.js";
+import { assertCameraHost, cameraStill, cameraStream, cameraTrouble, createCameraProbe, createCameraStill, planCamera, withoutAddress } from "../server/camera-input.js";
 import express from "express";
 import { registerCameraRoutes } from "../server/cameras.js";
 import { createApp } from "../server/index.js";
@@ -46,25 +48,40 @@ test("a camera's address leads into the home network and nowhere else", async ()
 });
 
 test("H.264 passes through where it fits, and everything else is converted", () => {
-  const camera = (codec, height, fps = 15) => ({ video: { codec, height, fps, eightBit: true, progressive: true } });
-  assert.deepEqual(planCamera(camera("h264", 2160), null), { copyVideo: true, height: 1080, fps: 15 });
-  assert.deepEqual(planCamera(camera("h264", 1080), 720), { copyVideo: false, height: 720, fps: 15 });
+  const camera = (codec, height, fps = 15) => ({ video: { codec, height, fps, eightBit: true, progressive: true, ordered: true } });
+  assert.deepEqual(planCamera(camera("h264", 2160), null), { copyVideo: true, ordered: true, height: 1080, fps: 15 });
+  assert.deepEqual(planCamera(camera("h264", 1080), 720), { copyVideo: false, ordered: false, height: 720, fps: 15 });
   assert.equal(planCamera(camera("h264", 480), 720).copyVideo, true);
   assert.equal(planCamera(camera("h264", 480, 60), 720).copyVideo, false);
-  assert.deepEqual(planCamera(camera("hevc", 1440, 60), null), { copyVideo: false, height: 1080, fps: 30 });
+  assert.deepEqual(planCamera(camera("hevc", 1440, 60), null), { copyVideo: false, ordered: false, height: 1080, fps: 30 });
   assert.equal(planCamera(camera("h264", 480), 720, { passthrough: false }).copyVideo, false);
-  // A level no higher than the picture needs, or the decoder holds pictures back.
-  assert.deepEqual([[640, 360], [1280, 720], [1920, 1080], [1536, 2048], [3840, 2160]].map(([width, height]) => fittingLevel({ width, height })), ["3", "3.1", "4", "5", "5.1"]);
-  assert.equal(fittingLevel({ width: 1280, height: 720, refs: 8 }), "4");
-  assert.equal(fittingLevel({ width: 7680, height: 4320 }), null); assert.equal(fittingLevel({ height: 720 }), null);
-  const seen = camera("h264", 720); Object.assign(seen.video, { width: 1280, refs: 1 });
-  assert.equal(planCamera(seen, null).level, "3.1"); assert.equal(planCamera(seen, 480).level, undefined);
   for (const encoder of ["vaapi", "vaapi-lp", "software"]) {
     const given = transcodeArguments({ encoder, camera: "rtsp://192.168.1.20/x" });
     assert.equal(given[given.indexOf("-i") + 1], "rtsp://192.168.1.20/x");
     assert.equal(given[given.indexOf("-rtsp_transport") + 1], "tcp");
     assert.ok(!given.includes("pipe:0"));
   }
+});
+
+test("a passed-through picture's header says that nothing has to be put in order", () => {
+  const ue = (value) => { const digits = (value + 1).toString(2); return "0".repeat(digits.length - 1) + digits; };
+  const bytes = (bits) => Buffer.from(bits.padEnd(Math.ceil(bits.length / 8) * 8, "0").match(/.{8}/g).map((byte) => parseInt(byte, 2)));
+  // As a camera from Scrypted sends it: 1280x720, Main, level 5.1, one reference, a clock rate and nothing about the order.
+  const size = `${ue(1)}0${ue(79)}${ue(44)}1` + "10", clock = "1" + (1000).toString(2).padStart(32, "0") + (20000).toString(2).padStart(32, "0") + "0";
+  const plain = bytes("01100111" + "01001101" + "00000000" + "00110011" + ue(0) + ue(0) + ue(0) + ue(4) + size + "1" + "0000" + clock + "00" + "0" + "0" + "1");
+  const escaped = Buffer.from([...plain].flatMap((byte, i, all) => i > 1 && !all[i - 1] && !all[i - 2] && byte <= 3 ? [3, byte] : [byte]));
+  const fixed = inOrder(escaped), told = parseAvcSps(fixed);
+  assert.ok(fixed.length <= escaped.length);
+  assert.deepEqual([told.codedWidth, told.codedHeight, told.numReorderFrames, told.maxDecFrameBuffering], [1280, 720, 0, 1]);
+  assert.equal(parseAvcSps(escaped).maxDecFrameBuffering, 16);
+  assert.equal(inOrder(fixed), null); assert.equal(inOrder(Buffer.from([0x67, 77])), null);
+  // Inside MPEG-TS everything else stays where it is, however the bytes arrive.
+  const packet = Buffer.alloc(188, 0xab), start = [0, 0, 1], picture = [...start, 0x65, 1, 2, 3];
+  Buffer.from([0x47, 0x41, 0, 0x10, ...start, 0xe0, 0, 0, 0x80, 0x80, 5, 1, 1, 1, 1, 1, ...start, 9, 0xf0, 0, ...start, ...escaped, ...start, 0x68, 7, ...picture]).copy(packet);
+  const given = Buffer.concat([packet, Buffer.from(packet)]), write = createOrderWriter(), out = Buffer.concat([given.subarray(0, 100), given.subarray(100, 250), given.subarray(250)].map((part) => write(Buffer.from(part))));
+  assert.equal(out.length, given.length);
+  assert.ok(out.includes(Buffer.concat([Buffer.from(start), fixed, Buffer.from([...start, 0x68, 7, ...picture])])));
+  assert.ok(!out.includes(escaped)); assert.deepEqual(out.subarray(0, 188), out.subarray(188));
 });
 
 test("messages and the log never hold a camera's address", () => {
