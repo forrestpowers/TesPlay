@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Measures how an IPTV (Xtream) provider behaves, seen from this server: its lists, its live
-// channels as HLS and as a continuous stream, its films' formats and its programme guide. The
-// numbers show which TesPlay settings suit it. Never prints the provider address, username or
-// password, and never opens more than one stream at a time.
+// channels as HLS and as a continuous stream, what its channels keep for catch-up, its films'
+// formats and its programme guide. The numbers show which TesPlay settings suit it. Never prints
+// the provider address, username or password, and never opens more than one stream at a time.
 //
 //   docker exec tesplay node --no-warnings scripts/iptv-service-report.mjs [channels] [films]
 //
-// Reads the database read-only; changes nothing. Takes two to four minutes. Stop watching IPTV
+// Reads the database read-only; changes nothing. Takes three to five minutes. Stop watching IPTV
 // while it runs: many accounts allow a single connection.
 import { DatabaseSync } from "node:sqlite";
 import { spawn } from "node:child_process";
@@ -14,6 +14,7 @@ import { resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import http from "node:http";
 import https from "node:https";
+import { archiveDays, archivePath, providerClock } from "../server/catchup.js";
 import { decryptJSON, loadEncryptionKey } from "../server/security.js";
 
 const CHANNELS = Math.max(1, Math.min(20, Number(process.argv[2]) || 6)), FILMS = Math.max(1, Math.min(60, Number(process.argv[3]) || 16));
@@ -79,6 +80,27 @@ function describe(streams) {
   const fps = video ? rate(video.avg_frame_rate) || rate(video.r_frame_rate) : 0;
   return { video, sound, text: video ? `${video.codec_name} ${video.height}p${fps ? fps : ""}${["smpte2084", "arib-std-b67"].includes(video.color_transfer) ? " HDR" : ""} + ${sound.map((s) => `${s.codec_name}${s.channels ? ` ${s.channels}ch` : ""}`).join(", ") || "no sound"}` : "not readable" };
 }
+/** The time that is written in the first picture of a stream, in seconds; null when there is none. */
+function firstTime(bytes) {
+  let at = 0;
+  while (at + 376 < bytes.length && !(bytes[at] === 0x47 && bytes[at + 188] === 0x47 && bytes[at + 376] === 0x47)) at++;
+  for (; at + 188 <= bytes.length; at += 188) {
+    const control = bytes[at + 3] >> 4 & 3, b = at + 4 + (control & 2 ? 1 + bytes[at + 4] : 0), t = b + 9;
+    if (!(bytes[at + 1] & 0x40) || !(control & 1) || t + 5 > at + 188 || bytes.readUIntBE(b, 3) !== 1 || (bytes[b + 3] & 0xf0) !== 0xe0 || !(bytes[b + 7] & 0x80)) continue;
+    return ((bytes[t] & 0x0e) * 2 ** 29 + (bytes[t + 1] << 22 | (bytes[t + 2] & 0xfe) << 14 | bytes[t + 3] << 7 | bytes[t + 4] >> 1)) / 90000;
+  }
+  return null;
+}
+/** The clock in a stream starts again after so many seconds. */
+const CLOCK_ROUND = 2 ** 33 / 90000;
+/** By how many seconds what an archive sends was shown before the time that was asked for, going by the clock in the channel's own stream; null when that has another clock. */
+function timesOff(archive, asked, live, seen) {
+  if (archive === null || live === null) return null;
+  const off = ((live - archive - (seen - asked)) % CLOCK_ROUND + CLOCK_ROUND * 1.5) % CLOCK_ROUND - CLOCK_ROUND / 2;
+  // An archive's minutes do not begin exactly with the clock's. What is off by hours is a time zone.
+  return Math.abs(off) <= 180 ? 0 : Math.abs(off) < 15 * 3600 && Math.abs(off - Math.round(off / 1800) * 1800) <= 180 ? Math.round(off / 1800) * 1800 : null;
+}
+const hoursOff = (off) => `${Math.abs(off) / 3600} ${Math.abs(off) === 3600 ? "hour" : "hours"} ${off > 0 ? "earlier" : "later"}`;
 const BROWSER_SOUND = ["aac", "mp3", "mp2", "opus", "flac", "vorbis"], DOLBY = ["ac3", "eac3"];
 
 for (const row of rows) {
@@ -163,8 +185,56 @@ for (const row of rows) {
     for (const [name, group] of [["with a guide id", pick(guide, 6)], ["without one", pick(live.filter((x) => !x.epg_channel_id), 4)]]) {
       for (const x of group) { const { value, answer } = await list("get_short_epg", { stream_id: x.stream_id, limit: "12" }); epg.push([name, value?.epg_listings?.length || 0, answer.done]); }
       const mine = epg.filter(([kind]) => kind === name);
-      if (mine.length) console.log(`  Guide for channels ${name}: ${mine.filter(([, count]) => count).length} of ${mine.length} have programmes, ${ms(median(mine.map(([, , time]) => time)))} each`);
+      if (mine.length) console.log(`  Guide for channels ${name}: ${mine.filter(([, count]) => count).length} of ${mine.length} have programs, ${ms(median(mine.map(([, , time]) => time)))} each`);
     }
+  }
+
+  // Catch-up: what channels keep of what they have shown. Does the provider hand it out, from when on, and by which clock?
+  const kept = live.filter((x) => archiveDays(x)), mine = kept.filter((x) => own.includes(x));
+  if (kept.length) {
+    const clock = providerClock(server), now = Date.now() / 1000, ahead = clock(now) / 3600, days = tally(kept.map((x) => { const n = archiveDays(x); return `${n} ${n === 1 ? "day" : "days"}`; }));
+    console.log(`\nCatch-up: ${kept.length} channels keep what they have shown (${days}), ${mine.length} of them in the categories chosen in TesPlay`);
+    console.log(`  The provider's clock is ${ahead === 0 ? "UTC" : `UTC${ahead > 0 ? "+" : ""}${ahead}`}, by what it says about itself`);
+    const home = new URL(base); home.search = ""; home.pathname = root;
+    const seen = [];
+    for (const x of pick(mine.length ? mine : kept, Math.min(4, CHANNELS))) {
+      const minute = (seconds) => Math.floor(seconds / 60) * 60, half = minute(Date.now() / 1000 - 1800), result = { played: false };
+      let asked = half;
+      const { value, answer: table, size } = await list("get_simple_data_table", { stream_id: x.stream_id });
+      const past = (value?.epg_listings || []).filter((p) => Number(p.stop_timestamp) > 0 && Number(p.stop_timestamp) < Date.now() / 1000), since = Math.min(...past.map((p) => Number(p.start_timestamp)));
+      const about = past.length ? `${past.length} past programs, back to ${((Date.now() / 1000 - since) / 86400).toFixed(1)} days ago (${ms(table.done)}, ${mb(size)})` : `no past programs (${table.failed || `HTTP ${table.status}`}, ${ms(table.done)}); TesPlay offers times instead`;
+      // Ten minutes from half an hour ago, the way TesPlay asks, and if that is refused by the older address.
+      const older = () => { const u = new URL(home), [date, time] = new Date((half + clock(half)) * 1000).toISOString().split("T"); u.pathname += "streaming/timeshift.php"; u.search = new URLSearchParams({ username: config.username, password: config.password, stream: x.stream_id, start: `${date}:${time.slice(0, 5).replace(":", "-")}`, duration: "10" }).toString(); return u.href; };
+      const from = (seconds, minutes) => home.href + archivePath(config, x.stream_id, seconds, minutes, clock), limits = { maxBytes: 6 * 1048576, maxMs: 9000 };
+      let answer = await attempt(from(half, 10), limits), byOlder = false;
+      const good = ({ status, size: bytes }) => (status === 200 || status === 206) && bytes > 100000;
+      const refused = good(answer) ? "" : `HTTP ${answer.failed || answer.status}${answer.status === 200 ? `, only ${answer.size || 0} bytes (${answer.headers["content-type"] || "no type"})` : ""}`;
+      if (refused) { await pause(1500); const second = await attempt(older(), limits); if (good(second)) { answer = second; byOlder = true; } }
+      // By a clock that is ahead of what the provider says, half an hour ago is still to come.
+      if (refused && !byOlder) { await pause(1500); const second = await attempt(from(half - 10800, 10), limits); if (good(second)) { answer = second; asked = half - 10800; } }
+      const when = asked === half ? "Half an hour ago" : "Three and a half hours ago";
+      console.log(`  ${String(x.name || "").slice(0, 40)} (${archiveDays(x)} days)\n      Guide: ${about}`);
+      if (!good(answer)) console.log(`      Half an hour ago: ${refused}. Nothing by the older address either, nor three hours earlier.`);
+      else {
+        const bytes = Buffer.concat(answer.chunks), length = Number(answer.headers["content-length"]) || 0, format = describe(await probe(bytes)), speed = answer.done > answer.first ? answer.size * 8 / (answer.done - answer.first) / 1000 : 0;
+        // Whether a part can be asked for, whether the oldest is there, and whether what comes is of the time that was asked for.
+        await pause(1500);
+        const middle = length > 4 * 1048576 ? Math.floor(length / 2) : 1048576, part = await attempt(byOlder ? older() : from(asked, 10), { headers: { Range: `bytes=${middle}-` }, maxBytes: 262144, maxMs: 6000 }), parts = part.status === 206 && String(part.headers["content-range"] || "").startsWith(`bytes ${middle}-`);
+        await pause(1500);
+        const oldest = byOlder ? null : await attempt(from(minute(Date.now() / 1000 - archiveDays(x) * 86400 + 3600), 10), { maxBytes: 262144, maxMs: 6000 });
+        await pause(1500);
+        const channel = await attempt(stream("live", x.stream_id, "ts"), { maxBytes: 2 * 1048576, maxMs: 5000 }), off = timesOff(firstTime(bytes), asked, firstTime(Buffer.concat(channel.chunks)), Date.now() / 1000);
+        Object.assign(result, { played: !refused, byOlder, first: answer.first, parts, oldest: oldest && good({ ...oldest, size: Math.max(oldest.size, oldest.size && 100001) }), off, format });
+        console.log(`      ${when}${refused ? ` (${byOlder ? "only by the older address; the usual one" : "for half an hour ago"}: ${refused})` : ""}: ${format.text}, first byte ${ms(answer.first)}${answer.hops ? `, ${answer.hops} redirect(s)` : ""}, ${length ? `${mb(length)} in all` : "length not stated"}, arrives at ${Math.round(speed)} Mbit/s, ${answer.headers["content-type"] || "no type"}`);
+        console.log(`      Parts of it: ${parts ? "yes" : `no (HTTP ${part.failed || part.status})`}. Oldest day: ${oldest ? result.oldest ? "there" : `HTTP ${oldest.failed || oldest.status}, ${oldest.size || 0} bytes` : "not tried"}. Time: ${off === null ? "cannot be told" : off === 0 ? "right" : `it sends what was shown ${hoursOff(off)}`}`);
+      }
+      seen.push(result);
+      await pause(1500);
+    }
+    const good = seen.filter((r) => r.played), wrong = seen.filter((r) => r.off);
+    if (good.length === seen.length) advice.push(`Catch-up works on the ${seen.length === 1 ? "channel" : `${seen.length} channels`} tried; a program starts after ${ms(median(good.map((r) => r.first)))} at the provider${good.some((r) => !r.parts) ? ", and jumps are slower where it sends no parts" : ""}.`);
+    else advice.push(`Catch-up: ${good.length} of ${seen.length} channels tried answer the way TesPlay asks${seen.some((r) => r.byOlder) ? `, ${seen.filter((r) => r.byOlder).length} only by an older address` : ""}. Send this report along.`);
+    if (wrong.length) advice.push(`Catch-up: the provider sends what was shown ${hoursOff(wrong[0].off)} than the time asked for by its own clock. Send this report along.`);
   }
 
   const titles = lists.films;

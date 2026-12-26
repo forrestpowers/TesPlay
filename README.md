@@ -42,9 +42,9 @@ Connect **Xtream Codes · M3U · YouTube**. You supply your own accounts and any
 
 | Source | Supported capabilities | What you bring |
 | --- | --- | --- |
-| Xtream Codes IPTV | Live TV, short EPG and selectable categories (movies and series are off by default because most are H.265; `IPTV_ON_DEMAND=1` turns them on, and with the GPU transcoder configured H.265 titles are converted to H.264) | Your legally authorized provider URL and credentials |
+| Xtream Codes IPTV | Live TV, program guide, catch-up of past programs where the provider keeps them, and selectable categories (movies and series are off by default because most are H.265; `IPTV_ON_DEMAND=1` turns them on, and with the GPU transcoder configured H.265 titles are converted to H.264) | Your legally authorized provider URL and credentials |
 | M3U IPTV | Playlist import and grouped channels | Your own authorized playlist; XMLTV guide import is not implemented |
-| YouTube | Home feed, subscriptions, watch history, search, channels, playlists and TesPlayer playback (720p30 by default) | A Google account, signed in with a code on your phone (no Google Cloud setup); optional yt-dlp resolver as playback fallback |
+| YouTube | Home feed, subscriptions, watch history, search, channels, playlists and TesPlayer playback (720p30 by default) with subtitles; paid sponsor parts marked in SponsorBlock are skipped | A Google account, signed in with a code on your phone (no Google Cloud setup); optional yt-dlp resolver as playback fallback |
 
 Service availability, codecs, provider quotas and simultaneous-stream limits still apply. Native Crunchyroll, Jellyfin/Emby adapters, DRM playback and general screen mirroring are not implemented. Plex, Stremio, Google Drive and server-folder connections have been removed; a connection of one of those types saved earlier still lists in Settings so it can be removed, but no longer browses or plays.
 

@@ -70,6 +70,16 @@ Choosing a caption channel turns subtitles on for the profile and remembers the 
 
 Captions also work in car mode. A picture that is passed through keeps them as they are; a picture that is converted keeps them when the transcoder runs FFmpeg 6.1 or newer (the transcoder image does).
 
+### Catch-up TV
+
+Some providers keep what a channel has shown for a few days. When yours does, Live TV has a **Catch-up** entry above the categories with the channels that do, and each card says for how many days. Choose a channel to see its programs by day: tap one to play it from its beginning, or on the program that is on now choose **Watch live** or **From the start**. The same list opens with **Catch-up** below a channel's card, with the button beside its name in the **Guide**, with the calendar button at the top of the player, and on the phone.
+
+A past program has a time line to jump on. The buttons beside play lead to the program before and after it, and the next one follows by itself after the five-second countdown, like an episode. Where you stop is kept: the program is under **Continue watching** until its channel does not keep it any more. A program that is still on can be watched up to about three minutes ago.
+
+Where the guide says nothing about a day, the list offers times instead, one for every hour. Car mode and the choice of sound tracks work as on the channel itself. The provider counts a past program as one stream of your account, like a channel.
+
+Catch-up needs an Xtream connection. If past programs do not play, `docker exec tesplay node --no-warnings scripts/iptv-service-report.mjs` shows what the provider's archive answers, among other things about the service. It prints neither its address nor your login.
+
 ### Subtitles and sponsors on YouTube
 
 **Subtitles** in the player lists a YouTube video's own subtitles and the automatic ones, with the languages you read first. YouTube is asked for a subtitle file only when you choose it, and the video never waits for it. The choice stays on for the next titles, like the subtitle setting in **Settings → Playback**. Live broadcasts have none here, and YouTube's machine translations are not offered: YouTube refuses those to servers.

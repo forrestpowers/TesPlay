@@ -586,7 +586,7 @@ export default function Remote({
                                   ? "Episode"
                                   : item.type === "movie"
                                     ? "Movie"
-                                    : "Video",
+                                    : (whenShown(item) ?? "Video"),
                             state?.phase === "stalled"
                               ? "Reconnecting…"
                               : working
@@ -604,7 +604,7 @@ export default function Remote({
                         : "Choose something in Browse to get started."}
                     </p>
                   </div>
-                  {item && <span className="cinema-source">{whenShown(item) ?? item.source}</span>}
+                  {item && <span className="cinema-source">{item.source}</span>}
                 </div>
               </div>
               <div className="cinema-progress">
