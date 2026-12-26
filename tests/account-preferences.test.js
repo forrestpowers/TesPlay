@@ -46,7 +46,7 @@ test('a pending refresh cannot overwrite a newer save and refresh during a save 
   await f.controller.load(); assert.equal(calls, 2);
   write.resolve(settings(true, false)); await saving;
   read.resolve(settings(false, true)); await loading;
-  assert.deepEqual(f.latest(), { preferences: { autoPlayNext: false, hideYouTubeShorts: true }, ready: true, busy: false });
+  assert.deepEqual(f.latest(), { preferences: { autoPlayNext: false, hideYouTubeShorts: true, skipSponsors: true }, ready: true, busy: false });
 });
 
 test('failed saves retain the confirmed choice and allow a later retry', async () => {
@@ -83,7 +83,7 @@ test('legacy import initializes only unset preferences and trusts a concurrent s
   }, [[legacyYouTubeShortsKey, 'false']]);
   f.controller.activate('account'); await f.controller.load();
   assert.deepEqual(writes, [{ preferences: { hideYouTubeShorts: true }, initializeYouTubeShorts: true }]);
-  assert.deepEqual(f.latest().preferences, { autoPlayNext: false, hideYouTubeShorts: false });
+  assert.deepEqual(f.latest().preferences, { autoPlayNext: false, hideYouTubeShorts: false, skipSponsors: true });
   assert.equal(f.saved.size, 0);
 });
 

@@ -1661,6 +1661,9 @@ form {
 .tesplayer-meta i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .tesplayer-notice { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 7; max-width: calc(100% - 32px); padding: 9px 16px; border-radius: 999px; background: #1c1c1ce6; border: 1px solid #ffffff1f; color: #fff; font-size: 13px; pointer-events: none; animation: tesplayer-notice 6s ease forwards; }
 .tesplayer-notice.lasting { animation: none; }
+.tesplayer-notice:has(button) { display: flex; align-items: center; gap: 14px; padding: 5px 5px 5px 18px; font-size: 14px; }
+.tesplayer-notice button { min-height: 44px; padding: 0 20px; border: 0; border-radius: 999px; background: #ffffff24; color: #fff; font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; pointer-events: auto; }
+.tesplayer-notice button:hover { background: #ffffff38; }
 @keyframes tesplayer-notice { 0%, 85% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .tesplayer-notice { animation: none; } }
 .tesplayer-captions { position: absolute; bottom: 5%; left: 8%; right: 8%; display: flex; align-items: center; flex-direction: column; gap: 4px; pointer-events: none; }

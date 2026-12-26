@@ -231,6 +231,16 @@ function migrateAccountPreferences(db) {
     db.exec(
       "ALTER TABLE user_preferences ADD COLUMN car_mode TEXT CHECK(car_mode IN ('off','720','480'))",
     );
+  // Paid parts of YouTube videos: null means skipped, like 1.
+  if (
+    !db
+      .prepare("PRAGMA table_info(user_preferences)")
+      .all()
+      .some((column) => column.name === "skip_sponsors")
+  )
+    db.exec(
+      "ALTER TABLE user_preferences ADD COLUMN skip_sponsors INTEGER CHECK(skip_sponsors IN (0,1))",
+    );
   // The account's home screen arrangement (JSON: section order and hidden sections).
   if (
     !db

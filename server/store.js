@@ -464,7 +464,7 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     preferences(userId) {
       const row = db
         .prepare(
-          "SELECT auto_play_next,hide_youtube_shorts,car_mode,home_layout FROM user_preferences WHERE user_id=?",
+          "SELECT auto_play_next,hide_youtube_shorts,car_mode,skip_sponsors,home_layout FROM user_preferences WHERE user_id=?",
         )
         .get(userId);
       return {
@@ -474,6 +474,7 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
         ...(row?.hide_youtube_shorts != null
           ? { hideYouTubeShorts: Boolean(row.hide_youtube_shorts) }
           : {}),
+        ...(row?.skip_sponsors != null ? { skipSponsors: Boolean(row.skip_sponsors) } : {}),
       };
     },
     savePreferences(userId, value, { initializeYouTubeShorts = false } = {}) {
@@ -488,7 +489,7 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
             ? !validHomeLayout(value[field])
             : field === "carMode"
             ? !["off", "720", "480"].includes(value[field])
-            : !["autoPlayNext", "hideYouTubeShorts"].includes(field) ||
+            : !["autoPlayNext", "hideYouTubeShorts", "skipSponsors"].includes(field) ||
               typeof value[field] !== "boolean",
         ) ||
         typeof initializeYouTubeShorts !== "boolean" ||
@@ -510,6 +511,7 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
           ? Number(value.hideYouTubeShorts)
           : null;
         const carMode = Object.hasOwn(value, "carMode") ? value.carMode : null;
+        const skipSponsors = Object.hasOwn(value, "skipSponsors") ? Number(value.skipSponsors) : null;
         // null resets the home screen to its default arrangement.
         if (Object.hasOwn(value, "homeLayout")) {
           db.prepare("INSERT INTO user_preferences (user_id,home_layout) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET home_layout=excluded.home_layout")
@@ -517,8 +519,8 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
           if (fields.length === 1) return this.preferences(userId);
         }
         db.prepare(
-          "INSERT INTO user_preferences (user_id,auto_play_next,hide_youtube_shorts,car_mode) VALUES (?,COALESCE(?,1),?,?) ON CONFLICT(user_id) DO UPDATE SET auto_play_next=COALESCE(?,user_preferences.auto_play_next),hide_youtube_shorts=COALESCE(excluded.hide_youtube_shorts,user_preferences.hide_youtube_shorts),car_mode=COALESCE(excluded.car_mode,user_preferences.car_mode)",
-        ).run(userId, autoPlayNext, hideYouTubeShorts, carMode, autoPlayNext);
+          "INSERT INTO user_preferences (user_id,auto_play_next,hide_youtube_shorts,car_mode,skip_sponsors) VALUES (?,COALESCE(?,1),?,?,?) ON CONFLICT(user_id) DO UPDATE SET auto_play_next=COALESCE(?,user_preferences.auto_play_next),hide_youtube_shorts=COALESCE(excluded.hide_youtube_shorts,user_preferences.hide_youtube_shorts),car_mode=COALESCE(excluded.car_mode,user_preferences.car_mode),skip_sponsors=COALESCE(excluded.skip_sponsors,user_preferences.skip_sponsors)",
+        ).run(userId, autoPlayNext, hideYouTubeShorts, carMode, skipSponsors, autoPlayNext);
       }
       return this.preferences(userId);
     },

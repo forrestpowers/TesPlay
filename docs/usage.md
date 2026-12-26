@@ -70,6 +70,12 @@ Choosing a caption channel turns subtitles on for the profile and remembers the 
 
 Captions also work in car mode. A picture that is passed through keeps them as they are; a picture that is converted keeps them when the transcoder runs FFmpeg 6.1 or newer (the transcoder image does).
 
+### Subtitles and sponsors on YouTube
+
+**Subtitles** in the player lists a YouTube video's own subtitles and the automatic ones, with the languages you read first. YouTube is asked for a subtitle file only when you choose it, and the video never waits for it. The choice stays on for the next titles, like the subtitle setting in **Settings → Playback**. Live broadcasts have none here, and YouTube's machine translations are not offered: YouTube refuses those to servers.
+
+Paid promotion inside videos is skipped where viewers have marked it for [SponsorBlock](https://sponsor.ajay.app). The player says so for a few seconds, with **Go back** to see that part after all. Going ten seconds back into it, or dragging the time bar there, plays it too. Only parts marked as paid sponsors are skipped, not what makers say about their own things, and marks made before a video was edited are ignored. Switch it off under **Settings → Playback → Skip sponsors on YouTube**; the choice is saved to your account. The TesPlay server asks SponsorBlock, with a short code that a great many videos share, so it does not learn who is watching or which video.
+
 Account creation includes **Playback defaults** for audio language, subtitles and quality. Change them later under **Settings → Playback** for the selected profile. Direct playback applies these defaults, and the information modal preselects the matching available options. A title's selections take priority. Missing languages fall back to the source's audio or no subtitles; unavailable HLS resolutions use the nearest supported quality, and direct files retain their original resolution. Existing profiles keep their subtitle preferences while audio and quality begin at Automatic / Auto.
 
 

@@ -1,5 +1,6 @@
 import { plainText, mediaDate } from "./text.js";
-import { createYouTubeResolver } from "./youtube.js";
+import { createYouTubeResolver, validateYouTubeId } from "./youtube.js";
+import { createSponsorBlock } from "./sponsorblock.js";
 import { readSubtitles } from "./youtube-subtitles.js";
 import { createInnertubeService, registerInnertubeRoutes, youtubeHeight, YOUTUBE_HEIGHTS } from "./youtube-innertube.js";
 import { createSabrBridge } from "./youtube-sabr.js";
@@ -562,6 +563,11 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   const youtubeLimit = rateLimit({ windowMs: 60000, limit: 10, keyGenerator: (req) => req.user.id, standardHeaders: "draft-8", legacyHeaders: false, message: { error: "Too many YouTube requests. Try again in a minute." } });
   app.get("/api/youtube/resolve/:videoId", youtubeLimit, route(async (req, res) => {
     res.json(await youtubePlayback(req, req.params.videoId));
+  }));
+  const sponsors = dependencies.sponsors || createSponsorBlock();
+  const sponsorLimit = rateLimit({ windowMs: 60000, limit: 30, keyGenerator: (req) => req.user.id, standardHeaders: "draft-8", legacyHeaders: false, message: { error: "Too many YouTube requests. Try again in a minute." } });
+  app.get("/api/youtube/sponsors/:videoId", sponsorLimit, route(async (req, res) => {
+    res.json({ parts: await sponsors(validateYouTubeId(req.params.videoId)) });
   }));
 
   app.post(

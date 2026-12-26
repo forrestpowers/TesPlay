@@ -40,6 +40,7 @@ export default function Player({
   onNext,
   autoPlayNext = true,
   defaultCarMode,
+  skipSponsors = false,
   remoteOnly = false,
 }: {
   item: MediaItem;
@@ -47,6 +48,8 @@ export default function Player({
   autoPlayNext?: boolean;
   /** The account's car mode default for live channels; a choice made in the player overrides it per channel. */
   defaultCarMode?: CarModeDefault;
+  /** Whether this account skips the paid parts of YouTube videos. */
+  skipSponsors?: boolean;
   remoteOnly?: boolean;
   onClose: () => void;
   onRemoteState?: (state:RemotePlayback)=>void;
@@ -258,7 +261,7 @@ export default function Player({
               playback={playback}
               item={item}
               resume={jumped ?? resumeRef.current}
-              kept={kept}
+              kept={kept} skipSponsors={skipSponsors}
               fullscreen={filled} immersive={immersive} onFullscreen={toggleFullscreen}
               getAudioContext={getAudioContext}
               autoStart={true}

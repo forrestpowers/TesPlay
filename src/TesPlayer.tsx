@@ -10,6 +10,7 @@ import { readYouTubeHeight, writeYouTubeAutoHeight, writeYouTubeHeight, youtubeA
 import { playerViewChanged } from './player-view';
 import { createPlaybackHealth, cutOff, largerSize, smallerSize, type HealthVerdict } from './playback-health';
 import { conversionEnd, mayFollow } from './conversion-end';
+import { followSponsors, type SponsorPart } from './sponsor-parts';
 import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Captions, Languages, SkipBack, SkipForward } from 'lucide-react';
 import { createTesPlayerEngine, probeMediaCapabilities } from '@canvas-stream-player/player';
 import { DEFAULT_PLAYER_POLICY } from '@canvas-stream-player/contracts';
@@ -45,7 +46,7 @@ function browserCapabilities() {
   }
   return capabilityProbe;
 }
-type Notice = { text: string; until: number; /** What it is about, for that to take it away again. */ about?: 'subtitles' };
+type Notice = { text: string; until: number; /** What it is about, for that to take it away again. */ about?: 'subtitles'; action?: { label: string; run: () => void } };
 // What the player last changed on its own, shown for a few seconds after the stream reopens.
 let adaptNotice: Notice & { item: string } | null = null;
 // Automatic YouTube sizes go no smaller than this.
@@ -54,11 +55,12 @@ const SMALLEST_AUTO_HEIGHT = 360;
 const sizeLabel = (size: Pick<YouTubeQuality, 'fps'> & { height: number | null }) => `${size.height}p${size.fps > 31 ? '60' : ''}`;
 /**
  * What stays with a title that is opened again, by itself or because a converted film was jumped in: the
- * sound and subtitles as the viewer set them, and where a conversion of it ended (see conversion-end.ts).
+ * sound and subtitles as the viewer set them, where a conversion of it ended (see conversion-end.ts), and the paid
+ * parts of a YouTube video, with what the viewer wanted of them (see sponsor-parts.ts).
  */
-export type Kept = { item: string; volume: number; muted: boolean; audioTrackId: string | null; endedAt: number | null; /** Absent until the viewer chooses, null for none. */ subtitleTrackId?: string | null };
-export default function TesPlayer({ playback, item, resume, kept, fullscreen = false, immersive = false, onFullscreen, onRetry, onVodSeek, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
-  playback: Playback; item: MediaItem; resume: number; kept: RefObject<Kept | null>; onRetry:(again?:boolean)=>void;
+export type Kept = { item: string; volume: number; muted: boolean; audioTrackId: string | null; endedAt: number | null; /** Absent until the viewer chooses, null for none. */ subtitleTrackId?: string | null; sponsors?: ReturnType<typeof followSponsors> | null };
+export default function TesPlayer({ playback, item, resume, kept, skipSponsors = false, fullscreen = false, immersive = false, onFullscreen, onRetry, onVodSeek, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
+  playback: Playback; item: MediaItem; resume: number; kept: RefObject<Kept | null>; skipSponsors?: boolean; onRetry:(again?:boolean)=>void;
   /** Full screen belongs to the page around the player; `immersive` is the page's own, for browsers without it. */
   fullscreen?: boolean; immersive?: boolean; onFullscreen: () => void;
   /** Restart a converted movie or episode at this position in the title. */
@@ -161,9 +163,36 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
       return true;
     }catch(reason){
       if(turn!==subtitleTurn.current||player!==engine.current)return false;
+      // The video jumped meanwhile, and shows them from there.
+      if((reason as {code?:string})?.code==='STALE_OPERATION')return true;
       if(trackId&&adapter?.comesSeparately(trackId))setNotice({text:errorMessage(reason),until:Date.now()+6000,about:'subtitles'});else error(reason);
       return false;
     }
+  };
+  const sponsors=useRef(kept.current?.item===itemKey(item)?kept.current.sponsors??null:null);
+  // Asked for beside the video, which waits for nothing. Without an answer it plays whole.
+  useEffect(()=>{
+    if(!skipSponsors||!playback.youtubeId||playback.isLive||sponsors.current)return;
+    const controller=new AbortController();let timer=0,tries=3;
+    const ask=()=>void api<{parts:SponsorPart[]}>(`/youtube/sponsors/${playback.youtubeId}`,undefined,undefined,controller.signal).then(({parts})=>{sponsors.current=followSponsors(parts);},()=>{if(--tries&&!controller.signal.aborted)timer=window.setTimeout(ask,30_000);});
+    ask();
+    return()=>{controller.abort();window.clearTimeout(timer);};
+  },[playback,skipSponsors]);
+  /** Goes past a paid part that the video has come to, unless the viewer went back into it; either can be undone. */
+  const meetSponsor=(state:PlayerSnapshot)=>{
+    const met=sponsors.current?.(state.positionSeconds,state.durationSeconds),player=engine.current;
+    if(!met||!player)return;
+    const jump=(seconds:number)=>{if(player===engine.current)void player.dispatch({type:'seek',positionSeconds:seconds}).catch(error);};
+    // The last second is played, so that the video ends as it always does.
+    const past=()=>jump(Math.min(met.end,Math.max(met.start,(state.seekableEndSeconds??state.durationSeconds??Infinity)-1)));
+    if(met.back){if(!remoteOnly)setNotice({text:'This part is a sponsor',until:Date.now()+6000,action:{label:'Skip it',run:past}});return;}
+    const from=Math.max(met.start,state.positionSeconds);
+    // The engine is telling where it is: it is not interrupted in that.
+    window.setTimeout(()=>{
+      if(player!==engine.current||player.getSnapshot().phase!=='playing')return;
+      past();
+      setNotice({text:'Skipped a sponsor',until:Date.now()+6000,...(remoteOnly?{}:{action:{label:'Go back',run:()=>jump(from)}})});
+    });
   };
   const [scrub, setScrub] = useState<number | null>(null);
   const surface=useRef<HTMLDivElement>(null);
@@ -231,7 +260,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
     const controller = new AbortController();
     let active: PlayerEngine | null = null;
     let unsubscribe = () => {};
-    let didPlay = false;
+    let didPlay = false, loaded = false;
     let didComplete = false;
     let lastSavedPhase = '';
     adapterRef.current = null;
@@ -343,10 +372,11 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
             if(state.phase==='playing'||state.phase==='paused'){const shown=timeline(state);lastPosition.current=shown.positionSeconds;lastDuration.current=shown.durationSeconds||lastDuration.current;}
             if(state.phase==='error')return;
             setBusy(['loading', 'seeking', 'stalled'].includes(state.phase));
+            if (state.phase === 'playing' && loaded && sponsors.current) meetSponsor(state);
             if (state.phase === 'playing') { didPlay = true; setFailed(false); if (lastSavedPhase !== 'playing') {didComplete=false;playing.current();save();} reportError.current(''); }
             if (state.phase === 'playing' || state.phase === 'paused') {
               rested = state.phase === 'paused';
-              kept.current = { item: itemKey(options.current.item), volume: state.volume, muted: state.muted, audioTrackId: state.selectedAudioTrackId, endedAt: kept.current?.endedAt ?? null, subtitleTrackId: picked.current };
+              kept.current = { item: itemKey(options.current.item), volume: state.volume, muted: state.muted, audioTrackId: state.selectedAudioTrackId, endedAt: kept.current?.endedAt ?? null, subtitleTrackId: picked.current, sponsors: sponsors.current };
             }
             if (state.phase === 'paused' && lastSavedPhase !== 'paused') save();
             lastSavedPhase = state.phase;
@@ -376,6 +406,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
         if (separate) adapter.readSubtitles(subtitles!).catch(() => { /* Said when they are to be shown. */ });
         // A live channel always joins at its live edge: a position saved earlier means nothing in a new live stream.
         await active.load({ session: adapter.session, resumePositionSeconds: adapter.session.isLive || vod ? null : resumeAt || null, autoplay: autoStart, startAtLiveEdge: adapter.session.isLive, preferredQualityId: adapter.session.selectedQualityId ?? null, preferredAudioTrackId: adapter.session.selectedAudioTrackId ?? null, preferredSubtitleTrackId: separate ? null : subtitles, signedAvOffsetMs: 0 }, controller.signal);
+        loaded = true;
         if (!controller.signal.aborted) { setBusy(false); if(active.getSnapshot().phase!=='playing')setMessage(INITIAL_MESSAGE); }
         if (separate && !controller.signal.aborted && subtitleTurn.current === subtitleTurnBefore) void showSubtitles(subtitles);
       } catch (reason) { if (!controller.signal.aborted) error(reason); }
@@ -500,7 +531,7 @@ export default function TesPlayer({ playback, item, resume, kept, fullscreen = f
         {(snapshot?.phase!=='playing' || audioUnlockRequired || starved)&&<span role="status">{audioUnlockRequired ? 'Your phone is ready. Tap once here to start picture and sound.' : starved && !busy ? 'Waiting for the connection' : message}</span>}
       </div>}
       {showStats && <PlaybackStats getSnapshot={getEngineSnapshot} deviceRefuses={deviceRefuses} />}
-      {notice && <div className={`tesplayer-notice ${notice.until === Infinity ? 'lasting' : ''}`} role="status">{notice.text}</div>}
+      {notice && <div key={notice.until} className={`tesplayer-notice ${notice.until === Infinity ? 'lasting' : ''}`} role="status">{notice.text}{notice.action && <button onClick={() => { const { run } = notice.action!; setNotice(null); surface.current?.focus({ preventScroll: true }); run(); }}>{notice.action.label}</button>}</div>}
       {captions.length > 0 && (captionChannel(snapshot?.selectedSubtitleTrackId)
         ? <div className="tesplayer-captions closed-captions" aria-live="off">{captionRows(captions[captions.length-1].text).map((row, index) => <span key={index} style={{marginLeft:`${row.indent}ch`}}>{row.text}</span>)}</div>
         : <div className="tesplayer-captions" aria-live="off">{captions.map((cue, index) => <span key={`${cue.id}-${index}`}>{cue.text}</span>)}</div>)}
