@@ -44,6 +44,10 @@ function fileInput(source, { keyframeStart = false } = {}) {
   return ["-protocol_whitelist", "http,tcp", "-format_whitelist", FILE_FORMATS, ...start, "-i", source.url];
 }
 
+/** A security camera (see camera-input.js): FFmpeg opens that itself, over TCP, as lost packets would spoil the picture. */
+export const cameraInput = (url) => ["-protocol_whitelist", "rtsp,rtsps,tcp,tls,crypto", "-rtsp_transport", "tcp", "-timeout", "15000000",
+  "-allowed_media_types", "video+audio", "-analyzeduration", "3000000", "-probesize", "3000000", "-i", url];
+
 function videoRate(profile) {
   const kbps = Math.round(profile.videoKbps);
   return [
@@ -62,7 +66,7 @@ function audioAndContainer(profile, skip = 0) {
     "-muxdelay", "0", "-muxpreload", "0", ...(skip > 0 ? ["-ss", String(skip)] : []), "-f", "mpegts", "pipe:1",
   ];
 }
-const output = (profile, skip) => [...videoRate(profile), ...audioAndContainer(profile, skip)];
+const output = (profile, skip, camera) => [...videoRate(profile), ...(camera ? ["-max_interleave_delta", "500000"] : []), ...audioAndContainer(profile, skip)];
 
 /**
  * HDR (10-bit PQ or HLG) to ordinary 8-bit colour. Without this an HDR film
@@ -94,9 +98,12 @@ const HEADER_FIRST = "h264_mp4toannexb,filter_units=remove_types=9,dump_extra=fr
  * encoder: "vaapi" (Intel/AMD GPU), "vaapi-lp" (low-power GPU encoder, which
  * some Intel chips such as the N97 offer exclusively) or "software" (libx264).
  */
-export function transcodeArguments({ encoder = "software", device = "/dev/dri/renderD128", profile = DEFAULT_PROFILE, source = null, copyVideo = false, tonemap = null, skip = 0 } = {}) {
+export function transcodeArguments({ encoder = "software", device = "/dev/dri/renderD128", profile = DEFAULT_PROFILE, source = null, camera = null, copyVideo = false, tonemap = null, skip = 0 } = {}) {
   const map = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1"];
   const quiet = ["-nostdin", "-hide_banner", "-loglevel", "error"];
+  // A camera that announces sound and sends none must not hold its picture back.
+  if (camera && copyVideo)
+    return [...quiet, ...cameraInput(camera), ...map, "-c:v", "copy", "-bsf:v", HEADER_FIRST, "-max_interleave_delta", "500000", ...audioAndContainer(profile)];
   // A picture that is already light enough (H.264, small, 30 fps or less) is passed
   // through untouched: no GPU work and no loss. Only the sound is converted.
   if (copyVideo)
@@ -106,11 +113,11 @@ export function transcodeArguments({ encoder = "software", device = "/dev/dri/re
   const height = `min(ih\\,${profile.height})`;
   // Live channels are capped at 30 fps; files keep their own rate unless it is higher.
   const fps = profile.fps ? `fps=${profile.fps},` : "";
-  const reading = source ? fileInput(source) : [...input.slice(4), "-i", "pipe:0"];
+  const reading = camera ? cameraInput(camera) : source ? fileInput(source) : [...input.slice(4), "-i", "pipe:0"];
   if (encoder === "vaapi" || encoder === "vaapi-lp") {
     // Frames the GPU could not decode arrive in memory; upload those too.
     // Films are progressive; live TV may be interlaced. 10-bit HEVC becomes 8-bit here.
-    let filters = `format=nv12|vaapi,hwupload,${source ? "" : "deinterlace_vaapi=auto=1,"}${fps}scale_vaapi=w=-2:h=${height}:format=nv12`;
+    let filters = `format=nv12|vaapi,hwupload,${source || camera ? "" : "deinterlace_vaapi=auto=1,"}${fps}scale_vaapi=w=-2:h=${height}:format=nv12`;
     // HDR: shrink the 10-bit picture on the GPU first, then convert its colours,
     // on the GPU where the driver can, otherwise on the processor.
     if (tonemap === "vaapi")
@@ -125,14 +132,14 @@ export function transcodeArguments({ encoder = "software", device = "/dev/dri/re
       "-vf", filters,
       "-c:v", "h264_vaapi", "-profile:v", "high",
       ...(encoder === "vaapi-lp" ? ["-low_power", "1"] : []),
-      ...output(profile, skip),
+      ...output(profile, skip, camera),
     ];
   }
   return [
-    ...(source ? [...quiet, ...reading] : [...input, "-i", "pipe:0"]), ...map,
+    ...(source || camera ? [...quiet, ...reading] : [...input, "-i", "pipe:0"]), ...map,
     "-vf", `yadif=mode=send_frame:deint=interlaced,${fps}scale=w=-2:h=${height}${tonemap === "software" ? `,${SOFTWARE_TONEMAP},format=yuv420p` : ""}`,
     "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p",
-    ...output(profile, skip),
+    ...output(profile, skip, camera),
   ];
 }
 
@@ -178,14 +185,14 @@ export function createTranscoder({
     get limit() { return limit; },
     get encoder() { return encoder; },
     // Starts FFmpeg on `input` (a readable MPEG-TS stream) and returns its
-    // output stream. `stop` ends the conversion; `exit` resolves once the
+    // output stream; `camera` is an address FFmpeg opens itself. `stop` ends the conversion; `exit` resolves once the
     // process has finished, with its bounded stderr for logging.
-    start({ input: source, file = null, signal, profile: requested = profile, copyVideo = false, tonemap = null, skip = 0 }) {
+    start({ input: source, file = null, camera = null, signal, profile: requested = profile, copyVideo = false, tonemap = null, skip = 0 }) {
       if (active >= limit)
         throw httpError(503, "Too many channels are in car mode right now. Try again shortly.");
       active++;
-      const child = spawnProcess(ffmpeg, transcodeArguments({ encoder, device, profile: requested, source: file, copyVideo, tonemap, skip }), {
-        stdio: [file ? "ignore" : "pipe", "pipe", "pipe"],
+      const child = spawnProcess(ffmpeg, transcodeArguments({ encoder, device, profile: requested, source: file, camera, copyVideo, tonemap, skip }), {
+        stdio: [file || camera ? "ignore" : "pipe", "pipe", "pipe"],
         windowsHide: true,
       });
       let stderr = "";

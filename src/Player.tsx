@@ -119,8 +119,8 @@ export default function Player({
   const convertible = item.providerType === 'xtream' && (item.type === 'movie' || item.type === 'episode');
   // What a channel showed earlier: it comes as one stream from the place asked for, like a converted film.
   const recorded = isRecording(item);
-  // Car mode covers IPTV channels, live and recorded, and Xtream movies and episodes.
-  const carModeItem = convertible || recorded || (item.type === 'live' && ['xtream','m3u'].includes(item.providerType || ''));
+  // Car mode covers cameras at home, IPTV channels, live and recorded, and Xtream movies and episodes.
+  const carModeItem = convertible || recorded || (item.type === 'live' && ['xtream','m3u','camera'].includes(item.providerType || ''));
   // Car mode belongs to this channel: changing channel or closing the player turns it off.
   const carModeChannel = channelOf(item);
   useEffect(() => () => clearCarMode(), [carModeChannel]);

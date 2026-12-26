@@ -2,6 +2,7 @@ import http from "node:http";
 import { execFile } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { PassThrough } from "node:stream";
+import { cameraTrouble, createCameraProbe, createCameraStill, openableCamera, planCamera, withoutAddress } from "./camera-input.js";
 import { createInputRelay } from "./input-relay.js";
 import { requestRemote, validateRemoteUrl } from "./media.js";
 import { browserBegins, createTranscoder, describeProbe, detectEncoder, DEFAULT_PROFILE, fileProbeArguments, keyframeProbeArguments, lightEnough, liveProbeArguments, profileForHeight, tonemapChoices } from "./transcoder.js";
@@ -11,7 +12,8 @@ import { browserBegins, createTranscoder, describeProbe, detectEncoder, DEFAULT_
 // service opens it, converts it to 720p30 H.264 with stereo AAC and streams
 // MPEG-TS back. For IPTV movies and episodes the browser cannot decode (such as
 // H.265), it describes the file (/probe) and converts it from any start
-// position. Only requests carrying TRANSCODER_TOKEN are served, so it is not an
+// position. It also opens security cameras in its own network, which TesPlay
+// cannot reach (see camera-input.js). Only requests carrying TRANSCODER_TOKEN are served, so it is not an
 // open relay.
 
 // A conversion's request can carry the header of the film to convert (see film-excerpt.js).
@@ -25,6 +27,8 @@ const LIVE_PROBE_MS = 2500;
 const LEARN_MS = 20_000;
 // A channel whose picture could not be passed through is converted for a while.
 const NO_COPY_MS = 10 * 60_000;
+/** What a camera sends is looked at again after this long. */
+const SEEN_MS = 60 * 60_000;
 const number = (value, fallback, min, max) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
@@ -171,7 +175,7 @@ function readHead(stream, bytes, ms, signal) {
   });
 }
 
-export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_PROFILE, allowedPrivateHosts = [], prebufferMs = 0, relay = null, probe = null, liveProbe = null, passthrough = true, firstBytesMs = FIRST_BYTES_MS, request = requestRemote, log = console, now = Date.now }) {
+export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_PROFILE, allowedPrivateHosts = [], prebufferMs = 0, relay = null, probe = null, liveProbe = null, cameras = null, passthrough = true, firstBytesMs = FIRST_BYTES_MS, request = requestRemote, log = console, now = Date.now }) {
   const json = (res, status, body) => {
     if (res.headersSent) return res.destroy();
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
@@ -201,6 +205,16 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
     const health = tonemapHealth.get(choice) || { worked: false, failed: 0 };
     tonemapHealth.set(choice, worked ? { worked: true, failed: 0 } : { ...health, failed: health.failed + 1 });
   };
+  // What each camera sends. Looking takes a second or two, and it rarely changes.
+  const seen = new Map();
+  const seenCamera = async (address, signal) => {
+    const known = seen.get(address);
+    if (known && known.until > now()) return known.probe;
+    const probe = await cameras.probe(address, signal);
+    if (seen.size > 100) seen.clear();
+    seen.set(address, { probe, until: now() + SEEN_MS });
+    return probe;
+  };
   /** Waits until a job has produced output (true) or ended without any (false). */
   const produced = async (job) => {
     for (;;) {
@@ -217,13 +231,20 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
     res.once("close", () => { if (!res.writableFinished) controller.abort(); });
     try {
       if (req.method === "GET" && req.url === "/health")
-        return json(res, 200, { ok: true, encoder: transcoder.encoder, active: transcoder.active, limit: transcoder.limit, ...(relay ? { excerpts: true } : {}) });
-      if (req.method !== "POST" || !["/transcode", "/probe"].includes(req.url)) return json(res, 404, { error: "Not found" });
+        return json(res, 200, { ok: true, encoder: transcoder.encoder, active: transcoder.active, limit: transcoder.limit, ...(relay ? { excerpts: true } : {}), ...(cameras ? { cameras: true } : {}) });
+      if (req.method !== "POST" || !["/transcode", "/probe", ...(cameras ? ["/still"] : [])].includes(req.url)) return json(res, 404, { error: "Not found" });
       if (!authorized(req, token)) return json(res, 401, { error: "A valid transcoder token is required." });
       const body = await readJson(req);
       if (controller.signal.aborted) return;
+      if (req.url === "/still") {
+        const picture = await cameras.still({ url: body?.url, stream: body?.stream }, controller.signal);
+        return res.writeHead(200, { "content-type": "image/jpeg", "content-length": picture.length, "cache-control": "no-store" }).end(picture);
+      }
+      const camera = body?.camera === true;
+      if (camera && !cameras) return json(res, 404, { error: "This transcoder does not show cameras." });
       let source;
-      try { source = validateRemoteUrl(String(body?.url || "")); }
+      if (camera) source = await cameras.openable(body?.url);
+      else try { source = validateRemoteUrl(String(body?.url || "")); }
       catch { return json(res, 400, { error: "Send the title's http(s) address." }); }
       // Movies and episodes: describe the file so TesPlay can decide whether it needs converting.
       if (req.url === "/probe") {
@@ -289,6 +310,13 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
           if (way.copyVideo && !replaced) refuseCopy(source.toString());
           log.warn?.(`${replaced ? "The film is not the file TesPlay read; converting it" : way.copyVideo ? "Passing the picture through" : way.tonemap ? `HDR colour conversion (${way.tonemap})` : "Converting from the film's header"} failed (exit ${code ?? "?"}), trying another way: ${String(stderr || "").trim().slice(0, 300)}`);
         }
+      } else if (camera) {
+        const address = source.toString();
+        const { copyVideo, height, fps } = planCamera(await seenCamera(address, controller.signal), Number(body?.height) || null, { passthrough: passthrough && copyAllowed(address) });
+        if (controller.signal.aborted) return;
+        job = transcoder.start({ camera: address, signal: controller.signal, profile: { ...profileForHeight(profile, height), fps }, copyVideo });
+        // Perhaps it sends something else by now: next time it is looked at again, and converted.
+        job.exit.then(() => { if (sent || controller.signal.aborted) return; seen.delete(address); if (copyVideo) refuseCopy(address); });
       } else {
         const upstream = await request(source.toString(), {
           allowedPrivateHosts, timeout: 45000, signal: controller.signal, paused: () => recording && !!job?.output.isPaused(),
@@ -336,10 +364,11 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       // far ahead as it starts. Hold the first seconds and send them at once.
       // Many providers send a channel's last seconds as soon as it is opened, so
       // those are there much sooner. That is enough where the rest is known to
-      // follow evenly. Where it comes in lumps, only waiting gives a head start.
+      // follow evenly, as from a camera in the same network. Where it comes in lumps,
+      // only waiting gives a head start.
       // A file or a recording converts faster than real time and needs none.
       let held = prebufferMs > 0 && !vod && !recording ? [] : null;
-      const clock = held && streamClock(), enough = Math.max(prebufferMs, uneven.get(source.host) + prebufferMs / 2);
+      const clock = held && streamClock(), enough = camera ? prebufferMs : Math.max(prebufferMs, uneven.get(source.host) + prebufferMs / 2);
       let holdTimer;
       const release = () => {
         clearTimeout(holdTimer);
@@ -375,6 +404,11 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       // The provider's file was read to its end, and holds no more than the seconds left out: no failure, there is nothing
       // more. The type is what a TesPlay server that knows no 204 goes by: it takes this for a recording without content.
       if (code === 0 && whole()) return res.writeHead(204, { "content-type": "video/mp2t", "cache-control": "no-store" }).end();
+      if (camera) {
+        // Here FFmpeg has the address, and names it.
+        log.warn?.(`A camera could not be shown (exit ${code ?? error?.code ?? "?"}): ${withoutAddress(stderr)}`);
+        return json(res, 502, { error: cameraTrouble(stuck ? "timed out" : stderr) });
+      }
       // FFmpeg only sees pipes, so its messages name no provider address or credential.
       log.warn?.(`Car-mode conversion ended (exit ${code ?? error?.code ?? "?"}): ${String(stderr || "").trim().slice(0, 500)}`);
       return json(res, error?.code === "ENOENT" ? 503 : 502, { error: error?.code === "ENOENT" ? "FFmpeg is not installed on the transcoder." : entry?.refused >= 400 ? `Media provider returned HTTP ${entry.refused}.` : vod ? "This title could not be converted." : "This channel could not be converted." });
@@ -401,7 +435,8 @@ async function main() {
   const relay = createInputRelay({ allowedPrivateHosts: config.allowedPrivateHosts });
   const probe = createFileProbe({ ffprobe: config.ffprobe });
   const liveProbe = createLiveProbe({ ffprobe: config.ffprobe });
-  const server = http.createServer(createTranscoderHandler({ token: config.token, transcoder, profile: config.profile, allowedPrivateHosts: config.allowedPrivateHosts, prebufferMs: config.prebufferMs, relay, probe, liveProbe, passthrough: config.passthrough }));
+  const server = http.createServer(createTranscoderHandler({ token: config.token, transcoder, profile: config.profile, allowedPrivateHosts: config.allowedPrivateHosts, prebufferMs: config.prebufferMs, relay, probe, liveProbe, passthrough: config.passthrough,
+    cameras: { openable: openableCamera, probe: createCameraProbe({ ffprobe: config.ffprobe }), still: createCameraStill({ ffmpeg: config.ffmpeg }) } }));
   server.listen(config.port, "0.0.0.0", () =>
     console.log(`TesPlay car-mode transcoder on port ${config.port}: ${detected.encoder} encoder, ${config.profile.height}p${config.profile.fps}, up to ${config.limit} channels`));
   const stop = () => { server.close(); server.closeAllConnections(); relay.close(); };

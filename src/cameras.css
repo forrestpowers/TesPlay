@@ -1,0 +1,24 @@
+/* Home security: the cameras with a recent picture each, and the form they are entered in. */
+.camera-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:24px 20px; }
+.camera-row { display:grid; grid-auto-flow:column; grid-auto-columns:clamp(240px,24vw,380px); gap:16px; overflow-x:auto; scrollbar-width:none; scroll-snap-type:x proximity; }
+.camera-row::-webkit-scrollbar { display:none; }
+.camera-card { display:flex; flex-direction:column; min-width:0; padding:0; color:inherit; text-align:left; background:transparent; scroll-snap-align:start; }
+.camera-picture { position:relative; display:grid; place-items:center; width:100%; aspect-ratio:16/9; overflow:hidden; border-radius:10px; background:#202025; }
+.camera-picture > img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+.camera-picture > svg { width:36px; height:36px; color:var(--muted); stroke-width:1.5; }
+.camera-play { position:absolute; right:12px; bottom:12px; display:grid; place-items:center; width:44px; height:44px; color:#fff; border-radius:50%; background:#000a; }
+.camera-card:hover .camera-play, .camera-card:focus-visible .camera-play { color:#111; background:#fff; }
+.camera-title { margin-top:10px; overflow:hidden; color:var(--text); font-size:15px; font-weight:500; line-height:20px; text-overflow:ellipsis; white-space:nowrap; }
+.camera-note { margin-top:2px; overflow:hidden; color:var(--muted); font-size:13px; line-height:18px; text-overflow:ellipsis; white-space:nowrap; }
+.camera-form fieldset { display:grid; grid-template-columns:minmax(140px,1fr) minmax(0,2fr) minmax(0,2fr); align-items:end; gap:12px 14px; min-width:0; margin:0; padding:18px 0; border:0; border-top:1px solid var(--line); }
+.camera-form legend { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.camera-form fieldset label { min-width:0; margin:0; }
+.camera-form fieldset input { width:100%; min-width:0; }
+.camera-form-actions { grid-column:1/-1; display:flex; align-items:center; justify-content:flex-end; gap:6px; }
+.camera-form-actions .text-button { margin-right:auto; }
+.camera-form-actions .icon-button { width:44px; height:44px; }
+.camera-form-actions .icon-button:disabled { opacity:.3; }
+.camera-form .form-actions { flex-wrap:wrap; padding-top:18px; border-top:1px solid var(--line); }
+.camera-form .form-actions .button svg { margin-right:6px; }
+@media (max-width:900px) { .camera-form fieldset { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:600px) { .camera-row { grid-auto-columns:min(78vw,300px); } }

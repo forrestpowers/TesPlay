@@ -17,6 +17,7 @@ IPTV config accepts `loadedCategories: null | string[]`. Null (or absent on exis
 GET /api/library/state -> {favorites:MediaItem[],progress:[{item:MediaItem,seconds,duration,updatedAt}]}
 POST /api/library/favorites {item:MediaItem} toggles -> {favorites}.
 POST /api/library/progress {item:MediaItem,seconds,duration} -> {ok:true}.
+GET /api/cameras -> {available,cameras:[{id,title,host,stillHost?}]}, owner only, for the active profile; addresses are never returned. PUT /api/cameras {cameras:[{id?,title,stream?,still?}]} saves the whole list in order: an empty address keeps the saved one, still:null removes it. GET /api/cameras/:id/still -> image/jpeg. GET /api/cameras/:id/playback?carHeight=720|480 -> Playback.
 GET /api/settings -> {serverName,version,publicUrl,remoteEnabled}. No secrets.
 
 ### Temporary phone remote media

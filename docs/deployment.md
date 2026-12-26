@@ -190,6 +190,10 @@ With both set, live Xtream channels and M3U channels with continuous `.ts` addre
 
 Some channels are converted to 720p whatever the setting: those whose picture the browser cannot show (H.265, MPEG-2), and H.264 channels it cannot begin with. The latter send no IDR pictures, only full pictures that some of those behind them still look past; television sets begin there, Chrome and the Tesla browser do not. TesPlay notices this within a few seconds, opens the channel again and says why. The browser remembers such channels for two weeks. **Native**, chosen in the player, still gives you the channel as it is sent.
 
+### Cameras at home
+
+The same transcoder opens the owner's security cameras (see [Home security](usage.md#home-security)), so it has to reach them in its network; nothing needs to be opened to the internet, and there is no setting for it. For cameras alone it connects to private addresses without `TRANSCODER_ALLOWED_PRIVATE_HOSTS`, never to itself, and only for requests that carry the token. Each camera being watched counts towards `TRANSCODE_LIMIT`. An image from before this version does not know cameras: rebuild it.
+
 ## IPTV movies and series
 
 Most IPTV providers deliver their movies and series as H.265 (HEVC), which the Tesla browser cannot decode without transcoding, so TesPlay offers IPTV live channels only. Movies and series are left out of category setup, Home, the IPTV library and household sharing, and the Series and Movies tabs are hidden. Set `IPTV_ON_DEMAND=1` to offer IPTV movies and series again.

@@ -165,6 +165,8 @@ export async function requestRemote(input, options = {}, depth = 0) {
             : cb(null, selected.address, selected.family),
         timeout: options.timeout || 25000,
         signal: options.signal,
+        // A device at home can only vouch for itself.
+        ...(options.ownCertificate && addressClass(selected.address) === "private" ? { rejectUnauthorized: false } : {}),
       },
       resolve,
     );
@@ -212,7 +214,7 @@ export async function requestRemote(input, options = {}, depth = 0) {
   return response;
 }
 
-export async function readBody(stream, max = 16 * 1024 * 1024) {
+export async function readBytes(stream, max = 16 * 1024 * 1024) {
   const parts = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -223,8 +225,9 @@ export async function readBody(stream, max = 16 * 1024 * 1024) {
     }
     parts.push(chunk);
   }
-  return Buffer.concat(parts).toString("utf8");
+  return Buffer.concat(parts);
 }
+export const readBody = async (stream, max) => (await readBytes(stream, max)).toString("utf8");
 
 /** `gzip` offers the provider to send the answer compressed; `maxBytes` limits what it unpacks to. */
 export async function remoteData(url, { gzip = false, ...options } = {}) {
@@ -392,6 +395,7 @@ export function carModeTranscoder(url, token, connectHost = "") {
   return {
     endpoint: new URL("transcode", base).toString(),
     probeEndpoint: new URL("probe", base).toString(),
+    stillEndpoint: new URL("still", base).toString(),
     healthEndpoint: new URL("health", base).toString(),
     host: base.host,
     token,
@@ -788,9 +792,9 @@ export function createMediaService(ctx) {
         const unavailable = (status, reason) => {
           if (vod) conversion.abort();
           // Logged without the channel address, which carries provider credentials.
-          console.warn(`${vod ? "Conversion" : "Car mode"} failed (${transcoder.host}): ${reason}`);
+          console.warn(`${vod ? "Conversion" : item.camera ? "A camera" : "Car mode"} failed (${transcoder.host}): ${reason}`);
           // The stream's video/mp2t type is already set; label the explanation as JSON.
-          return res.status(status).type("application/json").json({ error: `${vod ? "This title cannot be converted" : "Car mode is unavailable"}: ${reason}` });
+          return res.status(status).type("application/json").json({ error: `${vod ? "This title cannot be converted" : item.camera ? "This camera cannot be shown" : "Car mode is unavailable"}: ${reason}` });
         };
         let converted, body;
         try {
@@ -1488,6 +1492,7 @@ export function createMediaService(ctx) {
     headers: { Authorization: `Bearer ${transcoder.token}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       url: item.url,
+      ...(item.camera ? { camera: true } : {}),
       ...(item.transcodeHeight ? { height: item.transcodeHeight } : {}),
       ...(item.recording ? { recording: true, skip: item.skip, viewer: item.viewer } : {}),
       ...(item.remux === "vod" ? { mode: "vod", start: item.transcodeStart > 0 && item.transcodeCopyVideo ? +(item.transcodeStart + FFMPEG_EARLY + 0.003).toFixed(3) : item.transcodeStart || 0,
@@ -1672,9 +1677,23 @@ export function createMediaService(ctx) {
     }).then(async (response) => {
       const text = await readBody(response, 64 * 1024);
       if ([502, 503, 504].includes(response.statusCode)) return { up: false };
-      try { const said = JSON.parse(text); return { up: response.statusCode === 200 && said.ok === true || null, excerpts: said.excerpts === true }; } catch { return { up: null }; }
+      try { const said = JSON.parse(text); return { up: response.statusCode === 200 && said.ok === true || null, excerpts: said.excerpts === true, cameras: said.cameras === true }; } catch { return { up: null }; }
     }).catch(() => ({ up: false })).then((state) => { seen.until = Date.now() + (state.up ? 30_000 : 10_000); return state; });
     return seen.state;
+  }
+  /** A still picture of a camera at home (see cameras.js), which only the transcoder can reach. */
+  async function cameraStill(body, signal) {
+    if (!transcoder) throw providerError("Cameras need the transcoder, which is not configured on the server.", 503);
+    const response = await requestRemote(transcoder.stillEndpoint, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${transcoder.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      allowedPrivateHosts: transcoder.allowedPrivateHosts, connectHost: transcoder.connectHost, timeout: 40000, signal,
+    });
+    if (response.statusCode === 200 && /^image\/jpeg\b/i.test(String(response.headers["content-type"] || ""))) return readBytes(response, 4 * 1024 * 1024);
+    let reason = "";
+    try { reason = String(JSON.parse(await readBody(response, 4096)).error || ""); } catch { response.destroy(); }
+    throw providerError(reason || "The transcoder gave no picture.", 502);
   }
   /** Asks the transcoder what an IPTV movie or episode contains (codecs, duration). */
   async function probeTitle(url) {
@@ -1725,5 +1744,5 @@ export function createMediaService(ctx) {
   const liveStart = (req, res, playback, asStream) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS, asStream);
   /** Ends what goes on without a player: recordings and conversions that wait for theirs, and would ask the provider again. */
   const close = () => { for (const relay of [...relays.keys()]) relay.end(); for (const end of [...ahead.keys()]) end(); };
-  return { register, handler, release, releaseHandler, close, liveStart, playRecording, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, looksInto, takenFrom, learnLimit, carModeAvailable: !!transcoder };
+  return { register, handler, release, releaseHandler, close, liveStart, playRecording, openFilm, endConversion, endWaiting, transcoderState, cameraStill, probeTitle, keyframeBefore, watching, looksInto, takenFrom, learnLimit, carModeAvailable: !!transcoder };
 }

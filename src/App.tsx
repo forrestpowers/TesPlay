@@ -57,6 +57,8 @@ import { isRetiredService } from './catalog';
 import { groupMyList } from "./my-list";
 import { blankLibrary } from "./profile-library";
 import { loadHomeConnection } from "./home-library";
+import CameraGrid from "./CameraGrid";
+import { useCameras } from "./cameras";
 import { homeReads } from "./startup-requests";
 import { startupRequests } from "./startup";
 import { greetingShown, nextPlayTurn, type PlayTurn } from "./greeting-turn";
@@ -89,6 +91,7 @@ type View =
   | "list"
   | "history"
   | "apps"
+  | "cameras"
   | "connections"
   | "settings"
   | "remote"
@@ -106,6 +109,7 @@ function initialView(): View {
       "list",
       "history",
       "apps",
+      "cameras",
       "connections",
       "settings",
       "remote",
@@ -209,12 +213,14 @@ export default function App() {
     onToast: showToast,
   });
   const library = useMemo(() => filterLibraryForYouTubeVisibility(rawLibrary, hideYouTubeShorts, connections), [rawLibrary, hideYouTubeShorts, connections]);
+  // The owner's cameras at home, for the profile they were entered in.
+  const cameras = useCameras(signedIn && auth?.user?.role === 'owner' && auth.scope !== 'remote' ? `${auth.user.id}:${auth.activeProfileId}` : '');
   // Movies and Series only appear when IPTV movies and series are switched on.
   const hiddenDestinations = useMemo(() => {
     const types = new Set(connections.map(c => c.type === 'xtream' && c.onDemand ? 'xtream-on-demand' : c.type));
     const any = (...wanted: string[]) => wanted.some(type => types.has(type));
-    return any('xtream-on-demand') ? [] : ['movies', 'series'];
-  }, [connections]);
+    return [...(any('xtream-on-demand') ? [] : ['movies', 'series']), ...(cameras.length ? [] : ['cameras'])];
+  }, [connections, cameras]);
   useEffect(() => {
     setHistoryLimit(HISTORY_PAGE_SIZE);
   }, [view, libraryIdentity]);
@@ -450,6 +456,12 @@ export default function App() {
     setSearchOpen(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
+  function editCameras() {
+    const url = new URL(location.href);
+    url.searchParams.set("section", "cameras");
+    history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+    navigate("settings");
+  }
   function openFullscreen() {
     // Keep account approval and pairing credentials out of the Theater redirect.
     const returnUrl = new URL('/', location.origin);
@@ -500,7 +512,8 @@ export default function App() {
   }
   const saveProgress = useCallback(
     (item: MediaItem, seconds: number, duration: number, state: "playing" | "paused" | "stopped" = "stopped") => {
-      if (signedIn && playerIdentity) void saveLibraryProgress(playerIdentity, item, seconds, duration, state);
+      // What a camera shows is nothing to go on with later.
+      if (signedIn && playerIdentity && item.providerType !== 'camera') void saveLibraryProgress(playerIdentity, item, seconds, duration, state);
     },
     [signedIn, playerIdentity, saveLibraryProgress],
   );
@@ -589,6 +602,7 @@ export default function App() {
       ))}
     </div>
   );
+  const camera = player?.providerType === 'camera' ? cameras.findIndex(({ id }) => id === player.id) : -1;
   const queueNavigation = player ? visibleQueueNeighbors(rawLibrary.queue || [], player, hideYouTubeShorts, connections, rawLibrary.progress) : null;
   // A greeting that goes before what is played: the player opens once it is over.
   const nextTurn=nextPlayTurn(playTurn,!!player,auth?.greeting);
@@ -603,14 +617,14 @@ export default function App() {
     <Player key={rearScreen?`${playerProfileId}:remote:${remoteLoadId}`:playerProfileId||"player"}
       item={player} chosen={chosenAgain} remoteOnly={rearScreen} settings={playerSettings}
       episodes={seriesEpisodes} episodesLoading={episodesLoading} episodesError={episodesError}
-      previous={preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.previous : previousEpisode ?? programs.previous) : undefined}
+      previous={camera >= 0 ? cameras[camera - 1] : preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.previous : previousEpisode ?? programs.previous) : undefined}
       resume={(()=>{const saved=rawLibrary.progress.find(p=>itemKey(p.item)===itemKey(player));return saved&&saved.duration>0&&saved.seconds/saved.duration<.97?saved.seconds:0;})()}
       onClose={()=>{setPlayer(null);if(!rearScreen)closePlaybackAudio();}}
       onRemoteState={state=>{remoteSnapshot.current={key:itemKey(player),state};}}
       onProgress={saveProgress}
       onGuide={()=>setGuideOf(channelOf(player))}
-      saved={rawLibrary.favorites.some(saved=>itemKey(saved)===itemKey(player))} onSave={()=>void favorite(player)}
-      next={preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.next : nextEpisode ?? programs.next) : undefined}
+      saved={rawLibrary.favorites.some(saved=>itemKey(saved)===itemKey(player))} onSave={player.providerType==='camera'?undefined:()=>void favorite(player)}
+      next={camera >= 0 ? cameras[camera + 1] : preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.next : nextEpisode ?? programs.next) : undefined}
       autoPlayNext={preferencesReady && (!!queueNavigation?.inQueue || preferences.autoPlayNext)}
       defaultCarMode={preferencesReady ? preferences.carMode : undefined}
       skipSponsors={preferencesReady && preferences.skipSponsors}
@@ -698,7 +712,7 @@ export default function App() {
         <div hidden={searchOpen&&!!query}>
         {view === "home" && (
           <Suspense fallback={<Busy label="Loading your home…" />}>
-            <Home hideYouTubeShorts={hideYouTubeShorts} cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} key={auth?.activeProfileId || "preview"} connections={connections} library={rawLibrary} signedIn={signedIn} query={query} connectionsReady={connectionsReady} connectionsError={connectionsError} onReloadConnections={reloadConnections} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"} homeLayout={preferencesReady ? preferences.homeLayout : undefined} onHomeLayout={updateHomeLayout}
+            <Home cameras={cameras} camerasPaused={!!player} hideYouTubeShorts={hideYouTubeShorts} cacheIdentity={`${auth.user.id}:${auth.activeProfileId}`} key={auth?.activeProfileId || "preview"} connections={connections} library={rawLibrary} signedIn={signedIn} query={query} connectionsReady={connectionsReady} connectionsError={connectionsError} onReloadConnections={reloadConnections} canManage={auth.user.canManageConnections ?? auth.user.role === "owner"} homeLayout={preferencesReady ? preferences.homeLayout : undefined} onHomeLayout={updateHomeLayout}
               onOpen={openItem} onFavorite={favorite} onDetails={inspectItem} onConnect={connect} onNavigate={navigate}
               onBrowse={(c, parent, nextKind, channel, category) => { browse(c); if (parent) open(parent); else if (nextKind) setKind(nextKind); if(channel) setYouTubeChannel(channel);if(c.type === 'youtube' && nextKind === 'live')setYouTubeLive(true);if(category)setBrowseCategory(category); }} />
           </Suspense>
@@ -844,6 +858,10 @@ export default function App() {
               onConnect={() => connect(connections.some(c => c.type === "youtube") ? undefined : "youtube")} initialConnectionId={selectedConnection?.type === "youtube" ? selectedConnection.id : undefined} initialChannel={youtubeChannel} initialLive={youtubeLive} onStar={star} onClearQueue={()=>void updateQueue("clear").catch(e=>showToast(errorMessage(e)))} onRemoveQueue={item=>void updateQueue("remove",item).catch(e=>showToast(errorMessage(e)))} />
           </Suspense>
         )}
+        {view === "cameras" && <section className="page-section">
+          <div className="page-heading"><div><span className="eyebrow">Your cameras</span><h1>Home security</h1></div>{auth.user.role === "owner" && <button className="button ghost small" onClick={editCameras}>Edit cameras</button>}</div>
+          {cameras.length ? <CameraGrid cameras={cameras} paused={!!player} onOpen={openItem} /> : <Empty title="No cameras here">Cameras belong to the server owner's profile they were added in.</Empty>}
+        </section>}
         {view === "settings" && <Suspense fallback={<Busy label="Loading settings…"/>}><SettingsDashboard preferencesReady={preferencesReady} onHideYouTubeShorts={updateYouTubeShorts} onSkipSponsors={updateSkipSponsors} onReloadPreferences={reloadPreferences} auth={auth} connections={allConnections} preferences={preferences} preferencesBusy={preferencesBusy} profileBusy={profileBusy} onAutoplay={updateAutoplay} onCarMode={updateCarMode} onRemovedCurrent={reloadAuth} onReloadConnections={refreshManagedConnections} onBrowse={browse} onManageProfiles={()=>setProfileOpen(true)} onSwitchProfile={async id=>{
           setProfileBusy(true);try{await api(`/profiles/${id}/select`,{});await reloadAuth();setPlayer(null);}catch(e){showToast(errorMessage(e));}finally{setProfileBusy(false);}
         }} phone={phone} onFullscreen={openFullscreen} onRemote={()=>navigate('remote')} onPairPhone={pairPhone} onHistory={()=>navigate('history')} onSignOut={async()=>{await api('/auth/logout',{});forgetKeptPages();setPlayer(null);setRoomId('');setControllerRoom('');closePlaybackAudio();await reloadAuth();setView('home');}} onToast={showToast} initialConnection={initialConnection} onInitialUsed={()=>setInitialConnection(undefined)}/></Suspense>}

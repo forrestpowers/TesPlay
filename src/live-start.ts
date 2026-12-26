@@ -25,6 +25,8 @@ export type LiveStart = {
 };
 
 export function playbackPath(item: MediaItem, settings: PlaybackSettings & { youtubeHeight?: number | null } = {}) {
+  // A camera at home is part of no connection (see cameras.ts).
+  if (item.providerType === 'camera') return `/cameras/${encodeURIComponent(item.id)}/playback${settings.carMode ? `?carHeight=${settings.carMode}` : ''}`;
   const params = new URLSearchParams({connectionId:item.connectionId || '',itemId:item.id,kind:item.type});
   // Car mode also converts the audio, so it takes the place of audio conversion.
   if (settings.carMode) { params.set('compatibility','video'); params.set('carHeight',String(settings.carMode)); }

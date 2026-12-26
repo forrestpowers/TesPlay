@@ -300,7 +300,7 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
       if (completed) didComplete = true;
     };
     // A channel with nothing on it may take a while to say so (see server/silent-channel.js).
-    const quiet = window.setTimeout(() => { if (!adapterRef.current && !controller.signal.aborted && options.current.item.type === 'live') setMessage('Nothing has come from this channel yet. It may be off the air.'); }, 8000);
+    const quiet = window.setTimeout(() => { if (!adapterRef.current && !controller.signal.aborted && options.current.item.type === 'live') setMessage(options.current.item.providerType === 'camera' ? 'Nothing has come from this camera yet.' : 'Nothing has come from this channel yet. It may be off the air.'); }, 8000);
     const resumeAt = options.current.resume;
     let captionsWanted = false, captionsSeenAt: number | undefined;
     const subtitleTurnBefore = subtitleTurn.current;
@@ -585,11 +585,11 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
           {quality&&<button className="icon-button tesplayer-quality" aria-label={`Picture quality: ${quality}`} aria-expanded={qualityMenu} onClick={()=>menu(setQualityMenu,qualityMenu)}>{quality}</button>}
         </div>
         <div className="tesplayer-transport">
-          {previous&&onNavigate&&<button className="icon-button" aria-label="Previous episode or video" title={`Previous: ${previous.title}`} onClick={()=>onNavigate(previous)}><SkipBack/></button>}
+          {previous&&onNavigate&&<button className="icon-button" aria-label={item.providerType==='camera'?'Previous camera':'Previous episode or video'} title={`Previous: ${previous.title}`} onClick={()=>onNavigate(previous)}><SkipBack/></button>}
           {!isLive&&<button className="icon-button" aria-label="Back 10 seconds" disabled={!snapshot||busy||failed||end<=start} onClick={()=>skip('left')}><SkipTen/></button>}
           <button className="icon-button tesplayer-play" aria-label={snapshot?.phase === 'playing' ? 'Pause' : 'Play'} disabled={!snapshot || busy || failed} onClick={() => void toggle()}>{snapshot?.phase==='playing'?<Pause/>:<Play/>}</button>
           {!isLive&&<button className="icon-button" aria-label="Forward 10 seconds" disabled={!snapshot||busy||failed||end<=start} onClick={()=>skip('right')}><SkipTen forward/></button>}
-          {next&&onNavigate&&<button className="icon-button" aria-label="Next episode or video" title={`Next: ${next.title}`} onClick={()=>onNavigate(next)}><SkipForward/></button>}
+          {next&&onNavigate&&<button className="icon-button" aria-label={item.providerType==='camera'?'Next camera':'Next episode or video'} title={`Next: ${next.title}`} onClick={()=>onNavigate(next)}><SkipForward/></button>}
         </div>
         <div className="tesplayer-sound">
           <button className="icon-button" aria-label={snapshot?.muted ? 'Unmute' : 'Mute'} disabled={!snapshot} onClick={() => void dispatch({ type: 'set-muted', muted: !snapshot?.muted })}>{snapshot?.muted?<VolumeX/>:<Volume2/>}</button>

@@ -82,6 +82,16 @@ Car mode and the choice of sound tracks work as on the channel itself. The provi
 
 Catch-up needs an Xtream connection. If past programs do not play, `docker exec tesplay node --no-warnings scripts/iptv-service-report.mjs` shows what the provider's archive answers, among other things about the service. It prints neither its address nor your login.
 
+### Home security
+
+The server owner can watch the cameras at home. In **Settings → Home security** give each a title and its rebroadcast address, which begins with `rtsp://` or `rtsps://`. The cameras belong to the profile you enter them in: no other profile and no other account sees them. Once saved, an address is stored encrypted and never shown again, only the host it leads to; leave the field empty to keep it.
+
+Home shows the cameras with a picture that is at most half a minute old when the page opens, and gets new ones every minute while it is in sight and nothing plays. The **Security** page shows them all. The picture comes from the screenshot address, made small for mobile data, or from the stream when a camera has none. Tap a camera to watch it; the buttons beside play lead to the one before and after it. The quality menu offers **Native**, **720p** and **480p**, and begins with your car mode setting.
+
+This needs the transcoder, in the same network as the cameras (see [deployment](deployment.md)). H.264 passes through as it is, unless a smaller size is chosen; H.265 is always converted, to 1080p at most.
+
+With **Scrypted**, open a camera, choose **Streams** and copy the **RTSP Rebroadcast Url**, with the Scrypted server's own address in place of `localhost`. Most cameras have a smaller H.264 stream too: its address saves both data and conversion. Scrypted can also make one itself, under **Synthetic Streams**, and that has a rebroadcast address as well. For the screenshot, Scrypted's Webhook plugin gives an address for `takePicture`; the ones of its Snapshot plugin need a Scrypted login.
+
 ### Subtitles and sponsors on YouTube
 
 **Subtitles** in the player lists a YouTube video's own subtitles and the automatic ones, with the languages you read first. YouTube is asked for a subtitle file only when you choose it, and the video never waits for it. The choice stays on for the next titles, like the subtitle setting in **Settings → Playback**. Live broadcasts have none here, and YouTube's machine translations are not offered: YouTube refuses those to servers.

@@ -1,9 +1,10 @@
 import './home.css';
 import { RefreshButton } from "./components";
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Plus, ArrowUpRight, Cable, Radio, ArrowUp, ArrowDown, Eye, EyeOff, LayoutList } from 'lucide-react';
+import { Check, ChevronRight, Plus, ArrowUpRight, Cable, Radio, ArrowUp, ArrowDown, Eye, EyeOff, LayoutList } from 'lucide-react';
 import { api } from './api';
 import { Busy, Card, Empty, Row, YouTubeLogo, isYouTubeItem } from './components';
+import CameraGrid from './CameraGrid';
 import { services } from './catalog';
 import { itemKey } from './types';
 import type { Connection, Library, MediaItem } from './types';
@@ -14,11 +15,14 @@ import { liveSummary, useFollowedLive } from './followed-live';
 import type { HomeCatalog, HomeResult, HomeShelf } from './home-library';
 import { filterLibraryForYouTubeVisibility, filterYouTubeShelves } from './youtube-visibility';
 const NO_CONNECTIONS: Connection[] = [];
-export default function Home({ cacheIdentity, connections, library: rawLibrary, hideYouTubeShorts = false, signedIn, query, connectionsReady, connectionsError, onReloadConnections, canManage, onOpen, onFavorite, onBrowse, onConnect, onNavigate, homeLayout, onHomeLayout }: {
+const NO_CAMERAS: MediaItem[] = [];
+export default function Home({ cameras = NO_CAMERAS, camerasPaused = false, cacheIdentity, connections, library: rawLibrary, hideYouTubeShorts = false, signedIn, query, connectionsReady, connectionsError, onReloadConnections, canManage, onOpen, onFavorite, onBrowse, onConnect, onNavigate, homeLayout, onHomeLayout }: {
+  /** The owner's cameras at home; their pictures are not renewed while something plays. */
+  cameras?: MediaItem[]; camerasPaused?: boolean;
   cacheIdentity:string; connections: Connection[]; library: Library; hideYouTubeShorts?: boolean; signedIn: boolean; query: string; connectionsReady: boolean; connectionsError: string; onReloadConnections: () => Promise<void>; canManage: boolean;
   onOpen: (item: MediaItem) => void; onFavorite: (item: MediaItem) => void; onDetails: (item: MediaItem) => void;
   onBrowse: (c: Connection, parent?: MediaItem, kind?: string, channel?: {id:string;title:string}, category?:string) => void; onConnect: (type?: string) => void;
-  onNavigate: (view: 'connections' | 'movies' | 'apps' | 'list') => void;
+  onNavigate: (view: 'connections' | 'movies' | 'apps' | 'list' | 'cameras') => void;
   /** The account's saved home arrangement; saving null restores the default. */
   homeLayout?: HomeLayout | null; onHomeLayout?: (layout: HomeLayout | null) => Promise<void>;
 }) {
@@ -91,6 +95,10 @@ export default function Home({ cacheIdentity, connections, library: rawLibrary, 
         </button>}
       </div>
     </section> },
+    ...(cameras.length ? [{ id: 'cameras', title: 'Home security', node: <section className="media-section">
+      <div className="section-heading"><div><h2><button className="row-title" onClick={() => onNavigate('cameras')}>Home security<ChevronRight size={18} /></button></h2></div></div>
+      <CameraGrid row cameras={cameras} paused={camerasPaused} onOpen={onOpen} />
+    </section> }] : []),
     ...liveAccounts.filter(c => followedLive[c.id]?.items.length).map(c => ({ id: `shelf:${c.id}:live`, title: `Live from your subscriptions${liveAccounts.length > 1 ? ` · ${c.name}` : ''}`,
       node: <Row onAir title={`Live from your subscriptions${liveAccounts.length > 1 ? ` · ${c.name}` : ''}`} items={followedLive[c.id].items.slice(0, 12)} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} more={() => onBrowse(c, undefined, 'live')} /> })),
     ...continueGroups.filter(group => group.items.length).map(group => ({ id: group.id, title: group.title, node: <Row presentation="continue" title={group.title} items={group.items.map(p => p.item)} onOpen={onOpen} onFavorite={onFavorite} isSaved={i => favorites.has(itemKey(i))} progress={i => progress.get(itemKey(i))} /> })),
