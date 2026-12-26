@@ -76,7 +76,9 @@ Some providers keep what a channel has shown for a few days. When yours does, Li
 
 A past program has a time line to jump on. The buttons beside play lead to the program before and after it, and the next one follows by itself after the five-second countdown, like an episode. Where you stop is kept: the program is under **Continue watching** until its channel does not keep it any more. A program that is still on can be watched up to about three minutes ago.
 
-Where the guide says nothing about a day, the list offers times instead, one for every hour. Car mode and the choice of sound tracks work as on the channel itself. The provider counts a past program as one stream of your account, like a channel.
+Where the guide says nothing about a day, the list offers times instead, one for every hour. The guide of many providers forgets a program after some hours. TesPlay therefore asks for it once a day, one channel after the other and never while someone is watching, and remembers what was on for a month at most; the days before the first time show times only. `CATALOG_REFRESH_HOURS=0` turns this off as well, and only what you look at is remembered.
+
+Car mode and the choice of sound tracks work as on the channel itself. The provider counts a past program as one stream of your account, like a channel, and some go on counting it for a few minutes after it was closed. TesPlay therefore asks as rarely as it can: a short jump usually plays from what it has read already.
 
 Catch-up needs an Xtream connection. If past programs do not play, `docker exec tesplay node --no-warnings scripts/iptv-service-report.mjs` shows what the provider's archive answers, among other things about the service. It prints neither its address nor your login.
 
