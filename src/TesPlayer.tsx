@@ -186,16 +186,21 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
   const meetSponsor=(state:PlayerSnapshot)=>{
     const met=sponsors.current?.(state.positionSeconds,state.durationSeconds),player=engine.current;
     if(!met||!player)return;
-    const jump=(seconds:number)=>{if(player===engine.current)void player.dispatch({type:'seek',positionSeconds:seconds}).catch(error);};
+    const jump=async(seconds:number)=>{
+      if(player!==engine.current)return;
+      // The engine plays on after a jump if it was playing. After the end of the video it has to be told.
+      const over=player.getSnapshot().phase==='ended';
+      try{await player.dispatch({type:'seek',positionSeconds:seconds});if(over)await player.dispatch({type:'play'});}catch(reason){error(reason);}
+    };
     // The last second is played, so that the video ends as it always does.
-    const past=()=>jump(Math.min(met.end,Math.max(met.start,(state.seekableEndSeconds??state.durationSeconds??Infinity)-1)));
+    const past=()=>void jump(Math.min(met.end,Math.max(met.start,(state.seekableEndSeconds??state.durationSeconds??Infinity)-1)));
     if(met.back){if(!remoteOnly)setNotice({text:'This part is a sponsor',until:Date.now()+6000,action:{label:'Skip it',run:past}});return;}
     const from=Math.max(met.start,state.positionSeconds);
     // The engine is telling where it is: it is not interrupted in that.
     window.setTimeout(()=>{
       if(player!==engine.current||player.getSnapshot().phase!=='playing')return;
       past();
-      setNotice({text:'Skipped a sponsor',until:Date.now()+6000,...(remoteOnly?{}:{action:{label:'Go back',run:()=>jump(from)}})});
+      setNotice({text:'Skipped a sponsor',until:Date.now()+6000,...(remoteOnly?{}:{action:{label:'Go back',run:()=>void jump(from)}})});
     });
   };
   const [scrub, setScrub] = useState<number | null>(null);

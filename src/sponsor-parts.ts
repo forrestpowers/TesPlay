@@ -26,7 +26,8 @@ export function followSponsors(marked: SponsorPart[]) {
   let parts: SponsorPart[] | null = null, before = -1, current: SponsorPart | null = null;
   return (position: number, length: number | null): (SponsorPart & { back: boolean }) | null => {
     parts ??= partsOf(marked, length);
-    const back = position < before;
+    // From the end to the beginning is a new start, and not a wish to see the part.
+    const again = position < 1 && !!length && before > length - 1, back = position < before && !again;
     before = position;
     if (current && position >= current.start - NEAR_SECONDS && position < current.end - NEAR_SECONDS) return null;
     current = parts.find(part => position >= part.start - EARLY_SECONDS && position < part.end - NEAR_SECONDS) ?? null;

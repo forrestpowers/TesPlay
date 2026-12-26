@@ -390,6 +390,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
   private hardRecoveryPosition = 0;
   /** TesPlay patch: a pause that keeps the title open (see holdStill). */
   private still: Still | null = null;
+  /** TesPlay patch: whether the jump under way plays on afterwards; another jump that interrupts it then does so too. */
+  private playsAfterJump = false;
   /** Epoch milliseconds, written as text only when a snapshot is taken. */
   private lastProgressAt: number | null = null;
   private nextInvocationId = 0;
@@ -925,6 +927,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       throw new EngineFault('BAD_REQUEST', 'No media is loaded');
     if (this.still && (await this.moveOn(invocation))) return;
     if (this.state.phase === 'playing') return;
+    if (this.state.phase === 'seeking') this.playsAfterJump = true;
     const operation = invocation.operation;
     if (this.state.phase === 'ended') {
       await this.seek(this.state.seekableStartSeconds ?? 0, true, invocation);
@@ -1192,7 +1195,10 @@ export class CanvasPlayerEngine implements PlayerEngine {
     if (!this.request || !this.session) return;
     const wasPlaying =
       resumeOverride ??
-      (this.state.phase === 'playing' || this.state.phase === 'stalled');
+      (this.state.phase === 'playing' ||
+        this.state.phase === 'stalled' ||
+        (this.state.phase === 'seeking' && this.playsAfterJump));
+    this.playsAfterJump = wasPlaying;
     const from = this.state.positionSeconds;
     let target = this.clampToSeekWindow(positionSeconds);
     // TesPlay patch: said at once, so that a pause that interrupts the jump knows where it was going.

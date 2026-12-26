@@ -142,6 +142,21 @@ test('a pause that interrupts a jump ends where the jump was going', async () =>
   }
 });
 
+test('a jump that interrupts another one plays on if the first would have, and stays paused if not', async () => {
+  const start = (f, type, positionSeconds) => { void f.do(type, { positionSeconds }).catch(() => {}); return wait(20); };
+  for (const [before, during, phase] of [[[], [], 'playing'], [['pause'], [], 'paused'], [[], ['pause'], 'paused'], [['pause'], ['play'], 'playing']]) {
+    const f = await playing(), open = f.player.dependencies.openPipeline;
+    f.player.dependencies.openPipeline = async () => { if (f.slow) await wait(200); return open(); };
+    try {
+      for (const command of before) await f.do(command);
+      f.slow = true; await start(f, 'seek', 40); assert.equal(f.phase(), 'seeking');
+      for (const command of during) await start(f, command);
+      await start(f, 'seek', 60); f.slow = false; await f.do('seek', { positionSeconds: 70 });
+      assert.equal(f.phase(), phase, `${before} | ${during}`); assert.ok(Math.abs(f.place() - 70) < 0.2, `${f.place()}`);
+    } finally { await f.player.destroy(); }
+  }
+});
+
 test('jumping, another setting and closing the player give the sound device back', async () => {
   for (const act of [(f) => f.do('seek', { positionSeconds: 40 }), (f) => f.do('set-av-offset', { signedAvOffsetMs: 80 }), (f) => f.do('stop'), (f) => f.player.destroy()]) {
     const f = await playing(), { operation } = f.player;

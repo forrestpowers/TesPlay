@@ -102,4 +102,9 @@ test('a paid part is skipped when it is reached or jumped into, and left to play
   assert.deepEqual([10, 12, 20, 35].map(position => !!failing(position, 600)), [true, false, false, false], 'a jump that does not get there is not tried without end');
   const first = followSponsors([{ start: 0, end: 15 }]);
   assert.equal(first(0, 600).back, false, 'one at the very beginning');
+  assert.deepEqual([15, 300, 599.8].map(position => first(position, 600)), [null, null, null]);
+  assert.equal(first(0, 600)?.back, false, '"Play again" after the end is a new start');
+  first(300, 600); assert.equal(first(0, 600)?.back, true, 'from the middle it is the viewer\'s wish');
+  const last = followSponsors([{ start: 500, end: 600 }]);
+  assert.deepEqual([499.9, 599, 599.8, 500].map(position => last(position, 600)?.back), [false, undefined, undefined, true], '"Go back" after the end plays it');
 });
