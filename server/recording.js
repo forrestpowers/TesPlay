@@ -37,8 +37,8 @@ export const RECORDING_TIMES = {
 /** The last minutes of a programme take a while to get into the archive. */
 export const RECORDED_LATE = 180;
 /**
- * What was sent and can be joined again. More than half of it is still ahead of the picture, as a player reads about
- * 40 MB ahead: of a broadcast in high definition (5 Mbit/s) the last minute that was seen is here as well.
+ * What was sent and can be joined again. The player gets it no further than half of that ahead of the picture, so that the
+ * other half is what was seen last: about a minute of a broadcast in high definition (5 Mbit/s).
  */
 const KEEP_BYTES = 80 * 1024 * 1024;
 /** A question costs about as much time as reading this. A second one for the same place has to save that many times more. */
@@ -49,6 +49,8 @@ const DRIFT = 90;
 const OVERLAP = 15;
 /** Seconds that a place to join may lie before the one that was asked for, when another one behind it is nearer. */
 const NEAR = 3;
+/** Places to join that lie further apart than this many seconds are too few to go back by. */
+const SPARSE = 10;
 /** To a place that is further on than this many seconds it is never read. */
 const FURTHER = 180;
 /** So close to where a recording has ended too early it is not joined any more: the provider is asked anew. */
@@ -68,9 +70,9 @@ const BROKEN_OFF = "The provider broke off this recording. Try again in a moment
  * answer is `converted` (see car mode) its times say nothing about the recording. An error with `refused` holds the provider's
  * status. `known` keeps what was learned of the recording for the next time it is opened. `opened`, `served` and `broken`
  * follow the provider's stream; `broken` says why it must not be opened again, if there is a reason. `closed` is called when
- * all is over.
+ * all is over. `keep` bytes that were sent stay here, and a player is given it `lead` bytes ahead of the picture.
  */
-export function openRecording({ ask, start, end, from = 0, known = {}, converted = false, wait, keep = KEEP_BYTES, times = RECORDING_TIMES,
+export function openRecording({ ask, start, end, from = 0, known = {}, converted = false, wait, keep = KEEP_BYTES, lead = keep / 2, times = RECORDING_TIMES,
   opened = () => {}, served = () => {}, broken = () => null, closed = () => {} }) {
   const duration = end - start, leaving = new AbortController(), { signal } = leaving, ready = Promise.withResolvers();
   const out = new PassThrough({ highWaterMark: 1024 * 1024 });
@@ -87,7 +89,15 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
   let reaching = null;
   ready.promise.catch(() => {});
   out.on("error", () => {}).on("drain", () => { full = false; });
-  const relay = relayConversion(out, { keep, ...(wait ? { wait } : {}), closed: () => { leaving.abort(); clearTimeout(limit); ready.reject(httpError(410, "This recording was closed.")); closed(); } });
+  /**
+   * Up to where the player may have it by now. The picture is where it began and as much further as time went by, or behind
+   * that. Where there is hardly a place to join, nothing is held back: that would only be in the way.
+   */
+  const upTo = () => {
+    const second = seen.second + (Date.now() - seen.at) / 1000, mark = cutter.marks.findLast(({ seconds }) => seconds <= second);
+    return mark && second - mark.seconds > SPARSE ? Infinity : (mark?.byte ?? 0) + lead;
+  };
+  const relay = relayConversion(out, { keep, upTo, ...(wait ? { wait } : {}), closed: () => { leaving.abort(); clearTimeout(limit); ready.reject(httpError(410, "This recording was closed.")); closed(); } });
   const cutter = createCutter({
     wanted: from,
     locate(time) {

@@ -148,7 +148,7 @@ test('a programme that is still on air is followed to its end', async (t) => {
 });
 
 test('a player that goes a little back or ahead joins what is here', async (t) => {
-  const provider = archive(), recording = open(t, provider, { end: 230, keep: 500_000 });
+  const provider = archive(), recording = open(t, provider, { end: 230, keep: 500_000, lead: Infinity });
   await recording.ready;
   const viewer = player(recording); assert.equal(await viewer.over, 'over');
   const { pictures } = viewer.get();
@@ -159,6 +159,32 @@ test('a player that goes a little back or ahead joins what is here', async (t) =
   }
   assert.equal(recording.near(100), null, 'let go of'); assert.equal(recording.near(400), null); assert.equal(provider.asked.length, 1);
   assert.equal(recording.placeOf(100), 100);
+});
+
+test('a player that takes whatever it gets is given no more than leaves here what was seen last', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  // 141 kB a second: half of what is kept are 8 seconds.
+  const provider = archive({ cast: HEAVY }), recording = open(t, provider, { end: 175, keep: 2_400_000 });
+  await recording.ready;
+  const viewer = player(recording); await until(() => viewer.size() >= 1_200_000, 'the first seconds come at once');
+  await delay(650); assert.ok(viewer.size() < 1_400_000, `${viewer.size()}`);
+  t.mock.timers.tick(60_000); await until(() => viewer.size() > 9.3e6, 'it gets more as time goes by, by itself');
+  await delay(50); assert.ok(viewer.size() < 10.2e6, `${viewer.size()}`);
+  const place = await recording.reach(55); assert.ok(place?.seconds > 52.7 && place.seconds <= 55, `${place?.seconds}`); assert.equal(provider.asked.length, 1);
+  // From there on it is the same again, to the end.
+  const next = player(recording, place.byte); await delay(50); assert.ok(next.size() < 1_400_000, `${next.size()}`);
+  t.mock.timers.tick(200_000); assert.equal(await next.over, 'over');
+  const { pictures, sounds } = next.get(); assert.ok(inOrder(pictures) && inOrder(sounds)); assert.ok(seconds(pictures.at(-1)) >= 173);
+});
+
+test('nothing is held back where there is hardly a place to join', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  // It begins at second 30, and nobody can join before second 60.
+  const provider = archive({ cast: broadcast({ seconds: 90, size: 40, every: 30 }) }), recording = open(t, provider, { end: 58, keep: 400_000 });
+  assert.equal(Math.round((await recording.ready).seconds), 30);
+  const viewer = player(recording); await until(() => viewer.size() >= 200_000, 'it begins');
+  await delay(50); assert.ok(viewer.size() < 300_000, `${viewer.size()}`);
+  t.mock.timers.tick(11_000); assert.equal(await viewer.over, 'over'); assert.ok(seconds(viewer.get().pictures.at(-1)) >= 56);
 });
 
 test('a place a little further on is read up to, and the provider is not asked again', async (t) => {

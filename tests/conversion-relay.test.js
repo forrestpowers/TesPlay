@@ -68,6 +68,15 @@ test('a player that reads on learns so at once, and takes the place of a connect
   assert.ok((await again.take()).equals(bytes.subarray(PIECE)));
 });
 
+test('a player is given no more than it may have by now, and the rest by itself', async (t) => {
+  let most = 6 * PIECE;
+  const { source, relay, ask } = await fixture(t, { upTo: () => most }), bytes = film(20);
+  for (let i = 0; i < 20; i++) source.write(bytes.subarray(i * PIECE, (i + 1) * PIECE)); source.end();
+  const player = await ask(0), start = await player.take(6 * PIECE), rest = player.take();
+  assert.equal(start.length, 6 * PIECE); assert.equal(await Promise.race([rest, delay(600, 'nothing')]), 'nothing'); assert.ok(relay.attached);
+  most = Infinity; assert.ok(Buffer.concat([start, await rest]).equals(bytes));
+});
+
 test('what is no longer here, or not yet, is refused', async (t) => {
   const { source, ask } = await fixture(t, { keep: 3 * PIECE }), bytes = film(20);
   for (let i = 0; i < 20; i++) source.write(bytes.subarray(i * PIECE, (i + 1) * PIECE)); source.end();

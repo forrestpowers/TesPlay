@@ -13,13 +13,16 @@ const AHEAD_BYTES = 2 * 1024 * 1024;
 /** How long it waits for a player that is gone. Meanwhile it holds a connection to the provider. */
 const WAIT_MS = 60_000;
 const BREAK_MS = 500;
+/** How often it looks whether a player that has all it may have by now may have more. */
+const AGAIN_MS = 500;
 
 /**
  * Relays `source`. `attach(from, res)` gives `res` the conversion from byte `from` on, in place of the
  * response before, and says false when that is not possible any more. `end()` ends it, and `closed` is
  * called once it has ended, by itself or not. `read` is called when everything has been read from the source.
+ * `upTo()` gives the byte up to which a player may have it by now: some browsers and proxies take whatever they get.
  */
-export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES, wait = WAIT_MS, read = () => {}, closed = () => {} } = {}) {
+export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES, wait = WAIT_MS, upTo = () => Infinity, read = () => {}, closed = () => {} } = {}) {
   /** What is here: from byte `first` of the conversion up to byte `last`. */
   let chunks = [], first = 0, last = 0;
   /** The player's response, and up to where it was given the conversion. */
@@ -32,16 +35,18 @@ export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES
   };
   const end = () => {
     if (gone) return;
-    gone = true; clearTimeout(timer); chunks = [];
+    gone = true; clearTimeout(timer); clearTimeout(later); chunks = [];
     const open = res; res = null;
     source.destroy(); open?.destroy();
     closed();
   };
   // Nobody has asked for it yet.
-  let timer = setTimeout(end, wait);
+  let timer = setTimeout(end, wait), later = null;
   timer.unref?.();
   const send = () => {
-    while (res && sent < last && !res.writableNeedDrain) { const chunk = at(sent); sent += chunk.length; res.write(chunk); }
+    const most = upTo();
+    while (res && sent < last && sent < most && !res.writableNeedDrain) { const chunk = at(sent); sent += chunk.length; res.write(chunk); }
+    if (res && sent < last && sent >= most) later ??= setTimeout(() => { later = null; send(); }, AGAIN_MS).unref();
     while (chunks.length && first + chunks[0].length <= sent - keep) first += chunks.shift().length;
     if (!over && source.isPaused() && last - sent <= ahead / 2) source.resume();
     if (!res || !over || sent < last) return;
