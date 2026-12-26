@@ -8,7 +8,7 @@ import { validateMediaItem } from '../server/security.js';
 // A clock that is an hour and a half off the full hour of UTC, and one with summer time, in one go each.
 const zone = process.env.TZ;
 const load = async (file) => import('data:text/javascript;base64,' + Buffer.from(ts.transpileModule(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText).toString('base64'));
-const { recordingOf, isRecording, recording, channelOf, pastPrograms, canStartOver, aroundRecording, dayName, whenShown } = await load('catchup.ts');
+const { recordingOf, isRecording, recording, channelOf, pastPrograms, onAt, canStartOver, aroundRecording, dayName, whenShown } = await load('catchup.ts');
 const { carModeChannel } = await load('device-preferences.ts');
 const inZone = (name, run) => { process.env.TZ = name; try { return run(); } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; } };
 
@@ -46,12 +46,32 @@ test('without a guide one can begin at every full hour of this device, and a fil
 test('gaps in a guide are offered by the hour, breaks are not, and what comes next ends them', () => inZone('UTC', () => {
   const guide = [program('A', '15:00', '15:50'), program('After a break', '15:59', '16:30'), program('Late', '21:00', '22:00'), program('Next', '23:30', '23:45')];
   assert.deepEqual(shown(pastPrograms(guide, at('14:00'), at('22:20'))),
-    ['20 15:00-15:50 A', '20 15:59-16:30 After a break', '20 16:30-19:30', '20 17:00-20:00', '20 18:00-21:00', '20 19:00-21:00', '20 20:00-21:00', '20 21:00-22:00 Late', '20 22:00-23:30']);
+    ['20 15:00-15:50 A', '20 15:59-16:30 After a break', '20 16:30-19:00', '20 17:00-20:00', '20 18:00-21:00', '20 19:00-21:00', '20 20:00-21:00', '20 21:00-22:00 Late', '20 22:00-23:30']);
 }));
 
 test('a channel that says the same all day is offered by the hour, under that name', () => inZone('UTC', () => {
   const guide = [program('Friends 24/7', '00:00', at('00:00', 21)), program('Friends 24/7', '00:00', at('00:00', 22), 21)], list = pastPrograms(guide, at('21:30'), at('01:10', 21));
   assert.deepEqual(shown(list), ['20 22:00-00:00 Friends 24/7', '20 23:00-00:00 Friends 24/7', '21 00:00-03:00 Friends 24/7', '21 01:00-04:00 Friends 24/7']);
+}));
+
+test('programs within an entry for the whole day stand among its hours, in the order of time', () => inZone('UTC', () => {
+  const guide = [program('Sports all day', '00:00', at('00:00', 21)), program('Early game', '00:00', '01:30'), program('Game', '13:00', '15:20'), program('Evening game', '18:00', '20:00')], list = pastPrograms(guide, at('00:00') - HOUR, at('16:30'));
+  assert.deepEqual(shown(list).slice(0, 4), ['20 00:00-01:30 Early game', '20 01:30-04:00 Sports all day', '20 02:00-05:00 Sports all day', '20 03:00-06:00 Sports all day']);
+  assert.deepEqual(shown(list).slice(-4), ['20 12:00-13:00 Sports all day', '20 13:00-15:20 Game', '20 15:20-18:00 Sports all day', '20 16:00-18:00 Sports all day']);
+  assert.deepEqual(list.map(({ start }) => start), list.map(({ start }) => start).sort((a, b) => a - b));
+  // What is on is the program, not the entry around it, and the entry again once the program is over.
+  const on = (time) => onAt(pastPrograms(guide, at('00:00') - HOUR, at(time)), at(time))?.title, told = guide.map((entry) => ({ ...entry, start: Date.parse(entry.start), end: Date.parse(entry.end) }));
+  assert.deepEqual(['00:40', '14:00', '16:30', '19:00'].map(on), ['Early game', 'Game', 'Sports all day', 'Evening game']);
+  assert.deepEqual(['00:40', '14:00', '16:30', '19:00'].map((time) => onAt(told, at(time))?.title), ['Early game', 'Game', 'Sports all day', 'Evening game']);
+  assert.equal(onAt(told, at('00:00', 21)), undefined);
+  // An entry that begins later in the day is not told of before.
+  assert.deepEqual(shown(pastPrograms([program('Marathon', '10:00', '20:00')], at('07:30'), at('11:10'))), ['20 08:00-10:00', '20 09:00-10:00', '20 10:00-13:00 Marathon', '20 11:00-14:00 Marathon']);
+}));
+
+test('going on by the hour leaves nothing of the channel out', () => inZone('UTC', () => {
+  const list = pastPrograms([program('Show', '09:30', '10:20')], at('09:00'), at('21:30')), seen = [];
+  for (let past = list.find(({ start }) => start === at('10:20')); past; past = aroundRecording(recording(channel, past), list).next) seen.push(past);
+  assert.deepEqual(shown(seen), ['20 10:20-13:00', '20 13:00-16:00', '20 16:00-19:00', '20 19:00-22:00']);
 }));
 
 const channel = { id: '12', type: 'live', title: 'Seven HD', source: 'My TV', connectionId: 'c1', providerType: 'xtream', poster: '/logo.png', category: 'live:3', categoryLabel: 'Films', catchupDays: 5 };

@@ -191,6 +191,9 @@ export function registerRemoteRoutes(
       throw httpError(400, "Choose a valid playback position.");
     if (command === "mute" && ![0, 1].includes(value))
       throw httpError(400, "Choose whether sound is muted.");
+    const { startOver } = req.body;
+    if (startOver !== undefined && typeof startOver !== "boolean")
+      throw httpError(400, "Choose whether the title starts from the beginning.");
     if (!room.clients.size)
       throw httpError(
         409,
@@ -204,7 +207,7 @@ export function registerRemoteRoutes(
       );
     const event = {
       command,
-      ...(item ? { item } : {}),
+      ...(item ? { item, ...(startOver ? { startOver } : {}) } : {}),
       ...(["seek", "seek-to", "volume", "mute"].includes(command)
         ? { value }
         : {}),
@@ -288,6 +291,7 @@ export function registerRemoteRoutes(
           "id",
           "connectionId",
           "title",
+          "subtitle",
           "type",
           "source",
           "poster",

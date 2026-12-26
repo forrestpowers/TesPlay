@@ -1,6 +1,13 @@
 /* The programs of one channel: what is on, what comes, and by day what the channel has kept. */
 .modal.channel-guide { width: min(640px, calc(100vw - 24px)); }
 .channel-guide .modal-content { padding: 0 24px 24px; }
+/* What a channel has shown comes in later, above what is on now. That stands in the middle from the start and stays there. */
+.modal.channel-guide:is(.whole, .tall) { height: 100dvh; overflow-anchor: none; }
+.whole .channel-guide-past:not(:last-child) { display: flex; flex-direction: column; justify-content: flex-end; min-height: calc(50dvh - 226px); }
+/* The row of days is still to come. */
+.whole .channel-guide-head:not(:has(.channel-guide-days)) + .channel-guide-past:not(:last-child) { min-height: calc(50dvh - 164px); }
+.whole .channel-guide-past:not(:last-child) > .busy { flex: 1; min-height: 60px; }
+.whole .channel-guide-now { min-height: calc(50dvh + 130px); }
 .channel-guide-head { position: sticky; top: 0; z-index: 2; margin: 0 -24px 6px; padding: 20px 24px 12px; background: #1a1a1e; border-bottom: 1px solid #ffffff14; }
 .channel-guide-head .modal-head { margin: 0; }
 .channel-guide-head h2 { overflow-wrap: anywhere; }
@@ -22,6 +29,7 @@ button.guide-entry:hover .guide-entry-play { background: var(--accent); color: #
 button.guide-entry[aria-current=true] .guide-entry-play { background: #f5654530; color: #ff8a70; }
 .guide-entry.unknown strong { color: var(--secondary); font-weight: 450; }
 .guide-entry.later { opacity: .62; }
+.guide-day { padding: 18px 0 8px; font-size: 13px; color: #ff9d86; }
 .guide-on-air { margin: 12px 0; padding: 14px 16px 16px; border: 1px solid #f565453d; border-radius: 12px; background: #f5654512; }
 .channel-guide-list li:has(> .guide-on-air) { border-bottom: 0; }
 .guide-on-air .guide-entry { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 0; }
@@ -40,6 +48,6 @@ button.guide-entry[aria-current=true] .guide-entry-play { background: #f5654530;
   .channel-guide .modal-content { padding: 0 16px 18px; }
   .channel-guide-head { margin: 0 -16px 6px; padding: 14px 16px 10px; }
   .channel-guide-days { margin: 10px -16px 0; padding: 2px 16px 4px; }
+  .guide-on-air-actions .button { flex: 1 1 100%; }
   .guide-entry { grid-template-columns: 66px minmax(0, 1fr) auto; gap: 4px 8px; }
-  .guide-on-air-actions .button { flex: 1 1 auto; }
 }

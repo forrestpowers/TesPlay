@@ -138,7 +138,7 @@ import RemoteConnect from "./RemoteConnect";
 import RemoteNavigation from "./RemoteNavigation";
 import RemoteDrawer from "./RemoteDrawer";
 import type { RemoteTab } from "./RemoteNavigation";
-import type { Auth, Connection, Library, MediaItem, Starred } from "./types";
+import type { Auth, Connection, Library, MediaItem, PlaybackSettings, Starred } from "./types";
 import { itemKey } from "./types";
 import type { RemoteState } from "./remote-state";
 import "./remote.css";
@@ -178,7 +178,7 @@ export default function Remote({
   connections: Connection[];
   library: Library;
   hideYouTubeShorts?: boolean;
-  onOpen: (item: MediaItem) => void;
+  onOpen: (item: MediaItem, settings?: PlaybackSettings) => void;
   onFavorite: (item: MediaItem) => void;
   onStar: (value: Starred) => void;
   onAddQueue: (item: MediaItem) => Promise<unknown>;
@@ -311,8 +311,8 @@ export default function Remote({
       setError(errorMessage(reason));
     }
   }
-  const open = (item: MediaItem) => {
-    onOpen(item);
+  const open = (item: MediaItem, settings?: PlaybackSettings) => {
+    onOpen(item, settings);
     setControlsOpen(true);
   };
   const active = !!state?.item && online;

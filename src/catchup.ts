@@ -47,24 +47,41 @@ export function channelOf(item: MediaItem): MediaItem {
 const nextHour = (at: number) => new Date(at).setMinutes(60, 0, 0);
 /** What can be played of a channel in the order it was shown: from `from` on, up to what is on `now`. */
 export function pastPrograms(guide: GuideProgram[], from: number, now: number): PastProgram[] {
-  const past: PastProgram[] = [];
-  const stretches = (start: number, end: number, about: Pick<PastProgram, 'title' | 'description'>) => {
-    for (let at = start; at <= now && end - at >= GAP; at = nextHour(at + GAP)) if (at >= from) past.push({ ...about, start: at, end: Math.min(at + STRETCH, end) });
-  };
-  // Up to where it is known what was on, and where the program before began.
-  let told = nextHour(from), last = -Infinity, coming = Infinity;
+  const past: PastProgram[] = [], programs: PastProgram[] = [], entries: PastProgram[] = [];
   for (const { title, description, start, end } of guide.map(program => ({ ...program, start: Date.parse(program.start), end: Date.parse(program.end) })).sort((a, b) => a.start - b.start)) {
+    const list = end - start > LONGEST ? entries : programs;
     // Providers sometimes list the same program twice.
-    if (!(end > start) || start < last + 60_000) continue;
-    if (start > now) { coming = start; break; }
-    last = start;
-    if (start - told >= GAP) stretches(told, start, { title: '' });
-    if (end - start > LONGEST) stretches(start, end, { title, description });
-    else if (start >= from) past.push({ title, description, start, end });
-    told = Math.max(told, end);
+    if (end > start && start >= (list.at(-1)?.start ?? -Infinity) + 60_000) list.push({ title, description, start, end });
   }
-  stretches(told, coming, { title: '' });
+  // A stretch ends on the hour, where another one begins to go on with.
+  const stretches = (start: number, end: number, about: Pick<PastProgram, 'title' | 'description'>) => {
+    for (let at = start; at <= now && end - at >= GAP; at = nextHour(at + GAP)) if (at >= from) past.push({ ...about, start: at, end: Math.min(nextHour(at) + STRETCH - HOUR, end) });
+  };
+  /** Where no program is: by the hour, under the name of the long entry that covers it, if one does. */
+  const between = (start: number, end: number) => {
+    if (end - start < GAP) return;
+    for (const entry of entries) {
+      if (entry.end <= start || entry.start >= end) continue;
+      stretches(start, entry.start, { title: '' });
+      stretches(Math.max(start, entry.start), start = Math.min(entry.end, end), { title: entry.title, description: entry.description });
+    }
+    stretches(start, end, { title: '' });
+  };
+  // Up to where it is known what was on.
+  let told = nextHour(from), coming = Infinity;
+  for (const program of programs) {
+    if (program.start > now) { coming = program.start; break; }
+    between(told, program.start);
+    if (program.start >= from) past.push(program);
+    told = Math.max(told, program.end);
+  }
+  between(told, coming);
   return past;
+}
+/** What is on at a time, out of a list in the order of time: a program rather than a long entry around it. */
+export function onAt<T extends Pick<PastProgram, 'start' | 'end'>>(programs: T[], now: number): T | undefined {
+  const on = programs.filter(({ start, end }) => start <= now && now < end);
+  return on.filter(({ start, end }) => end - start <= LONGEST).at(-1) ?? on.at(-1);
 }
 /** Whether enough of a program that is on has been written down for it to be watched from the start. */
 export const canStartOver = ({ start }: Pick<PastProgram, 'start'>, now: number) => now - start >= WRITTEN;

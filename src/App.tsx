@@ -183,7 +183,7 @@ export default function App() {
   const activeLibraryRef=useRef("");
   activeLibraryRef.current=`${auth?.user?.id||""}:${auth?.activeProfileId||""}`;
   /** The channel whose programs are shown. */
-  const [guideOf, setGuideOf] = useState<MediaItem | null>(null);
+  const [guideOf, setGuideOf] = useState<MediaItem | null>(null), [chosenAgain, setChosenAgain] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const signedIn = !!auth?.user && (!rearScreen || auth?.scope!=='remote');
   const [browseCategory,setBrowseCategory]=useState('');
@@ -389,7 +389,7 @@ export default function App() {
       try {
         const command = JSON.parse(e.data);
         if(command.command === "queue-changed") {void loadLibrary().catch(()=>{});return;}
-        if(command.command === "load" && command.item) { setPlayerIdentity(libraryIdentity);setRemoteLoadId(n=>n+1);setPlayerSettings({});askAheadLatest(command.item);setPlayer(command.item);void loadLibrary().catch(()=>{});return;}
+        if(command.command === "load" && command.item) { setPlayerIdentity(libraryIdentity);setRemoteLoadId(n=>n+1);const settings:PlaybackSettings=command.startOver?{startOver:true}:{};setPlayerSettings(settings);askAheadLatest(command.item);beginAnewLatest(command.item,settings);setGuideOf(null);setPlayer(command.item);void loadLibrary().catch(()=>{});return;}
         window.dispatchEvent(
           new CustomEvent("aperture:remote", { detail: command }),
         );
@@ -506,7 +506,7 @@ export default function App() {
   );
   useEffect(()=>{setControllerRoom("");setRoomId("");setScreenPaired(false);},[auth?.user?.id,auth?.activeProfileId]);
   // The same functions on every render, so the cards on a page are not all drawn again with it.
-  const askAheadLatest = useStableCallback(askAhead);
+  const askAheadLatest = useStableCallback(askAhead), beginAnewLatest = useStableCallback(beginAnew);
   const openItem = useStableCallback(open), inspectItem = useStableCallback(inspect);
   const cardActions = useMemo(() => ({ onDetails: inspectItem, onPlay: openItem }), [inspectItem, openItem]);
   function inspect(item:MediaItem) {seriesOpenRequest.current?.abort();setDetails(item);}
@@ -517,6 +517,11 @@ export default function App() {
     if(nextPlayTurn(player?playTurn:'closed',true,auth?.greeting)==='greeting')return;
     const carMode=effectiveCarMode(carModeChannel(item),preferencesReady?preferences.carMode:undefined);
     askLive(item,{...settings,...(carMode?{carMode}:{})});
+  }
+  /** The player goes on with the title it has. Chosen to begin at 0:00, or when it is over or has failed, that title is opened again. */
+  function beginAnew(item: MediaItem, settings:PlaybackSettings) {
+    const said=remoteSnapshot.current;
+    if(player&&itemKey(player)===itemKey(item)&&(settings.startOver||said?.key===itemKey(item)&&['ended','error'].includes(said.state.phase)))setChosenAgain(n=>n+1);
   }
   function open(item: MediaItem, settings:PlaybackSettings = {}) {
     seriesOpenRequest.current?.abort();
@@ -544,12 +549,13 @@ export default function App() {
       return;
     }
     if(activeRemoteRoom) {
-      void api('/remote/command',{roomId:activeRemoteRoom,command:'load',item}).then(()=>showToast(`Opening ${item.title} on your paired screen.`)).catch(e=>showToast(errorMessage(e)));return;
+      void api('/remote/command',{roomId:activeRemoteRoom,command:'load',item,...(settings.startOver?{startOver:true}:{})}).then(()=>showToast(`Opening ${item.title} on your paired screen.`)).catch(e=>showToast(errorMessage(e)));return;
     }
     if(remoteMode){showToast("Connect a screen before choosing a title.");return;}
     askAhead(item,settings);
     if(!rearScreen)beginPlaybackGesture();
     setPlayerIdentity(libraryIdentity);
+    beginAnew(item,settings);
     setPlayerSettings(settings);
     setPlayer(item);
   }
@@ -595,7 +601,7 @@ export default function App() {
   const programs=useProgramsAround(signedIn?player:null);
   const playerView=player&&!held&&<Suspense fallback={rearScreen?<div className="rear-opening-player"><Busy label="Opening player"/></div>:<Busy label="Opening player"/>}>
     <Player key={rearScreen?`${playerProfileId}:remote:${remoteLoadId}`:playerProfileId||"player"}
-      item={player} remoteOnly={rearScreen} settings={playerSettings}
+      item={player} chosen={chosenAgain} remoteOnly={rearScreen} settings={playerSettings}
       episodes={seriesEpisodes} episodesLoading={episodesLoading} episodesError={episodesError}
       previous={preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.previous : previousEpisode ?? programs.previous) : undefined}
       resume={(()=>{const saved=rawLibrary.progress.find(p=>itemKey(p.item)===itemKey(player));return saved&&saved.duration>0&&saved.seconds/saved.duration<.97?saved.seconds:0;})()}
@@ -958,7 +964,7 @@ export default function App() {
           </form>
         </Modal>
       )}
-      {guideOf && <Suspense fallback={<Modal title={guideOf.title} onClose={()=>setGuideOf(null)}><Busy label="Loading programs"/></Modal>}><ChannelGuide key={itemKey(guideOf)} channel={guideOf} playing={player} onClose={()=>setGuideOf(null)} onOpen={item=>{setGuideOf(null);open(item);}}/></Suspense>}
+      {guideOf && <Suspense fallback={<Modal title={guideOf.title} onClose={()=>setGuideOf(null)}><Busy label="Loading programs"/></Modal>}><ChannelGuide key={itemKey(guideOf)} channel={guideOf} playing={player} onClose={()=>setGuideOf(null)} onOpen={(item,settings)=>{setGuideOf(null);open(item,settings);}}/></Suspense>}
       {greetingView}
     </div></MediaDetailsContext.Provider>
   );

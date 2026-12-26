@@ -52,7 +52,8 @@ export default function IptvBundleBrowser({ connections: allConnections, library
   useEffect(() => {
     const controller = new AbortController(); setBusy(true); setErrors([]); setResults({});
     const force = refresh !== lastRefresh.current; lastRefresh.current = refresh;
-    const available = allConnections.filter(c => supportsIptvKind(c,kind) && (!category || category.sources.some(s => s.connectionId === c.id)));
+    // Only Xtream services keep what their channels have shown.
+    const available = allConnections.filter(c => supportsIptvKind(c,kind) && (!catchup || c.type === 'xtream') && (!category || category.sources.some(s => s.connectionId === c.id)));
     const requests = available.map(async c => {
       const selected = category?.sources.filter(s => s.connectionId === c.id);
       const batches = await Promise.all((selected?.length ? selected : [undefined]).map(source => {
@@ -98,7 +99,7 @@ export default function IptvBundleBrowser({ connections: allConnections, library
           <button type="button" aria-pressed={guide} onClick={() => chooseGuide(true)} title="Guide"><CalendarClock size={16} aria-hidden="true"/><span>Guide</span></button>
         </div>}</div>
       {errors.map(error => <div className="form-error" role="alert" key={error}>{error}</div>)}
-      {items.length > 0 && (kind === 'live' && guide ? <LiveGuide items={items} onOpen={open} onGuide={onGuide}/> : renderItems(items,open,catchup))}{busy && <Busy label="Loading your IPTV bundle…"/>}
+      {items.length > 0 && (kind === 'live' && guide ? <LiveGuide items={items} onOpen={onOpen} onGuide={onGuide}/> : renderItems(items,open,catchup))}{busy && <Busy label="Loading your IPTV bundle…"/>}
       {!busy && !items.length && !errors.length && <Empty title="No titles in this selection" action={<button className="button ghost" onClick={onConnect}>IPTV settings<ArrowRight size={16}/></button>}>Choose categories using the filter icon next to your IPTV connection’s edit button.</Empty>}
       {(page > 1 || Object.values(results).some(r => r.hasMore)) && <div className="pagination"><button className="button ghost" disabled={page === 1 || busy} onClick={() => setPage(value => value - 1)}>Previous</button><span>Page {page}</span><button className="button ghost" disabled={busy || !Object.values(results).some(r => r.hasMore)} onClick={() => setPage(value => value + 1)}>Next<ArrowRight size={16}/></button></div>}
     </div>

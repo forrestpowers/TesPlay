@@ -29,6 +29,7 @@ const LOOK_MS = 1500, OFTEN_LOOKS = 600, LOOK_SELDOM_MS = 30_000, LOOKS = 800;
 const WELL_AGAIN_MS = 60_000;
 export default function Player({
   item,
+  chosen = 0,
   resume = 0,
   onClose,
   onProgress,
@@ -47,6 +48,8 @@ export default function Player({
   remoteOnly = false,
 }: {
   item: MediaItem;
+  /** Counts how often the title that is in the player already was chosen to begin anew. */
+  chosen?: number;
   resume?: number;
   autoPlayNext?: boolean;
   /** The account's car mode default for live channels; a choice made in the player overrides it per channel. */
@@ -68,7 +71,8 @@ export default function Player({
   onNext?: (item: MediaItem) => void;
 }) {
   // An answer belongs to the title it was asked for. With another one chosen, the old stream must not be opened once more.
-  const itemId = `${item.connectionId || item.source}:${item.type}:${item.id}`;
+  // The same goes for a title that begins anew.
+  const itemId = `${item.connectionId || item.source}:${item.type}:${item.id}:${chosen}`;
   const [answer, setAnswer] = useState<{ item: string; playback: Playback } | null>(null),
     playback = answer?.item === itemId ? answer.playback : null,
     setPlayback = (value: Playback | null) => setAnswer(value && { item: itemId, playback: value });
@@ -165,7 +169,7 @@ export default function Player({
     const d = dialog.current!;
     return retainPlayerDialog(d);
   }, []);
-  useEffect(()=>{resumeRef.current=settings.startOver?0:resume;resumeLoaded.current=false;},[item.id,item.connectionId,item.type,settings.startOver]);
+  useEffect(()=>{resumeRef.current=settings.startOver?0:resume;resumeLoaded.current=false;},[itemId]);
   useEffect(() => {
     const controller = new AbortController();
     let dead = false;
@@ -197,7 +201,7 @@ export default function Player({
     return () => { dead = true; controller.abort(); };
     // Progress updates must not restart the stream.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id, item.connectionId, item.playbackUrl, resolveAttempt, settings.audioTrackId, settings.qualityId, settings.subtitleTrackId]);
+  }, [item.id, item.connectionId, item.playbackUrl, chosen, resolveAttempt, settings.audioTrackId, settings.qualityId, settings.subtitleTrackId]);
   // What was playing comes back by itself once the connection does: a channel as it is by then, a film where it stopped.
   // "Try again" stays there for the impatient.
   const played = useRef<{ item: string; at: number; retries: number; failedAt?: number } | null>(null);
