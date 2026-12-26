@@ -38,7 +38,7 @@ async function mount(item = { id: 'fixture', type: 'video', title: 'Playback reg
   const modules = {
     react: hooks,
     'react/jsx-runtime': require('react/jsx-runtime'),
-    'lucide-react': { X: 'icon', LoaderCircle: 'icon', SkipForward: 'icon', MonitorPlay: 'icon', CalendarClock: 'icon' },
+    'lucide-react': { Bookmark: 'icon', CalendarClock: 'icon', ChevronLeft: 'icon', LoaderCircle: 'icon', Maximize: 'icon', Minimize: 'icon', SkipForward: 'icon' },
     './catchup': catchup,
     './playback-audio': { getPlaybackAudio() {} },
     './retain-player-dialog': { retainPlayerDialog: () => () => {} },
@@ -51,6 +51,7 @@ async function mount(item = { id: 'fixture', type: 'video', title: 'Playback reg
     './dolby-decoder': { decodesDolby: () => false },
     './film-beginnings': { convertFrom: () => undefined },
     './TesPlayer': { default: TesPlayerStub },
+    './useProgramNow': { default: () => null },
     './EpisodeSelector': { default: () => null },
     './remote-state': { idleRemotePlayback: {} },
     './device-preferences': { effectiveCarMode: () => null, writeCarModeOverride() {}, clearCarMode() {}, carModePlays() {}, leaveFailedCarMode() {}, carModeChannel: item => `${item.connectionId || ''}:${item.type}:${item.id}` },

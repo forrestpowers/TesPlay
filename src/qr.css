@@ -191,12 +191,4 @@
   .auth-phone .auth-main {
     padding-top: 8px;
   }
-  .player-footer.has-next {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 16px;
-  }
-  .player-footer.has-next > span:nth-child(2) {
-    display: block;
-  }
 }

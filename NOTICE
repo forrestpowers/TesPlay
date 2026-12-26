@@ -8,4 +8,4 @@ This grant includes the owner-authored TesPlayer engine and contracts bundled
 in vendor/tesplayer. Their package metadata records the original upstream
 snapshot; the license grant for the copy distributed here is in LICENSE.
 Third-party code, fonts and dependencies retain their own licenses. See
-docs/credits.md, public/licenses/ and vendor/sutro/LICENSE.
+docs/credits.md and public/licenses/.

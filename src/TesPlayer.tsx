@@ -2,7 +2,9 @@ import { remotePlayback, type RemotePlayback } from './remote-state';
 import {playbackBufferLimits} from './playback-buffer-limits';
 import { api, arrival, clearMediaError, errorMessage, recentMediaError } from './api';
 import { isRecording } from './catchup';
-import SutroIcon from "./SutroIcon";
+import { ClosedCaptions, SkipTen } from "./PlayerIcons";
+import type { ProgramNow } from "./useProgramNow";
+import { clockTime } from "./live-guide";
 import LiveIndicator from "./LiveIndicator";
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import PlaybackStats from './PlaybackStats';
@@ -12,7 +14,7 @@ import { playerViewChanged } from './player-view';
 import { createPlaybackHealth, cutOff, largerSize, smallerSize, type HealthVerdict } from './playback-health';
 import { conversionEnd, mayFollow } from './conversion-end';
 import { followSponsors, type SponsorPart } from './sponsor-parts';
-import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Captions, Languages, SkipBack, SkipForward } from 'lucide-react';
+import { LoaderCircle, Radio, ChevronRight, ChevronLeft, Languages, Pause, Play, Settings, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react';
 import { createTesPlayerEngine, probeMediaCapabilities } from '@canvas-stream-player/player';
 import { DEFAULT_PLAYER_POLICY } from '@canvas-stream-player/contracts';
 import type { PlayerEngine, PlayerSnapshot, PlayerCommand } from '@canvas-stream-player/contracts';
@@ -60,7 +62,7 @@ const sizeLabel = (size: Pick<YouTubeQuality, 'fps'> & { height: number | null }
  * parts of a YouTube video, with what the viewer wanted of them (see sponsor-parts.ts).
  */
 export type Kept = { item: string; volume: number; muted: boolean; audioTrackId: string | null; endedAt: number | null; /** Absent until the viewer chooses, null for none. */ subtitleTrackId?: string | null; sponsors?: ReturnType<typeof followSponsors> | null };
-export default function TesPlayer({ playback, item, resume, kept, skipSponsors = false, fullscreen = false, immersive = false, onFullscreen, onRetry, onVodSeek, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, remoteOnly = false }: {
+export default function TesPlayer({ playback, item, resume, kept, skipSponsors = false, fullscreen = false, immersive = false, onFullscreen, onRetry, onVodSeek, getAudioContext, autoStart, onProgress, onEnded, onPlaying, onError, onRemoteState, previous, next, onNavigate, program = null, remoteOnly = false }: {
   playback: Playback; item: MediaItem; resume: number; kept: RefObject<Kept | null>; skipSponsors?: boolean; onRetry:(again?:boolean)=>void;
   /** Full screen belongs to the page around the player; `immersive` is the page's own, for browsers without it. */
   fullscreen?: boolean; immersive?: boolean; onFullscreen: () => void;
@@ -70,6 +72,8 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
   onRemoteState?: (state:RemotePlayback)=>void;
   remoteOnly?: boolean;
   previous?:MediaItem; next?:MediaItem; onNavigate?:(item:MediaItem)=>void;
+  /** What is on the channel that plays, where its guide says so. */
+  program?: ProgramNow | null;
   onProgress: (seconds: number, duration: number, state?:"playing"|"paused"|"stopped") => void; onEnded: () => void; onPlaying: () => void; /** `broke`: the connection broke before the first picture. The page answers whether it opens the title again already. */ onError: (message: string, taken?: boolean, broke?: boolean) => boolean | void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -99,11 +103,11 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
   /** What a channel showed earlier. Of its picture and sound the same is known as of the channel's. */
   const recorded = isRecording(item);
   // Live channels restart at the live edge; anything else carries on from where it is.
-  const chooseCarMode = (height: CarModeHeight | null) => { if (height === carModeHeight) return; writeCarModeOverride(carModeChannel(item), height ?? 'off'); setSettings(false); if (item.type === 'live') freshRetry.current(); else vodSeek.current?.(range(now()).position); };
+  const chooseCarMode = (height: CarModeHeight | null) => { if (height === carModeHeight) return; writeCarModeOverride(carModeChannel(item), height ?? 'off'); setQualityMenu(false); if (item.type === 'live') freshRetry.current(); else vodSeek.current?.(range(now()).position); };
   // YouTube picture sizes, served straight from YouTube: the choice is kept on this screen for
   // later videos, and this one reopens at the same place (a live broadcast at its live edge).
   const youtubeSizes = playback.provider === 'youtube' ? playback.youtubeQualities || [] : [];
-  const chooseYouTubeHeight = (height: number | null) => { if (height === (playback.youtubeHeight ?? null) && !(height === null && playback.youtubeAutoHeight)) return; writeYouTubeAutoHeight(null); writeYouTubeHeight(height); setSettings(false); freshRetry.current(); };
+  const chooseYouTubeHeight = (height: number | null) => { if (height === (playback.youtubeHeight ?? null) && !(height === null && playback.youtubeAutoHeight)) return; writeYouTubeAutoHeight(null); writeYouTubeHeight(height); setQualityMenu(false); freshRetry.current(); };
   // The engine takes the frame rate when it is made, and a media link belongs to one engine: this title opens again as well.
   const chooseHalfFrameRate = () => { const value = !halfFrameRate; writeDevicePreference(HALF_FRAME_RATE_KEY, value); setHalfFrameRate(value); setSettings(false); if (isLive) freshRetry.current(); else vodSeek.current?.(range(now()).position); };
   // A stream that keeps stalling or dropping frames moves to a lighter one on its own: a smaller
@@ -216,10 +220,20 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
     observer.observe(bar);
     return () => observer.disconnect();
   }, [remoteOnly]);
-  const [settings,setSettings]=useState(false);
+  const [settings,setSettings]=useState(false),[qualityMenu,setQualityMenu]=useState(false);
   const [controlsVisible,setControlsVisible]=useState(true),[seekFeedback,setSeekFeedback]=useState<{side:'left'|'right';seconds:number;key:number}|null>(null);
-  const hideTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),feedbackTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),lastTap=useRef<{time:number;side:string}>({time:0,side:''}),lastTouchSeek=useRef(0);
+  const hideTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),tapTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),feedbackTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),lastTap=useRef<{time:number;side:string}>({time:0,side:''}),lastTouchSeek=useRef(0);
   const reveal=()=>{if(!seekBarShown.current&&latest.current)draw(latest.current);setControlsVisible(true);clearTimeout(hideTimer.current);hideTimer.current=setTimeout(()=>setControlsVisible(false),2500);};
+  // The keys work from the start, unless a button is in use already.
+  useEffect(()=>{if(!remoteOnly&&(!document.activeElement||document.activeElement.matches('body,dialog')))surface.current?.focus({preventScroll:true});},[remoteOnly]);
+  // The title above the picture is the page's own, and in full screen comes and goes with the controls: using it keeps them.
+  const revealed=useRef(reveal);revealed.current=reveal;
+  useEffect(()=>{
+    const header=surface.current?.closest('.player-shell')?.querySelector('.player-header'),used=()=>revealed.current();
+    if(!header||remoteOnly)return;
+    header.addEventListener('pointermove',used);header.addEventListener('focusin',used);
+    return()=>{header.removeEventListener('pointermove',used);header.removeEventListener('focusin',used);};
+  },[remoteOnly]);
   useEffect(()=>()=>{clearTimeout(hideTimer.current);clearTimeout(feedbackTimer.current);},[]);
   useEffect(()=>{registerAacMainRelabelDecoder();registerDolbyDecoder();},[]);
   useEffect(()=>{if(snapshot?.phase==='playing')reveal();},[snapshot?.phase]);
@@ -504,6 +518,9 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
   };
   const tap=(side:'left'|'right',pointerType:string)=>{
     reveal();if(pointerType==='mouse')return;
+    // The browser makes a click of this tap in a moment. It must not press the button that has just appeared there.
+    const shell=surface.current?.closest('.player-shell');shell?.toggleAttribute('data-tapped',true);
+    clearTimeout(tapTimer.current);tapTimer.current=setTimeout(()=>shell?.removeAttribute('data-tapped'),350);
     const now=performance.now();if(lastTap.current.side===side && now-lastTap.current.time<350){lastTouchSeek.current=now;skip(side);lastTap.current={time:0,side:''};}else lastTap.current={time:now,side};
   };
   const chooseSubtitle=async(trackId:string|null)=>{
@@ -515,12 +532,14 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
     const value={subtitleLanguage:track?.language||subtitlePreferences.current.subtitleLanguage,subtitlesEnabled:!!trackId};
     try{subtitlePreferences.current=await api<PlayerPreferences>('/player/preferences',value,'PATCH');}catch{subtitlePreferences.current={...subtitlePreferences.current,...value};}
   };
-  const subtitleToggle=()=>{setSubtitleMenu(open=>!open);setAudioMenu(false);setSettings(false);};
+  /** One menu at a time: opens it, or closes it when it is the one that is open. */
+  const menu=(set:typeof setSettings,open:boolean)=>{for(const other of [setSettings,setSubtitleMenu,setAudioMenu,setQualityMenu])other(other===set&&!open);};
+  const quality=youtubeSizes.length?(playback.youtubeHeight?sizeLabel(youtubeSizes.find(size=>size.height===playback.youtubeHeight)??{height:playback.youtubeHeight,fps:0}):playback.youtubePicture?.height?sizeLabel(playback.youtubePicture):'Auto'):playback.carMode||carModeHeight?(carModeHeight?`${carModeHeight}p`:'Native'):null;
   const audioUnlockRequired = !!snapshot && snapshot.audioTracks.length > 0 && !snapshot.audioUnlocked;
-  const showControls=controlsVisible || snapshot?.phase!=='playing' || audioUnlockRequired || busy || settings || subtitleMenu || audioMenu;
+  const showControls=controlsVisible || snapshot?.phase!=='playing' || audioUnlockRequired || busy || settings || subtitleMenu || audioMenu || qualityMenu;
   seekBarShown.current=showControls&&!remoteOnly;
   const captions = snapshot?.activeSubtitleCues || [];
-  return <div ref={surface} className={`tesplayer sutro-player ${!remoteOnly&&showControls?'controls-visible':''}`} aria-label="TesPlayer" onPointerMove={remoteOnly?undefined:reveal} onKeyDownCapture={event=>{if(remoteOnly)return;reveal();if(event.key==='Escape' && immersive){event.preventDefault();event.stopPropagation();onFullscreen();}}} onKeyDown={(event) => {
+  return <div ref={surface} className={`tesplayer ${!remoteOnly&&showControls?'controls-visible':''}`} aria-label="TesPlayer" onPointerMove={remoteOnly?undefined:reveal} onKeyDownCapture={event=>{if(remoteOnly)return;reveal();if(event.key==='Escape' && immersive){event.preventDefault();event.stopPropagation();onFullscreen();}}} onKeyDown={(event) => {
     if(remoteOnly)return;
     if (!(event.target instanceof HTMLElement) || event.target.closest('input, select, button')) return;
     if(event.key.toLowerCase()==='f'){event.preventDefault();toggleFullscreen();}
@@ -538,8 +557,8 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
       {remoteOnly ? ((busy || starved || audioUnlockRequired || failed || snapshot?.phase==='paused')&&<div className="tesplayer-overlay">
         {busy||starved?<LoaderCircle className="spin" size={32}/>:audioUnlockRequired?<button className="button primary" onClick={()=>void toggle()}>Enable sound</button>:null}
         <span role="status">{busy?message:starved?'Waiting for the connection':audioUnlockRequired?'Tap once to enable picture and sound. Then use your phone.':failed?'Choose another title on your phone.':'Paused · Use your phone to resume.'}</span>
-      </div>) : (busy || starved || snapshot?.phase !== 'playing' || showControls) && <div className="tesplayer-overlay">
-        {busy || starved ? <LoaderCircle className="spin" size={32} /> : failed ? <><button className="button primary" onClick={() => { reportError.current('');clearMediaError();retries.current=0;freshRetry.current(); }}>Try again</button>{playback.compatibility === 'video' && <button className="button ghost" onClick={() => { reportError.current('');clearMediaError();retries.current=0;writeCarModeOverride(carModeChannel(item),'off');freshRetry.current(); }}>Play native</button>}</> : audioUnlockRequired ? <button className="button primary" onClick={() => {reveal();void toggle();}}>Enable playback on this screen</button> : <button className="tesplayer-big-play" onClick={() => {reveal();void toggle();}} aria-label={snapshot?.phase === 'playing' ? 'Pause video' : snapshot?.phase === 'ended' ? 'Play again' : 'Play video'}><SutroIcon name={snapshot?.phase==='playing'?'pause':'play'}/></button>}
+      </div>) : (busy || starved || snapshot?.phase !== 'playing' || audioUnlockRequired) && <div className="tesplayer-overlay">
+        {busy || starved ? <LoaderCircle className="spin" size={32} /> : failed ? <><button className="button primary" onClick={() => { reportError.current('');clearMediaError();retries.current=0;freshRetry.current(); }}>Try again</button>{playback.compatibility === 'video' && <button className="button ghost" onClick={() => { reportError.current('');clearMediaError();retries.current=0;writeCarModeOverride(carModeChannel(item),'off');freshRetry.current(); }}>Play native</button>}</> : audioUnlockRequired ? <button className="button primary" onClick={() => {reveal();void toggle();}}>Enable playback on this screen</button> : <button className="tesplayer-big-play" onClick={() => {reveal();void toggle();}} aria-label={snapshot?.phase === 'ended' ? 'Play again' : 'Play video'}><Play/></button>}
         {(snapshot?.phase!=='playing' || audioUnlockRequired || starved)&&<span role="status">{audioUnlockRequired ? 'Your phone is ready. Tap once here to start picture and sound.' : starved && !busy ? 'Waiting for the connection' : message}</span>}
       </div>}
       {showStats && <PlaybackStats getSnapshot={getEngineSnapshot} deviceRefuses={deviceRefuses} />}
@@ -547,43 +566,50 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
       {captions.length > 0 && (captionChannel(snapshot?.selectedSubtitleTrackId)
         ? <div className="tesplayer-captions closed-captions" aria-live="off">{captionRows(captions[captions.length-1].text).map((row, index) => <span key={index} style={{marginLeft:`${row.indent}ch`}}>{row.text}</span>)}</div>
         : <div className="tesplayer-captions" aria-live="off">{captions.map((cue, index) => <span key={`${cue.id}-${index}`}>{cue.text}</span>)}</div>)}
+    </div>
     {!remoteOnly&&<div ref={controls} className="tesplayer-controls" onFocusCapture={reveal}>
       <div className="tesplayer-timeline">
-        {isLive ? <LiveIndicator playing={snapshot?.phase === 'playing'} /> : <>
+        {isLive ? <>
+          <LiveIndicator playing={snapshot?.phase === 'playing'} />
+          {program && <><span>{clockTime(program.start)}</span><div className="tesplayer-program" role="progressbar" aria-label={`${program.title}, on now`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(program.progress*100)}><i style={{width:`${program.progress*100}%`}}/></div><span>{clockTime(program.end)}</span></>}
+        </> : <>
+          <span>{time(scrub ?? position)}</span>
           <input aria-label="Seek playback" type="range" min={start} max={Math.max(start, end)} step="0.1" value={scrub ?? Math.min(end, position)} disabled={!snapshot || end <= start || busy} onChange={(e) => setScrub(Number(e.target.value))} onPointerUp={(e) => seek(Number(e.currentTarget.value))} onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) seek(Number(e.currentTarget.value)); }} style={{ '--progress': `${end > start ? ((scrub ?? position) - start) / (end - start) * 100 : 0}%` } as React.CSSProperties} />
-          <span>{`${time(scrub ?? position)} / ${time(view?.durationSeconds || 0)}`}</span>
+          <span>{time(view?.durationSeconds || 0)}</span>
         </>}
       </div>
       <div className="tesplayer-toolbar">
-        <div className="tesplayer-primary-controls">
-          <button className="icon-button" aria-label="Previous episode or video" title={previous?`Previous: ${previous.title}`:'No previous item'} disabled={!previous||!onNavigate} onClick={()=>{if(previous)onNavigate?.(previous);}}><SkipBack size={22}/></button>
-          <button className="icon-button tesplayer-play" aria-label={snapshot?.phase === 'playing' ? 'Pause' : 'Play'} disabled={!snapshot || busy || failed} onClick={() => void toggle()}><SutroIcon name={snapshot?.phase==='playing'?'pause':'play'}/></button>
-          <button className="icon-button" aria-label="Next episode or video" title={next?`Next: ${next.title}`:'No next item'} disabled={!next||!onNavigate} onClick={()=>{if(next)onNavigate?.(next);}}><SkipForward size={22}/></button>
-          <button className="icon-button" aria-label={snapshot?.muted ? 'Unmute' : 'Mute'} disabled={!snapshot} onClick={() => void dispatch({ type: 'set-muted', muted: !snapshot?.muted })}><SutroIcon name={snapshot?.muted?'muted':'sound'}/></button>
-          <input className="tesplayer-volume" aria-label="Volume" type="range" min="0" max="1" step="0.05" value={snapshot?.volume ?? 1} disabled={!snapshot} onChange={(e) => void dispatch({ type: 'set-volume', volume: Number(e.target.value) })} />
+        <div className="tesplayer-choices">
+          <button className={`icon-button ${snapshot?.selectedSubtitleTrackId?'active':''}`} aria-label="Choose subtitles" aria-expanded={subtitleMenu} disabled={!snapshot} onClick={()=>menu(setSubtitleMenu,subtitleMenu)}><ClosedCaptions/></button>
+          {(snapshot?.audioTracks.length||0)>1&&<button className="icon-button" aria-label="Choose audio track" aria-expanded={audioMenu} onClick={()=>menu(setAudioMenu,audioMenu)}><Languages/></button>}
+          {quality&&<button className="icon-button tesplayer-quality" aria-label={`Picture quality: ${quality}`} aria-expanded={qualityMenu} onClick={()=>menu(setQualityMenu,qualityMenu)}>{quality}</button>}
         </div>
-        <div className="tesplayer-secondary-controls">
-          <button className={`icon-button ${snapshot?.selectedSubtitleTrackId?'active':''}`} aria-label="Choose subtitles" aria-expanded={subtitleMenu} disabled={!snapshot} onClick={subtitleToggle}><Captions size={22}/></button>
-          <button className={`icon-button ${audioMenu?'active':''}`} aria-label="Choose audio track" aria-expanded={audioMenu} disabled={!snapshot} onClick={()=>{setAudioMenu(open=>!open);setSubtitleMenu(false);setSettings(false);}}><Languages size={22}/></button>
-          <button className="icon-button" aria-label="Player settings" aria-expanded={settings} onClick={()=>{setSettings(value=>!value);setSubtitleMenu(false);setAudioMenu(false);}}><SutroIcon name="settings"/></button>
-          <button className="icon-button" aria-label={fullscreen?'Exit fullscreen':'Fullscreen video'} aria-pressed={fullscreen} onClick={toggleFullscreen}><SutroIcon name={fullscreen?'exitFullscreen':'fullscreen'}/></button>
+        <div className="tesplayer-transport">
+          {previous&&onNavigate&&<button className="icon-button" aria-label="Previous episode or video" title={`Previous: ${previous.title}`} onClick={()=>onNavigate(previous)}><SkipBack/></button>}
+          {!isLive&&<button className="icon-button" aria-label="Back 10 seconds" disabled={!snapshot||busy||failed||end<=start} onClick={()=>skip('left')}><SkipTen/></button>}
+          <button className="icon-button tesplayer-play" aria-label={snapshot?.phase === 'playing' ? 'Pause' : 'Play'} disabled={!snapshot || busy || failed} onClick={() => void toggle()}>{snapshot?.phase==='playing'?<Pause/>:<Play/>}</button>
+          {!isLive&&<button className="icon-button" aria-label="Forward 10 seconds" disabled={!snapshot||busy||failed||end<=start} onClick={()=>skip('right')}><SkipTen forward/></button>}
+          {next&&onNavigate&&<button className="icon-button" aria-label="Next episode or video" title={`Next: ${next.title}`} onClick={()=>onNavigate(next)}><SkipForward/></button>}
+        </div>
+        <div className="tesplayer-sound">
+          <button className="icon-button" aria-label={snapshot?.muted ? 'Unmute' : 'Mute'} disabled={!snapshot} onClick={() => void dispatch({ type: 'set-muted', muted: !snapshot?.muted })}>{snapshot?.muted?<VolumeX/>:<Volume2/>}</button>
+          <input className="tesplayer-volume" aria-label="Volume" type="range" min="0" max="1" step="0.05" value={snapshot?.volume ?? 1} disabled={!snapshot} onChange={(e) => void dispatch({ type: 'set-volume', volume: Number(e.target.value) })} style={{ '--progress': `${(snapshot?.volume ?? 1) * 100}%` } as React.CSSProperties} />
+          <button className="icon-button" aria-label="Player settings" aria-expanded={settings} onClick={()=>menu(setSettings,settings)}><Settings/></button>
         </div>
       </div>
-      <div className="tesplayer-meta"><span><i /> TESPLAYER</span><span>{snapshot?.phase === 'playing' ? 'Playing' : snapshot?.phase === 'paused' ? 'Paused' : snapshot?.phase === 'ended' ? 'Finished' : snapshot?.isLive ? 'Live stream' : 'Ready to watch'}</span></div>
-    </div>}
-      {!remoteOnly&&settings&&<div className="tesplayer-settings" role="dialog" aria-label="Player settings">
+      {settings&&<div className="tesplayer-settings" role="dialog" aria-label="Player settings">
           <div className="player-settings-heading"><strong>Settings</strong><button className="text-button" aria-label="Close player settings" onClick={()=>setSettings(false)}>Close</button></div>
-          {youtubeSizes.length>0 && <div className="player-setting-row" title="Sizes YouTube offers for this video. Taller looks sharper and uses more data; 60 fps sizes take more work to show."><span>Resolution</span><div className="player-track-choices" role="group" aria-label="YouTube resolution"><button className="player-choice" aria-pressed={!playback.youtubeHeight} disabled={busy} onClick={()=>chooseYouTubeHeight(null)}>{!playback.youtubeHeight&&playback.youtubePicture?.height?`Auto · ${sizeLabel(playback.youtubePicture)}`:'Auto'}</button>{youtubeSizes.map(size=><button key={size.height} className="player-choice" aria-pressed={playback.youtubeHeight===size.height} aria-label={`${size.upTo?'Up to ':''}${sizeLabel(size)}`} disabled={busy} onClick={()=>chooseYouTubeHeight(size.height)}>{sizeLabel(size)}</button>)}</div></div>
-          }
-          {(snapshot?.audioTracks.length||0)>1&&<div className="player-setting-row"><span>Audio</span><div className="player-track-choices">{snapshot?.audioTracks.map(track=><button className="player-choice" aria-pressed={snapshot.selectedAudioTrackId===track.id} key={track.id} disabled={busy} onClick={()=>void dispatch({type:'select-audio-track',trackId:track.id})}><Languages size={16}/>{track.label}</button>)}</div></div>}
-          {(playback.carMode || carModeHeight)&&<div className="player-setting-row" title="The server converts this channel or title to a smaller size at 30 fps or less: smoother on a car screen and lighter on mobile data (720p about 3 Mbps, 480p about 1.3 Mbps)."><span>Car mode</span><div className="player-track-choices" role="group" aria-label="Car mode">{([[null,'Native'],[720,'720p'],[480,'480p']] as [CarModeHeight|null,string][]).map(([height,label])=><button key={label} className="player-choice" aria-pressed={carModeHeight===height} aria-label={height?`Car mode ${label}`:'Native stream, no car mode'} disabled={busy} onClick={()=>chooseCarMode(height)}>{label}</button>)}</div></div>}
           <div className="player-setting-row"><span>Limit to 30 fps</span><button className={`player-mode-toggle ${halfFrameRate?'enabled':''}`} role="switch" aria-checked={halfFrameRate} aria-label="Limit 60 fps video to 30 fps" title="Shows every other frame of 50/60 fps video. Can look smoother on slower screens." disabled={busy} onClick={chooseHalfFrameRate}><span className="toggle-track"><i/></span><span>{halfFrameRate?'On':'Off'}</span></button></div>
           <div className="player-setting-row"><span>Playback stats</span><button className={`player-mode-toggle ${showStats?'enabled':''}`} role="switch" aria-checked={showStats} aria-label="Show playback stats" onClick={()=>{const value=!showStats;writeDevicePreference(PLAYBACK_STATS_KEY,value);setShowStats(value);}}><span className="toggle-track"><i/></span><span>{showStats?'On':'Off'}</span></button></div>
           <button className="text-button" disabled={!snapshot} onClick={()=>void dispatch({type:'set-aspect-mode',mode:snapshot?.aspectMode==='fill'?'fit':'fill'})}>{snapshot?.aspectMode==='fill'?'Fit picture':'Fill picture'}</button>
-
         </div>}
-      {!remoteOnly&&audioMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Audio tracks"><strong>Audio</strong>{snapshot?.audioTracks.length?snapshot.audioTracks.map(track=><button className="player-choice" key={track.id} disabled={busy} aria-pressed={snapshot.selectedAudioTrackId===track.id} onClick={()=>{setAudioMenu(false);void dispatch({type:'select-audio-track',trackId:track.id});}}>{track.label||track.language||'Audio'}</button>):<p>This source supplies its default audio track only.</p>}<button className="text-button" onClick={()=>setAudioMenu(false)}>Close</button></div>}
-      {!remoteOnly&&subtitleMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Subtitle languages"><strong>Subtitles</strong><button className="player-choice" aria-pressed={!snapshot?.selectedSubtitleTrackId} onClick={()=>void chooseSubtitle(null)}>Off</button>{snapshot?.subtitleTracks.length?snapshot.subtitleTracks.map(track=><button className="player-choice" key={track.id} aria-pressed={snapshot.selectedSubtitleTrackId===track.id} onClick={()=>void chooseSubtitle(track.id)}>{subtitleLabel(track)}</button>):<p>No subtitle tracks available for this title.</p>}<button className="text-button" onClick={()=>setSubtitleMenu(false)}>Close</button></div>}
-    </div>
+      {qualityMenu&&<div className="tesplayer-settings" role="dialog" aria-label="Picture quality">
+          <div className="player-settings-heading"><strong>Picture quality</strong><button className="text-button" aria-label="Close picture quality" onClick={()=>setQualityMenu(false)}>Close</button></div>
+          {youtubeSizes.length>0 && <div className="player-setting-row" title="Sizes YouTube offers for this video. Taller looks sharper and uses more data; 60 fps sizes take more work to show."><span>Resolution</span><div className="player-track-choices" role="group" aria-label="YouTube resolution"><button className="player-choice" aria-pressed={!playback.youtubeHeight} disabled={busy} onClick={()=>chooseYouTubeHeight(null)}>{!playback.youtubeHeight&&playback.youtubePicture?.height?`Auto · ${sizeLabel(playback.youtubePicture)}`:'Auto'}</button>{youtubeSizes.map(size=><button key={size.height} className="player-choice" aria-pressed={playback.youtubeHeight===size.height} aria-label={`${size.upTo?'Up to ':''}${sizeLabel(size)}`} disabled={busy} onClick={()=>chooseYouTubeHeight(size.height)}>{sizeLabel(size)}</button>)}</div></div>}
+          {(playback.carMode || carModeHeight)&&<div className="player-setting-row" title="The server converts this channel or title to a smaller size at 30 fps or less: smoother on a car screen and lighter on mobile data (720p about 3 Mbps, 480p about 1.3 Mbps)."><span>Car mode</span><div className="player-track-choices" role="group" aria-label="Car mode">{([[null,'Native'],[720,'720p'],[480,'480p']] as [CarModeHeight|null,string][]).map(([height,label])=><button key={label} className="player-choice" aria-pressed={carModeHeight===height} aria-label={height?`Car mode ${label}`:'Native stream, no car mode'} disabled={busy} onClick={()=>chooseCarMode(height)}>{label}</button>)}</div></div>}
+        </div>}
+      {audioMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Audio tracks"><strong>Audio</strong>{snapshot?.audioTracks.length?snapshot.audioTracks.map(track=><button className="player-choice" key={track.id} disabled={busy} aria-pressed={snapshot.selectedAudioTrackId===track.id} onClick={()=>{setAudioMenu(false);void dispatch({type:'select-audio-track',trackId:track.id});}}>{track.label||track.language||'Audio'}</button>):<p>This source supplies its default audio track only.</p>}<button className="text-button" onClick={()=>setAudioMenu(false)}>Close</button></div>}
+      {subtitleMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Subtitle languages"><strong>Subtitles</strong><button className="player-choice" aria-pressed={!snapshot?.selectedSubtitleTrackId} onClick={()=>void chooseSubtitle(null)}>Off</button>{snapshot?.subtitleTracks.length?snapshot.subtitleTracks.map(track=><button className="player-choice" key={track.id} aria-pressed={snapshot.selectedSubtitleTrackId===track.id} onClick={()=>void chooseSubtitle(track.id)}>{subtitleLabel(track)}</button>):<p>No subtitle tracks available for this title.</p>}<button className="text-button" onClick={()=>setSubtitleMenu(false)}>Close</button></div>}
+    </div>}
   </div>;
 }

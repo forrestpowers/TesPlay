@@ -1,0 +1,182 @@
+/*
+ * The player: a title bar, the picture with the time bar on it, and one pill of controls below. It fills the
+ * window, and the picture gets what the rest leaves. In full screen the bars lie on the picture and come and go.
+ */
+.player-shell { --bar: #0f0f12; --edge: #ffffff2b; --time: #3f7ff5; display: flex; flex-direction: column; height: 100%; }
+.player-shell > * { flex: none; }
+
+/* Title bar */
+.player-header { display: flex; align-items: center; gap: 18px; padding: 12px 28px; }
+.player-back { flex: none; display: grid; place-items: center; width: 60px; height: 60px; padding: 0; border: 1px solid var(--edge); border-radius: 50%; background: var(--bar); color: #fff; cursor: pointer; }
+.player-back svg { width: 30px; height: 30px; margin-right: 3px; stroke-width: 2.6; }
+.player-title { flex: 1; min-width: 0; }
+.player-title h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; font-size: clamp(16px, 2vw, 22px); font-weight: 700; line-height: 1.25; }
+.player-title p { margin: 2px 0 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 16px; color: #e4e2e6; }
+.player-actions, .tesplayer-toolbar { border: 1px solid var(--edge); border-radius: 999px; background: var(--bar); }
+.player-actions { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 8px; }
+
+.player-shell .icon-button { flex: none; display: flex; align-items: center; justify-content: center; gap: 10px; min-width: 50px; width: auto; height: 50px; padding: 0 10px; border: 0; border-radius: 999px; background: transparent; color: #fff; font-size: 16px; font-weight: 600; cursor: pointer; }
+.player-shell .icon-button > .lucide { flex: none; width: 27px; height: 27px; stroke-width: 2.2; }
+.player-shell .icon-button:disabled { opacity: .35; cursor: default; }
+.player-shell :is(.icon-button.active, .icon-button[aria-pressed=true], .icon-button[aria-expanded=true]) { background: #ffffff30; }
+.player-actions .icon-button[aria-pressed=true] .lucide-bookmark { fill: currentColor; }
+@media (hover: hover) {
+  .player-shell .icon-button:not(:disabled, .tesplayer-play):hover, .player-back:hover { background: #ffffff1f; }
+}
+
+/* Picture */
+.player-modal { outline: none; }
+.video-stage { position: relative; flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; }
+.player-shell:not(:has(.tesplayer)) > .video-stage { flex: 1; }
+.player-loading { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 15px; background: #0006; color: #b9b7bd; font-size: 14px; pointer-events: none; }
+.tesplayer { position: relative; flex: 0 1 auto; display: flex; flex-direction: column; width: 100%; min-height: 0; color: #fff; outline: none; }
+.tesplayer-picture { position: relative; flex: 0 1 56.25vw; width: 100%; min-height: 0; background: #000; overflow: hidden; }
+.tesplayer-picture canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.tesplayer-poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .3; pointer-events: none; }
+.tesplayer-audio { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; }
+.tesplayer-touch-zones { position: absolute; inset: 0; z-index: 2; display: flex; touch-action: manipulation; }
+.tesplayer-touch-zones > div { flex: 1; }
+.tesplayer-overlay { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 25px; text-align: center; font-size: 15px; pointer-events: none; }
+.tesplayer-overlay button { pointer-events: auto; }
+.tesplayer-overlay > span { padding: 5px 12px; border-radius: 8px; background: #0008; }
+.tesplayer-big-play { display: grid; place-items: center; width: 84px; height: 84px; padding: 0 0 0 5px; border: 1px solid #ffffff50; border-radius: 50%; background: #0008; color: #fff; cursor: pointer; }
+.tesplayer-big-play svg { width: 38px; height: 38px; fill: currentColor; }
+
+/* Time bar. On a channel the program that is on takes its place. */
+.tesplayer-controls { position: relative; z-index: 5; flex: none; padding: 10px 20px 14px; }
+.tesplayer-timeline { position: absolute; left: 0; right: 0; bottom: 100%; display: flex; align-items: center; gap: 18px; padding: 40px 32px 6px; background: linear-gradient(transparent, #000c); transition: opacity .18s; }
+.tesplayer:not(.controls-visible) .tesplayer-timeline { opacity: 0; pointer-events: none; }
+.tesplayer-timeline > span:not(.live-indicator) { flex: none; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; text-shadow: 0 1px 4px #000a; }
+/* As high as the slider, so that the bar is in the same place on a channel. */
+.tesplayer-timeline::before { content: ""; height: 44px; margin-right: -18px; }
+.tesplayer-timeline .live-indicator { font-size: 20px; }
+.tesplayer-timeline .live-indicator-dot { width: 12px; height: 12px; }
+.tesplayer input[type=range] { --track: 9px; --thumb: 24px; appearance: none; min-width: 0; height: 44px; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer; touch-action: none; }
+.tesplayer input[type=range]:disabled { opacity: .5; cursor: default; }
+.tesplayer input[type=range]::-webkit-slider-runnable-track { height: var(--track); border-radius: 99px; background: linear-gradient(to right, var(--fill) var(--progress), #ffffff47 0); }
+.tesplayer input[type=range]::-moz-range-track { height: var(--track); border-radius: 99px; background: linear-gradient(to right, var(--fill) var(--progress), #ffffff47 0); }
+.tesplayer input[type=range]::-webkit-slider-thumb { appearance: none; width: var(--thumb); height: var(--thumb); margin-top: calc((var(--track) - var(--thumb)) / 2); border-radius: 50%; background: #fff; box-shadow: 0 1px 5px #0008; }
+.tesplayer input[type=range]::-moz-range-thumb { width: var(--thumb); height: var(--thumb); border: 0; border-radius: 50%; background: #fff; }
+.tesplayer-timeline input { --fill: var(--time); flex: 1; }
+.tesplayer-program { flex: 1; min-width: 0; height: 9px; border-radius: 99px; background: #ffffff47; overflow: hidden; }
+.tesplayer-program i { display: block; height: 100%; border-radius: inherit; background: var(--time); }
+
+/* The pill: both sides are equally wide, which keeps play in the middle. */
+.tesplayer-toolbar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; width: fit-content; max-width: 100%; margin: 0 auto; padding: 8px 22px; }
+.tesplayer-toolbar > div { display: flex; align-items: center; justify-content: space-evenly; gap: 14px; }
+.tesplayer-transport { padding: 0 22px; margin: 0 22px; border: solid #ffffff2e; border-width: 0 1px; }
+.tesplayer-quality { min-width: 74px; font-size: 19px !important; font-weight: 700 !important; }
+.tesplayer .icon-button.tesplayer-play { width: 64px; height: 64px; padding: 0; background: #fff; color: #101012; }
+.tesplayer .icon-button.tesplayer-play > svg { width: 32px; height: 32px; fill: currentColor; stroke-width: 1; }
+.tesplayer .tesplayer-play > .lucide-play { margin-left: 4px; }
+.tesplayer-volume { --fill: #fff; width: 92px; }
+.tesplayer .tesplayer-volume { --track: 5px; --thumb: 18px; }
+
+/* Menus open above the pill; where the window is small they are a sheet in the corner. */
+.tesplayer-settings { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 6; display: flex; flex-direction: column; gap: 10px; width: max-content; min-width: min(320px, calc(100% - 32px)); max-width: min(620px, calc(100% - 32px)); max-height: 60dvh; padding: 18px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--edge); border-radius: 20px; background: #161619; }
+.tesplayer-settings > * { flex-shrink: 0; }
+.tesplayer-settings .player-choice, .tesplayer-settings .player-mode-toggle { min-height: 44px; font-size: 15px; }
+.tesplayer-settings .player-choice[aria-pressed=true] { border-color: var(--time); background: #3f7ff533; }
+.tesplayer-settings .enabled .toggle-track { background: var(--time); }
+.tesplayer-settings .player-setting-row { font-size: 15px; }
+.tesplayer-settings .text-button { min-height: 44px; padding: 7px 0; color: #fff; font-size: 14px; text-align: left; }
+.player-settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; font-size: 16px; }
+
+/* On the picture */
+.tesplayer-notice { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 7; max-width: calc(100% - 32px); padding: 9px 16px; border-radius: 999px; background: #1c1c1ce6; border: 1px solid #ffffff1f; color: #fff; font-size: 13px; pointer-events: none; animation: tesplayer-notice 6s ease forwards; }
+.tesplayer-notice.lasting { animation: none; }
+.tesplayer-notice:has(button) { display: flex; align-items: center; gap: 14px; padding: 5px 5px 5px 18px; font-size: 14px; }
+.tesplayer-notice button { min-height: 44px; padding: 0 20px; border: 0; border-radius: 999px; background: #ffffff24; color: #fff; font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; pointer-events: auto; }
+.tesplayer-notice button:hover { background: #ffffff38; }
+@keyframes tesplayer-notice { 0%, 85% { opacity: 1; } 100% { opacity: 0; } }
+.tesplayer-captions { position: absolute; bottom: 5%; left: 8%; right: 8%; z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 4px; pointer-events: none; }
+.controls-visible .tesplayer-captions { bottom: max(5%, 64px); }
+.tesplayer-captions span { white-space: pre-line; background: #000c; color: #fff; padding: 5px 10px; font-size: clamp(16px, 2.3vw, 28px); line-height: 1.4; text-align: center; border-radius: 3px; }
+/* Broadcast closed captions keep their place on the 32-column caption grid, as a television shows them. */
+.tesplayer-captions.closed-captions { left: 50%; right: auto; width: 32ch; max-width: 92%; transform: translateX(-50%); align-items: flex-start; gap: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace; font-size: clamp(13px, 3.1vw, 34px); }
+.tesplayer-captions.closed-captions span { white-space: pre; font-size: inherit; line-height: 1.3; padding: 1px .35ch; border-radius: 0; text-align: left; }
+.seek-feedback { position: absolute; top: 0; bottom: 0; width: 38%; z-index: 4; display: flex; align-items: center; justify-content: center; color: white; background: #ffffff17; pointer-events: none; animation: seek-ripple .85s ease-out; }
+.seek-feedback.left { left: 0; border-radius: 0 50% 50% 0; }
+.seek-feedback.right { right: 0; border-radius: 50% 0 0 50%; }
+.seek-feedback svg { width: 22px; animation: seek-chevron .6s ease-out; }
+.seek-feedback svg:nth-child(2) { animation-delay: .09s; }
+.seek-feedback svg:nth-child(3) { animation-delay: .18s; }
+.seek-feedback span { position: absolute; top: calc(50% + 27px); font-size: 13px; }
+@keyframes seek-ripple { from { background: #ffffff35; } to { background: #ffffff04; } }
+@keyframes seek-chevron { 0%, 100% { opacity: .2; } 40% { opacity: 1; } }
+.playback-stats { position: absolute; top: 10px; left: 10px; z-index: 5; display: grid; gap: 2px; max-width: calc(100% - 20px); max-height: calc(100% - 90px); overflow: hidden; padding: 10px 12px; border-radius: 10px; background: #000000b8; color: #fff; font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; pointer-events: none; }
+.playback-stats div { display: flex; justify-content: space-between; gap: 16px; white-space: nowrap; }
+.playback-stats span { color: #ffffffa8; }
+.playback-stats b { font-weight: 500; text-align: right; overflow: hidden; text-overflow: ellipsis; }
+
+/* Below the player */
+.player-episode-picker { padding: 0 28px 14px; }
+.player-episode-picker .episode-selector { justify-content: center; margin: 0; }
+.player-episode-picker .episode-picker-popover { right: 50%; transform: translateX(50%); }
+.player-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 16px; margin: 0 28px 14px; padding: 14px 22px; border: 1px solid #ad755040; border-radius: 20px; background: #211512; color: #f3c3b4; font-size: 16px; line-height: 1.5; text-align: center; }
+.player-footer { display: flex; justify-content: flex-end; padding: 0 28px 16px; font-size: 14px; }
+.next-episode-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: flex-end; }
+
+/* Full screen */
+.player-shell.immersive { position: fixed; inset: 0; z-index: 1000; width: 100vw; height: 100dvh; }
+.player-shell:is(:fullscreen, .immersive) { background: #000; }
+.player-shell:is(:fullscreen, .immersive) > :not(.video-stage, .player-error, .player-header) { display: none; }
+:is(.player-shell:is(:fullscreen, .immersive), .player-shell:not(:has(.tesplayer))) > .player-error { position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: max-content; max-width: 80%; margin: 0; z-index: 6; }
+.player-shell:is(:fullscreen, .immersive) > .player-header { position: absolute; inset: 0 0 auto; z-index: 6; padding-bottom: 36px; background: linear-gradient(#000c, transparent); transition: opacity .18s; }
+.player-shell:is(:fullscreen, .immersive):has(.tesplayer:not(.controls-visible)) > .player-header { opacity: 0; pointer-events: none; }
+:is(:fullscreen, .immersive) :is(.video-stage, .tesplayer, .tesplayer-picture) { flex: 1; }
+:is(:fullscreen, .immersive) .tesplayer-controls { position: absolute; inset: auto 0 0; padding-top: 40px; background: linear-gradient(transparent, #000d 60%); transition: opacity .18s; }
+:is(:fullscreen, .immersive) .tesplayer:not(.controls-visible) .tesplayer-controls { opacity: 0; pointer-events: none; }
+:is(:fullscreen, .immersive) .tesplayer-timeline { position: static; padding: 0 12px 6px; background: none; }
+:is(:fullscreen, .immersive) .controls-visible .tesplayer-captions { bottom: calc(var(--player-controls-height, 170px) - 30px); }
+:is(:fullscreen, .immersive) .controls-visible :is(.tesplayer-notice, .playback-stats) { top: 92px; }
+:is(:fullscreen, .immersive) .controls-visible .playback-stats { max-height: calc(100% - var(--player-controls-height, 170px) - 92px); }
+
+/* Just after a tap on the picture (see `tap` in TesPlayer.tsx). */
+.player-shell[data-tapped] .tesplayer-timeline, .player-shell[data-tapped]:is(:fullscreen, .immersive) :is(.player-header, .tesplayer-controls) { pointer-events: none; }
+
+@media (max-width: 1000px) {
+  .tesplayer-toolbar { padding: 7px 14px; }
+  .tesplayer-toolbar > div { gap: 6px; }
+  .tesplayer-transport { padding: 0 12px; margin: 0 12px; }
+}
+@media (max-width: 680px) {
+  .player-header { gap: 12px; padding: 10px 12px; }
+  .player-back { width: 46px; height: 46px; }
+  .player-back svg { width: 24px; height: 24px; }
+  .player-title p { font-size: 13px; }
+  .player-actions { gap: 0; padding: 1px 4px; }
+  .player-actions .icon-button { min-width: 44px; height: 44px; padding: 0; }
+  .player-actions .icon-button span { display: none; }
+  .player-actions .icon-button > .lucide { width: 22px; height: 22px; }
+  .tesplayer-controls { padding: 10px 10px 12px; }
+  .tesplayer-timeline { gap: 12px; padding: 24px 14px 0; }
+  .tesplayer-timeline::before { margin-right: -12px; }
+  .tesplayer-timeline > span:not(.live-indicator) { font-size: 16px; }
+  .tesplayer-timeline .live-indicator { font-size: 14px; }
+  .tesplayer-timeline .live-indicator-dot { width: 9px; height: 9px; }
+  .tesplayer-timeline input[type=range] { --track: 7px; --thumb: 20px; }
+  .tesplayer-program { height: 7px; }
+  /* Too narrow for one row: playing comes first, the rest below it. */
+  .tesplayer-toolbar { grid-template-columns: auto auto; justify-content: space-between; gap: 6px 0; width: 100%; padding: 10px 12px; border-radius: 32px; }
+  .tesplayer-toolbar > div { gap: 2px; }
+  .tesplayer-toolbar .tesplayer-transport { grid-row: 1; grid-column: 1 / -1; justify-content: center; gap: 14px; margin: 0; padding: 0; border: 0; }
+  .tesplayer-toolbar .icon-button:not(.tesplayer-play) { min-width: 44px; height: 44px; padding: 0 4px; }
+  .tesplayer-quality { padding: 0 8px !important; font-size: 17px !important; }
+  .tesplayer-volume { width: 64px; }
+  .player-episode-picker, .player-footer { padding-left: 12px; padding-right: 12px; }
+  .player-error { margin: 0 12px 12px; font-size: 14px; }
+  .playback-stats { font-size: 11px; padding: 8px 10px; }
+}
+@media (max-height: 550px) {
+  .player-header { padding-top: 6px; padding-bottom: 6px; }
+  .player-back { width: 46px; height: 46px; }
+  .player-actions { padding: 0 6px; }
+  .tesplayer-controls { padding-top: 6px; padding-bottom: 6px; }
+  .tesplayer-toolbar { padding-top: 2px; padding-bottom: 2px; }
+  .tesplayer .icon-button.tesplayer-play { width: 50px; height: 50px; }
+}
+@media (max-width: 680px), (max-height: 550px) {
+  .tesplayer-settings { position: fixed; left: auto; right: 10px; bottom: max(10px, env(safe-area-inset-bottom)); transform: none; width: min(360px, calc(100vw - 20px)); min-width: 0; max-width: none; max-height: calc(100dvh - 20px); }
+}
+@media (prefers-reduced-motion: reduce) { .tesplayer-notice, .seek-feedback, .seek-feedback svg { animation: none; } }

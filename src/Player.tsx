@@ -2,15 +2,20 @@ import { getPlaybackAudio } from "./playback-audio";
 import {retainPlayerDialog} from "./retain-player-dialog";
 import { useEffect, useRef, useState } from "react";
 import {
-  X,
-  LoaderCircle,
-  SkipForward,
+  Bookmark,
   CalendarClock,
+  ChevronLeft,
+  LoaderCircle,
+  Maximize,
+  Minimize,
+  SkipForward,
 } from "lucide-react";
 import { ApiError, STREAM_TAKEN, errorMessage, reachable, unanswered } from "./api";
 import { isRecording, whenShown } from "./catchup";
 import type { MediaItem, Playback, PlaybackSettings } from "./types";
 import EpisodeSelector from "./EpisodeSelector";
+import useProgramNow from "./useProgramNow";
+import "./player.css";
 import {resolvePlayback} from "./playback-selection";
 import {decodesDolby} from "./dolby-decoder";
 import {convertFrom} from "./film-beginnings";
@@ -35,6 +40,8 @@ export default function Player({
   onProgress,
   onRemoteState,
   onGuide,
+  saved = false,
+  onSave,
   next,
   previous,
   episodes = [],
@@ -61,6 +68,9 @@ export default function Player({
   onRemoteState?: (state:RemotePlayback)=>void;
   /** Shows the programs of the channel that is playing, live or from what it has kept. */
   onGuide?: () => void;
+  /** Whether the title is in My list, and to put it there or take it out. */
+  saved?: boolean;
+  onSave?: () => void;
   onProgress?: (item: MediaItem, seconds: number, duration: number, state?:"playing"|"paused"|"stopped") => void;
   settings?: PlaybackSettings;
   episodes?: MediaItem[];
@@ -81,6 +91,7 @@ export default function Player({
     [taken, setTaken] = useState(false),
     [loading, setLoading] = useState(true),
     [ended, setEnded] = useState(false),
+    [started, setStarted] = useState(""),
     [countdown, setCountdown] = useState<number | null>(null),
     [autoplayCancelled, setAutoplayCancelled] = useState(false),
     [resolveAttempt,setResolveAttempt]=useState(0);
@@ -167,7 +178,10 @@ export default function Player({
   ]);
   useEffect(() => {
     const d = dialog.current!;
-    return retainPlayerDialog(d);
+    const release = retainPlayerDialog(d);
+    // Not the first button, which closes the player: the keys are for the picture once it is there.
+    d?.focus();
+    return release;
   }, []);
   useEffect(()=>{resumeRef.current=settings.startOver?0:resume;resumeLoaded.current=false;},[itemId]);
   useEffect(() => {
@@ -237,30 +251,29 @@ export default function Player({
     window.addEventListener('online', again, { once: true });
     return () => { over = true; window.clearTimeout(timer); window.removeEventListener('online', again); };
   }, [stopped]);
+  const program = useProgramNow(item, started === itemId && !remoteOnly);
+  const about = whenShown(item) ?? program?.title ?? item.subtitle ?? ([item.year, item.categoryLabel || item.category].filter(Boolean).join(" · ") || item.source);
   return (
     <dialog
       ref={dialog}
+      tabIndex={-1}
       className={`player-modal ${remoteOnly?"rear-player":""}`}
       aria-label={`Playing ${item.title}`}
       onCancel={event=>{if(remoteOnly||filled)event.preventDefault();if(filled)toggleFullscreen();else if(!remoteOnly)onClose();}}
     >
       <div ref={shell} className={`player-shell ${immersive?"immersive":""}`}>
         {!remoteOnly && <header className="player-header">
-          <div>
-            <span className="small-caps">{whenShown(item) ?? item.source}</span>
+          <button className="player-back" aria-label={filled?"Leave full screen":"Close player"} onClick={filled?toggleFullscreen:onClose}><ChevronLeft /></button>
+          <div className="player-title">
             <h2>{item.title}</h2>
+            <p>{about}</p>
           </div>
           <div className="player-actions">
-            {onGuide && (recorded || item.type === "live" && item.providerType === "xtream") && <button className="icon-button" aria-label="Programs on this channel" title="Programs on this channel" onClick={onGuide}>
-              <CalendarClock />
+            {onGuide && !filled && (recorded || item.type === "live" && item.providerType === "xtream") && <button className="icon-button" aria-label="Programs on this channel" title="Programs on this channel" onClick={onGuide}>
+              <CalendarClock /><span>Programs</span>
             </button>}
-            <button
-              className="icon-button"
-              aria-label="Close player"
-              onClick={onClose}
-            >
-              <X />
-            </button>
+            <button className="icon-button" aria-label={filled?"Exit fullscreen":"Fullscreen video"} aria-pressed={filled} onClick={toggleFullscreen}>{filled?<Minimize />:<Maximize />}</button>
+            {onSave && !recorded && <button className="icon-button" aria-label={saved?"Remove from My list":"Add to My list"} title={saved?"Remove from My list":"Add to My list"} aria-pressed={saved} onClick={onSave}><Bookmark /></button>}
           </div>
         </header>}
         <div className="video-stage canvas-stage">
@@ -281,13 +294,13 @@ export default function Player({
               autoStart={true}
               onRetry={openAgain}
               onVodSeek={(seconds,again)=>{const at=Math.max(0,seconds);setJump({item:itemId,at});resumeRef.current=at;openAgain(again);}}
-              previous={previous} next={next} onNavigate={onNext}
+              previous={previous} next={next} onNavigate={onNext} program={program}
               onProgress={(seconds, duration, state) => {
                 resumeRef.current=seconds;
                 progressCallback.current?.(item, Math.min(seconds, 604800), Math.min(duration, 604800),state);
               }}
               onPlaying={() => {
-                setEnded(false);
+                setEnded(false); setStarted(itemId);
                 // From here on the place to go on from is the one on screen, not where the last jump went.
                 setJump(null);
                 if (played.current?.item !== itemId) played.current = { item: itemId, at: 0, retries: 0 };
@@ -313,39 +326,26 @@ export default function Player({
             <span>{error}{keepsTrying?" TesPlay keeps trying.":remoteOnly?" Choose another title on your phone.":taken?" Try again to watch here instead.":""}</span>{!remoteOnly&&!playback&&<button className="button ghost small" onClick={()=>openAgain()}>Try again</button>}{!remoteOnly&&!playback&&carModeItem&&effectiveCarMode(carModeChannel, defaultCarMode)&&<button className="button ghost small" onClick={()=>{writeCarModeOverride(carModeChannel,'off');setResolveAttempt(n=>n+1);}}>Play native</button>}
           </div>
         )}
-        {!remoteOnly && <footer className={`player-footer ${ended && next ? "has-next" : ""}`}>
-          <span>
-            {item.type === "audio"
-              ? "AUDIO"
-              : item.source === "Open cinema"
-                ? "Open movie collection"
-                : ""}
-          </span>
-          <span>
-            {ended && next && onNext ? (
-              <span className="next-episode-actions">
-                {countdown !== null && (
-                  <>
-                    <span role="status">{item.type === "episode" ? "Next episode" : recorded ? "Next program" : "Next video"} in {countdown}s</span>
-                    <button
-                      className="button ghost small"
-                      onClick={() => setAutoplayCancelled(true)}
-                    >
-                      Stay here
-                    </button>
-                  </>
-                )}
+        {!remoteOnly && ended && next && onNext && <footer className="player-footer">
+          <span className="next-episode-actions">
+            {countdown !== null && (
+              <>
+                <span role="status">{item.type === "episode" ? "Next episode" : recorded ? "Next program" : "Next video"} in {countdown}s</span>
                 <button
-                  className="button primary small"
-                  onClick={() => onNext(next)}
+                  className="button ghost small"
+                  onClick={() => setAutoplayCancelled(true)}
                 >
-                  Next: {next.title}
-                  <SkipForward size={16} />
+                  Stay here
                 </button>
-              </span>
-            ) : (
-              item.categoryLabel || item.category
+              </>
             )}
+            <button
+              className="button primary small"
+              onClick={() => onNext(next)}
+            >
+              Next: {next.title}
+              <SkipForward size={16} />
+            </button>
           </span>
         </footer>}
       </div>

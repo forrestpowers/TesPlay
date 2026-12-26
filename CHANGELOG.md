@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The player has a new look, made for a car's touch screen: a title bar with a round back button, a large time bar on the picture, and one bar of big buttons below it, with the picture quality and ten seconds back and forward within reach. Live channels show what is on and how far it is instead of a time bar. A title can be put in My list from the player. In full screen the title and the way back are on the picture too.
 - Catch-up TV: programs that have been on can be watched where your IPTV provider keeps them. Live TV has a "Catch-up" entry with those channels, and each has a list of its programs by day. Tap one to play it from its beginning; what is on now can be watched live or from the start. You can jump in it, the next program follows by itself, and where you stopped is under Continue watching. The list also opens from a channel's card, from the guide, in the player and on the phone. At a large provider a program started within one to two seconds and a jump took about half a second. TesPlay remembers what was on where the provider's guide forgets it after some hours, which many do, so the days before fill up with titles over the first days after the update. Until then they show times.
 - YouTube videos have subtitles: their own and the automatic ones, in the player's Subtitles menu and on the phone remote.
 - Paid sponsor parts of YouTube videos are skipped where viewers have marked them for SponsorBlock. The player says so, with "Go back" to see the part after all. Settings → Playback switches it off for your account.

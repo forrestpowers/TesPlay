@@ -609,6 +609,7 @@ export default function App() {
       onRemoteState={state=>{remoteSnapshot.current={key:itemKey(player),state};}}
       onProgress={saveProgress}
       onGuide={()=>setGuideOf(channelOf(player))}
+      saved={rawLibrary.favorites.some(saved=>itemKey(saved)===itemKey(player))} onSave={()=>void favorite(player)}
       next={preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.next : nextEpisode ?? programs.next) : undefined}
       autoPlayNext={preferencesReady && (!!queueNavigation?.inQueue || preferences.autoPlayNext)}
       defaultCarMode={preferencesReady ? preferences.carMode : undefined}
