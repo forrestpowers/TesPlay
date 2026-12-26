@@ -74,13 +74,14 @@ const listings = (id) => Array.from({ length: 6 * 24 * 9 }, (_, i) => BASE + (i 
 /** TesPlay with an owner, beside a provider whose clock is New York's and a transcoder that sends on what it is told to read. */
 async function fixture(t, { transcoder = false } = {}) {
   const world = { actions: [], archive: [], open: 0, most: 0, converted: [], channels };
-  const provider = http.createServer((req, res) => {
+  const provider = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://iptv.example'), action = url.searchParams.get('action'), part = /^\/timeshift\/viewer\/secret\/(\d+)\/([\d-]+):(\d\d)-(\d\d)\/(\d+)\.ts$/.exec(url.pathname);
     if (part) {
       const [, minutes, date, hour, minute, id] = part, shown = utc(`${date}T${hour}:${minute}:00`), from = shown - NEW_YORK(shown) - BASE;
       world.archive.push({ id, minutes: Number(minutes), from }); world.most = Math.max(world.most, ++world.open); res.once('close', () => world.open--);
       if (world.refuses) return res.writeHead(world.refuses).end();
-      const all = CAST.data.subarray(CAST.byteAt(from), CAST.byteAt(from + minutes * 60));
+      const [gone, back] = world.missing ?? [from, from], sent = (a, b) => CAST.data.subarray(CAST.byteAt(a), CAST.byteAt(Math.max(a, b)));
+      const all = Buffer.concat([sent(from, gone), sent(Math.max(from, back), from + minutes * 60)]);
       res.writeHead(200, { 'Content-Type': 'video/mp2t' });
       return void (async () => { for (let at = 0; at < all.length && !res.destroyed; at += 100_000) { res.write(all.subarray(at, at + 100_000)); await delay(world.slow ?? 1); } res.end(); })();
     }
@@ -93,6 +94,7 @@ async function fixture(t, { transcoder = false } = {}) {
       get_short_epg: () => ({ epg_listings: listings(url.searchParams.get('stream_id')).filter((x) => Number(x.stop_timestamp) > Date.now() / 1000) }),
     };
     const answer = answers[action]?.();
+    if (world.thinks) await delay(world.thinks);
     if (!answer) return res.writeHead(500).end();
     res.end(JSON.stringify(answer));
   });
@@ -272,6 +274,21 @@ test('the player of a recording that is closed frees the provider, and asks for 
   assert.equal(f.world.open, 1); await f.owner.ask(`/api/playback?connectionId=${f.id}&kind=live&itemId=2`); await until(() => !f.world.open, 'the provider is free');
   const gone = await f.owner.raw(data.url, { headers: { 'X-TesPlay-From': '20000' } }); assert.ok([404, 410].includes(gone.status), `${gone.status}`);
   assert.equal((await f.play(0)).status, 200); assert.equal(f.world.most, 1);
+});
+
+test('nothing is opened for a viewer who has left before the provider was asked', async (t) => {
+  const f = await fixture(t), leaving = new AbortController(); f.world.thinks = 150;
+  const asked = f.owner.raw(`/api/playback?connectionId=${f.id}&kind=video&itemId=catchup:1:${BASE}:${BASE + 200}&start=0`, { signal: leaving.signal });
+  await until(() => f.world.actions.includes(null), "the provider's clock is asked for"); leaving.abort(); await assert.rejects(asked);
+  await delay(300); assert.deepEqual(f.world.archive, []); f.world.thinks = 0;
+  assert.equal((await f.play(0)).status, 200); assert.equal(f.world.archive.length, 1);
+});
+
+test('behind a gap in the archive the end of a programme can still be jumped to', async (t) => {
+  const f = await fixture(t); f.world.missing = [60, 120];
+  const { data } = await f.play(0), seen = await watch(f, data.url); assert.ok(secondOf(seen.pictures.at(-1)) >= 198); assert.ok(seen.pictures.length < 160 * 5, `${seen.pictures.length}`);
+  // Its player shows a minute less than the bar says.
+  const { status, data: end } = await f.play(185); assert.equal(status, 200); assert.ok(secondOf((await watch(f, end.url)).pictures.at(-1)) >= 198);
 });
 
 test('what cannot be played says why, and the provider is asked only when it may have it', async (t) => {

@@ -1603,16 +1603,18 @@ export function createMediaService(ctx) {
   async function playRecording(req, connection, { name, start, end, from, height = null, address, allowedPrivateHosts, chosen }) {
     const { account, screen } = viewerOf(req, connection), where = [account, screen, ctx.getProfileId(req)].join("\n"), title = `${account}\n${name}`;
     const open = recordings.get(where), same = open?.title === title;
+    // Whoever has left again meanwhile gets nothing opened, and what another player reads goes on.
+    const gone = () => { if (req.res?.destroyed || (recordings.get(where) ?? open) !== open) throw providerError("This recording was closed.", 410); };
     let place = null;
+    gone();
     if (same && open.height === height) {
       // The player that is open is done with: it would only stop what is read up to the new place.
       open.moving = true;
       try { place = await open.recording.reach(from); } finally { open.moving = false; }
-      // Meanwhile something else was opened here, or nobody waits for this any more.
-      if (req.res?.destroyed || (recordings.get(where) ?? open) !== open) throw providerError("This recording was closed.", 410);
+      gone();
     }
     // The seconds of the player that is open are not the programme's when something was missing before.
-    if (!place && same) from = open.recording.placeOf(from);
+    if (!place && same) from = Math.min(open.recording.placeOf(from), end - start - 5);
     // The provider's connection is given back before it is asked for another.
     if (!place) { open?.recording.end(); endWaiting(req, connection); }
     const url = register(req, connection, { kind: "video", recording: true, chosen }), token = url.slice("/api/media/".length), ticket = resources.get(token);
@@ -1636,6 +1638,8 @@ export function createMediaService(ctx) {
       let converted;
       try { converted = await askForConversion({ url, transcodeHeight: height, recording: true, skip: Math.max(0, Math.floor(wanted - second)), viewer: createHash("sha256").update(where).digest("base64url") }, signal, paused); }
       catch (error) { signal.throwIfAborted(); throw providerError(`Car mode is unavailable: ${unreachable(error)}`, 502); }
+      // The archive holds nothing more from there on.
+      if (converted.statusCode === 204) { converted.resume(); throw Object.assign(providerError("There is nothing to convert.", 502), { refused: 404 }); }
       const refusal = await refusalOf(converted);
       if (refusal) throw Object.assign(providerError(`Car mode is unavailable: ${refusal}`, converted.statusCode === 503 ? 503 : 502), { refused: Number(/^Media provider returned HTTP (\d+)/.exec(refusal)?.[1]) });
       return converted;

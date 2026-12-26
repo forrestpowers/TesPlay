@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { openRecording } from '../server/recording.js';
 import { broadcast, inOrder, read } from './fixtures/broadcast.js';
 
-const TIMES = { begin: 2000, convert: 2000, skip: 400, look: 20, on: 500, again: [5, 5, 5, 5], tries: 2, poll: 20, left: Infinity, idle: 400 };
+const TIMES = { begin: 2000, convert: 2000, skip: 400, look: 20, on: 500, again: [5, 5, 5, 5], tries: 3, poll: 20, left: Infinity, idle: 400 };
 const until = async (condition, what) => { for (let i = 0; i < 400; i++) { if (condition()) return; await delay(5); } assert.fail(what); };
 /** Four minutes of a channel that were recorded long ago, from a whole minute on; and three in which 4 MB last half a minute. */
 const BASE = 1_700_000_040, CAST = broadcast({ seconds: 240 }), HEAVY = broadcast({ seconds: 180, size: 150 });
@@ -85,6 +85,19 @@ test('a provider that sends no parts, or does not say how much there is, is read
   }
 });
 
+test('a slow provider that refuses a part, as it still counts the connection before, is read through', async (t) => {
+  const provider = archive({ cast: HEAVY, answer: ({ byte }) => (byte ? { status: 403 } : { slow: 2 }) }), { seconds: begins } = await open(t, provider, { end: 115, from: 50, times: { ...TIMES, begin: 5000, skip: 4000 } }).ready;
+  assert.ok(begins >= 47 && begins <= 50, `${begins}`); assert.deepEqual(provider.asked.map(({ byte }) => !!byte), [false, true, false], 'no part is asked for a second time');
+});
+
+test('where it breaks off before the place it was opened at, it is asked again first', async (t) => {
+  const provider = archive({ answer: (_one, nth) => (nth === 1 ? { breakAt: 100_000 } : {}) }), { seconds: begins } = await open(t, provider, { end: 200, from: 50 }).ready;
+  assert.ok(begins >= 47 && begins <= 50, `${begins}`); assert.equal(provider.asked.length, 2);
+  // One that always does begins where it can.
+  const never = archive({ answer: () => ({ breakAt: 100_000 }) }), { seconds: early } = await open(t, never, { end: 200, from: 50 }).ready;
+  assert.ok(early > 5 && early < 25, `${early}`); assert.equal(never.asked.length, 1 + TIMES.tries);
+});
+
 test('one that takes too long to get there begins where it is', async (t) => {
   const provider = archive({ cast: HEAVY, ranges: false, length: false, answer: () => ({ slow: 3 }) }), { seconds: begins } = await open(t, provider, { end: 115, from: 55 }).ready;
   assert.ok(begins >= 0 && begins < 50, `${begins}`);
@@ -116,7 +129,7 @@ test('there may be no recording, or none for now', async (t) => {
   const [missing, one] = opened({ answer: () => ({ status: 404 }) }); await assert.rejects(missing, { status: 404, message: 'The provider has no recording of this program.' }); assert.equal(one.length, 1);
   await assert.rejects(opened({ type: 'text/html; charset=utf-8' })[0], { status: 404 });
   await assert.rejects(opened({ now: () => BASE })[0], { status: 404 }, 'an answer without anything in it');
-  const [refused, three] = opened({ answer: () => ({ status: 403 }) }); await assert.rejects(refused, { status: 502, message: 'The provider refused this recording (HTTP 403).' }); assert.equal(three.length, 3);
+  const [refused, four] = opened({ answer: () => ({ status: 403 }) }); await assert.rejects(refused, { status: 502, message: 'The provider refused this recording (HTTP 403).' }); assert.equal(four.length, 4);
   const [once, two] = opened({ answer: (_one, nth) => nth === 1 ? { status: 503 } : {} }); assert.ok((await once).seconds < 2.5); assert.equal(two.length, 2);
   await assert.rejects(opened({ answer: () => ({ late: 500 }) }, { times: { ...TIMES, begin: 60 } })[0], { status: 504 });
 });
@@ -227,4 +240,11 @@ test('one that is converted is told where to begin, and goes on behind what is h
   const { pictures } = viewer.get(), again = pictures.findIndex(({ number }, i) => i && number !== pictures[i - 1].number + 1);
   assert.equal(seconds(pictures[0]), 41); assert.ok(pictures[again].number >= pictures[again - 1].number - 5 && pictures[again].number <= pictures[again - 1].number + 5, 'at most a second is there twice');
   assert.ok(seconds(pictures.at(-1)) >= 108.5); assert.deepEqual(asked.map(({ second, byte }) => [second, byte]), [[0, 0], [0, 0]].map((one, i) => i ? [asked[1].second, 0] : one)); assert.ok(asked[1].skip > 0);
+});
+
+test('what is converted and shorter than its programme, as some of it is missing, is not asked for again', async (t) => {
+  let asked = 0;
+  const ask = async () => { asked++; return Object.assign(Readable.from([broadcast({ seconds: 80, clock: 1.4, every: 1 }).data]), { statusCode: 200, headers: { 'content-type': 'video/mp2t', 'x-tesplay-whole': '1' } }); };
+  const recording = openRecording({ start: BASE, end: BASE + 110, converted: true, times: TIMES, ask }); t.after(() => recording.end());
+  await recording.ready; const viewer = player(recording); assert.equal(await viewer.over, 'over'); assert.ok(inOrder(viewer.get().pictures), 'nothing is there twice'); assert.equal(asked, 1);
 });

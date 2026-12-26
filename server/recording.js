@@ -23,8 +23,8 @@ export const RECORDING_TIMES = {
   look: 300, on: 1500,
   /** Between two questions to a provider that has refused or broken off. */
   again: [700, 1500, 3000, 6000, 12_000, 15_000, 15_000],
-  /** The same before there is anything to show. */
-  tries: 2,
+  /** The same before there is anything to show. Some providers count a connection for some seconds after it was closed. */
+  tries: 3,
   /**
    * Between two questions for what was recorded since: at least so long, and until this is all that the viewer has left.
    * And how long nothing new may come.
@@ -35,8 +35,8 @@ export const RECORDING_TIMES = {
 export const RECORDED_LATE = 180;
 /** What was sent and can be joined again: a minute and a half of a broadcast in high definition. */
 const KEEP_BYTES = 48 * 1024 * 1024;
-/** A question costs about as much time as reading this. */
-const HOP_BYTES = 4 * 1024 * 1024, HOPS = 3;
+/** A question costs about as much time as reading this. A second one for the same place has to save that many times more. */
+const HOP_BYTES = 4 * 1024 * 1024, HOPS = 3, WORTH = 4;
 /** An archive's minutes do not begin with the clock's. Two places further apart than this are not the same. */
 const DRIFT = 90;
 /** Asked again, the archive is to repeat at least so many seconds. */
@@ -47,6 +47,8 @@ const NEAR = 3;
 const FURTHER = 180;
 /** So close to where a recording has ended too early it is not joined any more: the provider is asked anew. */
 const LAST = 10;
+/** What is converted does not say when something was missing in the archive. It is that much shorter then, and no reason to ask again. */
+const MISSING = 600;
 
 const NO_RECORDING = "The provider has no recording of this program.";
 const TOO_SLOW = "The provider did not send this recording in time. Try again in a moment.";
@@ -113,13 +115,13 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
    * Looks at how fast the recording comes. The function it gives says whether that is fast enough to get to a second soon:
    * null as long as that cannot be told, as a connection takes a moment to get to its speed.
    */
-  const pace = (second) => {
+  const pace = (second, on = times.on) => {
     let at = Date.now(), here = cutter.reached, looks = 0;
     return () => {
       const took = Date.now() - at, came = cutter.reached - here;
       if (took < times.look) return null;
       at += took; here += came;
-      return looks++ ? (second - cutter.reached) * took <= times.on * came : null;
+      return looks++ ? (second - cutter.reached) * took <= on * came : null;
     };
   };
   /** Where this answer begins has shown. Returns another byte to ask from, when that gets there sooner than to read on. */
@@ -145,7 +147,7 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
     const place = /^bytes (\d+)-/.exec(headers["content-range"] || ""), length = Number(headers["content-length"]);
     if (byte && !(status === 206 && place)) { known.ranges = false; byte = 0; } else if (byte) byte = Number(place[1]);
     if (!byte && length) known.rate ??= length / Math.max(60, Math.min(minutes * 60, Date.now() / 1000 - start - second));
-    answer = { byte, second: second + (Number(headers["x-tesplay-skipped"]) || 0) + (byte ? byte / known.rate : 0), found: false, read: 0, flows: true, soon: null };
+    answer = { byte, second: second + (Number(headers["x-tesplay-skipped"]) || 0) + (byte ? byte / known.rate : 0), found: false, read: 0, flows: true, soon: null, whole: headers["x-tesplay-whole"] === "1" };
     try {
       for await (const chunk of response) {
         signal.throwIfAborted();
@@ -155,7 +157,7 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
         if (!cutter.begun && answer.found) {
           // Behind the place that was asked for there is nothing to wait for.
           const wrong = !answer.soon && answer.second > from + 1;
-          answer.soon ??= pace(from);
+          answer.soon ??= pace(from, hops ? WORTH * times.on : times.on);
           const next = wrong || answer.soon() === false ? hop() : null;
           if (next !== null) return next;
           reading ||= Date.now();
@@ -175,9 +177,11 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
       let failed = null, next = null;
       try { next = await part(second, byte, cutter.begun ? cutter.reached : from); } catch (error) { signal.throwIfAborted(); failed = error; }
       if (next !== null) { byte = next; cutter.join(); continue; }
-      // When it ends before the place that was asked for, the last one is taken.
-      const begun = cutter.settle(), fresh = begun && cutter.reached > before + 0.1, recording = Date.now() / 1000 < end + RECORDED_LATE;
+      // When it ends before the place that was asked for, the last one is taken. One that broke off is asked for again first.
+      const begun = failed && failures < times.tries ? !!cutter.begun : cutter.settle(), fresh = begun && cutter.reached > before + 0.1, recording = Date.now() / 1000 < end + RECORDED_LATE;
       if (begun && cutter.reached >= duration - 1) break;
+      // Asked for when the programme was over, and come to the end that its provider had named: there is no more.
+      if (converted && begun && !failed && answer.whole && asked / 1000 > end + RECORDED_LATE && duration - cutter.reached < MISSING) break;
       // Of a programme that is over everything should have come. What breaks off may have been ended for another screen.
       const why = (failed || !recording) && broken();
       if (why) throw failed ?? httpError(502, why);
@@ -194,6 +198,8 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
       await room();
       // Where it breaks off before it gets to anything new, it is asked for less of what is here already.
       if (begun) second = minuteOf(cutter.reached - (failures ? 0 : OVERLAP));
+      // A part that was not given, or held nothing to begin with: then everything is read, from the front.
+      if (byte && !begun) hops = HOPS;
       byte = 0;
       cutter.join({ second, anew: converted });
     }
