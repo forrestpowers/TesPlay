@@ -43,6 +43,13 @@ test('a provider that fails is left alone, longer each time, while others go on'
   clock.now += 10 * MINUTE; await refresh.step(); assert.equal(log.length, 4);
 });
 
+test('many small lists: some that fail do not hold up the others for long', async (t) => {
+  const { refresh, clock, state, stored } = setup(Array.from({ length: 60 }, (_, i) => `a${i}`), { restMs: 20 * MINUTE }); t.after(() => refresh.close());
+  state.outcome = (name) => { if (Number(name.slice(1)) < 12) throw new Error('nothing of this channel'); return 'same'; };
+  const began = clock.now, until = began + 6 * HOUR; while (clock.now < until) clock.now += await refresh.step();
+  assert.ok(stored.slice(12).every((list) => list.storedAt >= began), 'every other one was renewed');
+});
+
 test('one list that always fails does not keep the others of its provider old', async (t) => {
   const { refresh, clock, state, stored } = setup(['a1', 'a2', 'a3']); t.after(() => refresh.close());
   state.outcome = (name) => { if (name === 'a1') throw new Error('this category is broken'); return 'same'; };

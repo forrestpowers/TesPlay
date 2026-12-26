@@ -520,7 +520,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   async function askPast(c, channel, days, known, signal) {
     const programs = joinGuides(known?.programs ?? [], await programsIn(c, await xtream(c, "get_simple_data_table", { stream_id: channel }, signal)), keptSince(days + 1));
     // Those of channels that are gone, or do not keep anything any more, are dropped after a while.
-    ctx.writeGuides?.(c.id, [{ guide: pastGuides(c) + channel, at: Date.now(), programs }], keptSince(8) * 1000);
+    ctx.writeGuides?.(c.id, [{ guide: pastGuides(c) + channel, at: Date.now(), programs }], keptSince(31) * 1000);
     return programs;
   }
   /** The same as `{ programs }`, from what is known when the provider does not answer; it is then `failed`. */
@@ -592,7 +592,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     }
     return lists;
   }
-  ctx.pastRefresh = createCatalogRefresh({ lists: storedPast, hours: refreshHours && PAST_HOURS, stop: watching, busy, firstMs: 4 * 60_000, gapMs: 2000 });
+  ctx.pastRefresh = createCatalogRefresh({ lists: storedPast, hours: refreshHours && PAST_HOURS, stop: watching, busy, firstMs: 4 * 60_000, gapMs: 2000, restMs: 20 * 60_000 });
   const youtubeSignInLimit = rateLimit({ windowMs: 60000, limit: 6, keyGenerator: (req) => req.user.id, standardHeaders: "draft-8", legacyHeaders: false, message: { error: "Too many Google sign-in attempts. Try again in a minute." } });
   if (innertube) registerInnertubeRoutes(app, { connection, route, art, service: innertube, limiter: youtubeSignInLimit,
     favorites: ctx.favoriteChannels });

@@ -13,7 +13,7 @@ const MINUTE = 60_000, HOUR = 60 * MINUTE;
  * `stop()` whether to give up what was begun. `hours` is the age at which a list is fetched
  * again; 0 never does. `tidy()` runs once, first.
  */
-export function createCatalogRefresh({ lists, busy = () => false, stop = busy, tidy, hours = 12, firstMs = 2 * MINUTE, gapMs = 20_000, now = Date.now }) {
+export function createCatalogRefresh({ lists, busy = () => false, stop = busy, tidy, hours = 12, firstMs = 2 * MINUTE, gapMs = 20_000, restMs = 6 * HOUR, now = Date.now }) {
   // Providers that failed and lists with odd answers: left alone until a time, longer each time.
   const failed = new Map(), odd = new Map(), replaced = new Map(), tried = new Map();
   /** A list is as old as its last answer or attempt, so one that keeps failing does not stay the first in line. */
@@ -49,7 +49,7 @@ export function createCatalogRefresh({ lists, busy = () => false, stop = busy, t
         if (signal.aborted) return MINUTE;
         tried.set(list.id, now());
         const times = (failed.get(list.provider)?.times || 0) + 1;
-        failed.set(list.provider, { times, until: now() + Math.min(6 * HOUR, 10 * MINUTE * 2 ** (times - 1)) });
+        failed.set(list.provider, { times, until: now() + Math.min(restMs, 10 * MINUTE * 2 ** (times - 1)) });
       } finally { clearInterval(watch); controller = null; }
     }
     // Many lists make one library: it is joined again after the last of them, or now and then.

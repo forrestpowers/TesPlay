@@ -236,7 +236,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       // A past programme comes like a channel, only faster. TesPlay may want some seconds at its start left out.
       const vod = body?.mode === "vod", recording = !vod && body?.recording === true, skip = recording ? number(body.skip, 0, 0, 120) : 0;
       if (vod && !relay) return json(res, 404, { error: "This transcoder does not convert movies." });
-      let job, entry = null, sent = 0, skipped = 0, changed = false, stuck = false, watchdog, whole = () => false;
+      let job, entry = null, sent = 0, skipped = 0, changed = false, stuck = false, watchdog, named = false, whole = () => false;
       // A conversion that never produces output is stuck on the provider.
       const watch = () => { watchdog = setTimeout(() => { if (sent) return; stuck = true; job?.stop(); }, firstBytesMs); };
       const viewer = (vod || recording) && typeof body.viewer === "string" ? body.viewer.slice(0, 100) : null, before = viewers.get(viewer);
@@ -320,6 +320,8 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
         if (controller.signal.aborted) { upstream.destroy(); return; }
         job = transcoder.start({ input, signal: controller.signal, profile: sized, copyVideo, skip });
         whole = () => recording && upstream.readableEnded;
+        // Its provider says how much there is: a recording that ends has come to that end then.
+        named = recording && Number(upstream.headers["content-length"]) > 0;
         // A picture that is passed through begins where the provider's stream does.
         if (!copyVideo) skipped = skip;
         if (skipped) {
@@ -347,7 +349,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       };
       job.output.on("data", (chunk) => {
         sent += chunk.length;
-        if (!res.headersSent) res.writeHead(200, { "content-type": "video/mp2t", "cache-control": "no-store", ...(changed ? { "x-tesplay-replaced": "1" } : {}), ...(skipped ? { "x-tesplay-skipped": String(skipped) } : {}) });
+        if (!res.headersSent) res.writeHead(200, { "content-type": "video/mp2t", "cache-control": "no-store", ...(changed ? { "x-tesplay-replaced": "1" } : {}), ...(skipped ? { "x-tesplay-skipped": String(skipped) } : {}), ...(named ? { "x-tesplay-whole": "1" } : {}) });
         const come = clock?.(chunk);
         if (come?.span >= LEARN_MS) uneven.set(source.host, come.behind);
         if (held) {
@@ -368,7 +370,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       release();
       if (controller.signal.aborted || res.writableFinished) return;
       // A film that could not be read to its end does not end like one: TesPlay opens it again from there.
-      if (sent && entry?.broken && res.socket) return res.socket.destroySoon();
+      if (sent && (entry?.broken || named && !whole()) && res.socket) return res.socket.destroySoon();
       if (sent) return res.end();
       // The provider's file was read to its end, and holds no more than the seconds left out: no failure, there is nothing
       // more. The type is what a TesPlay server that knows no 204 goes by: it takes this for a recording without content.

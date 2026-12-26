@@ -16,11 +16,14 @@ import { httpError } from "./security.js";
 
 export const RECORDING_TIMES = {
   /** A viewer waits no longer than this for a recording to begin; for one that is converted, a little longer. */
-  begin: 20_000, convert: 35_000,
+  begin: 20_000, convert: 55_000,
   /** So long what comes is read to get to the second asked for. After that it begins where it is. */
   skip: 6_000,
-  /** A place further on is read up to when that takes no longer than `on`. How fast it comes is looked at so often. */
-  look: 300, on: 1500,
+  /**
+   * A place further on is read up to when that takes no longer than `on`: to ask for it would be sooner by a second or two,
+   * but many providers count every question as a stream for minutes. How fast it comes is looked at so often.
+   */
+  look: 300, on: 3000,
   /** Between two questions to a provider that has refused or broken off. */
   again: [700, 1500, 3000, 6000, 12_000, 15_000, 15_000],
   /** The same before there is anything to show. Some providers count a connection for some seconds after it was closed. */
@@ -29,7 +32,7 @@ export const RECORDING_TIMES = {
    * Between two questions for what was recorded since: at least so long, and until this is all that the viewer has left.
    * And how long nothing new may come.
    */
-  poll: 20_000, left: 45_000, idle: 300_000,
+  poll: 60_000, left: 45_000, idle: 300_000,
 };
 /** The last minutes of a programme take a while to get into the archive. */
 export const RECORDED_LATE = 180;
@@ -75,8 +78,10 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
    * does begin at once that shows. `points` are the places found in this minute's recording, to reckon others from.
    */
   let answer = null, points = [], hops = 0, reading = 0, noted = 0;
-  /** Where the viewer was last known to be, and when. Up to `target` it is read whether they have enough or not. */
+  /** Where the viewer was last known to be, as a second of the player, and when. Up to `target` it is read whether they have enough or not. */
   let seen = { second: from, at: Date.now() }, target = -Infinity;
+  /** The last call of `reach`: one before it has no say any more. */
+  let reaching = null;
   ready.promise.catch(() => {});
   out.on("error", () => {}).on("drain", () => { full = false; });
   const relay = relayConversion(out, { keep, ...(wait ? { wait } : {}), closed: () => { leaving.abort(); clearTimeout(limit); ready.reject(httpError(410, "This recording was closed.")); closed(); } });
@@ -193,8 +198,12 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
       failures = failed && !fresh ? failures + 1 : 0;
       if (failures > (begun ? times.again.length : times.tries)) throw failed;
       // What was recorded since is asked for when the viewer needs it. Nobody gets further in a time than that time.
-      const left = (cutter.reached - seen.second) * 1000 - (Date.now() - seen.at) - times.left;
-      await delay(failed ? times.again[Math.max(0, failures - 1)] : recording ? Math.max(0, asked + times.poll - Date.now(), Math.min(left, times.idle / 2)) : 0, undefined, { signal });
+      if (failed) await delay(times.again[Math.max(0, failures - 1)], undefined, { signal });
+      else if (recording) {
+        // They may have gone further on meanwhile: that is looked at again and again.
+        const ended = Date.now(), left = () => Math.max(asked + times.poll, Math.min(seen.at + (cutter.shown - seen.second) * 1000 - times.left, ended + times.idle / 2)) - Date.now();
+        for (let ms; (ms = left()) > 0;) await delay(Math.min(ms, 1000), undefined, { signal });
+      }
       await room();
       // Where it breaks off before it gets to anything new, it is asked for less of what is here already.
       if (begun) second = minuteOf(cutter.reached - (failures ? 0 : OVERLAP));
@@ -228,16 +237,17 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
      * read up to there, and the player before gets nothing any more. Null when the provider has to be asked for it.
      */
     async reach(second) {
-      const wanted = placeOf(second);
+      const wanted = placeOf(second), mine = reaching = {};
       let place = near(second);
       if (!place && !converted && answer?.flows && wanted > cutter.reached && wanted - cutter.reached <= FURTHER) {
         const soon = pace(wanted);
-        target = Math.max(target, wanted + NEAR); relay.run();
-        while (!(place = near(second)) && answer.flows && !signal.aborted && soon() !== false) await delay(10);
-        relay.run(false);
+        target = wanted + NEAR; relay.run();
+        while (reaching === mine && !(place = near(second)) && answer.flows && !signal.aborted && soon() !== false) await delay(10);
       }
+      if (reaching !== mine) throw httpError(410, "This recording was closed.");
+      target = -Infinity; relay.run(false);
       if (signal.aborted) return null;
-      if (place) seen = { second: place.place, at: Date.now() };
+      if (place) seen = { second: place.seconds, at: Date.now() };
       return place;
     },
     end: relay.end,

@@ -263,6 +263,9 @@ test('a guide that forgets sooner than the channel is remembered, also over a re
   assert.equal((await f.owner.raw(`/api/connections/${f.id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'TV' }) })).status, 200);
   assert.deepEqual([kept(), f.app().store.guideTimes(f.id, '=').size], [1, 0]);
   f.app().store.writeGuides(f.id, [{ guide: name, at: now - 25 * HOUR * 1000, programs: told }]); f.world.noGuide = true; assert.equal((await past())[0].title, programs[0].title); assert.equal((await f.owner.ask(`/api/epg/past?connectionId=${f.id}&itemId=3`)).data.failed, undefined);
+  // Nor does it go when TesPlay was off for more than a week: another channel may keep more days than this one.
+  const other = name.replace(/3$/, '1'); assert.notEqual(other, name); f.world.noGuide = false;
+  f.app().store.writeGuides(f.id, [{ guide: other, at: now - 9 * 24 * HOUR * 1000, programs: told }, { guide: name, at: now - 25 * HOUR * 1000, programs: told }]); await past(); assert.equal(kept(), 2);
   assert.equal((await f.owner.raw(`/api/connections/${f.id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 200); assert.equal(kept(), 0);
 });
 

@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { browserBegins, describeProbe, keyframeProbeArguments, lightEnough, liveProbeArguments, tonemapChoices, transcodeArguments, DEFAULT_PROFILE } from "../server/transcoder.js";
 import { createInputRelay, createLiveProbe, createTranscoderHandler, transcoderConfig } from "../server/transcoder-service.js";
 import { planTitleConversion } from "../server/providers.js";
@@ -242,6 +243,18 @@ test("a recording that ends within the seconds left out is no failure", async (t
   assert.equal((await post(false)).status, 502, "a channel has no end");
   broken = true; assert.equal((await post(true)).status, 502, "the provider broke off: there may be more");
   broken = false; code = 1; assert.equal((await post(true)).status, 502);
+});
+
+test("the end of a converted recording is told from a provider that breaks off", async (t) => {
+  let length = "1000", broken = false;
+  const transcoder = { encoder: "software", active: 0, limit: 3, start({ input }) { const output = new PassThrough(); return { output, stop() {}, exit: new Promise((resolve) => { input.on("data", () => output.write(packet)); for (const over of ["end", "error"]) input.once(over, () => { output.end(); setImmediate(resolve, { code: 0, stderr: "" }); }); }) }; } };
+  const request = async () => Object.assign(Readable.from((async function* () { yield packet; await delay(20); if (broken) throw new Error("broken off"); })()), { statusCode: 200, headers: { "content-type": "video/mp2t", ...(length ? { "content-length": length } : {}) } });
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, request, log: {} }));
+  const post = async (recording) => { const response = await fetch(`${base}/transcode`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ url: "http://203.0.113.5/timeshift/1.ts", recording }) }); return [response.headers.get("x-tesplay-whole"), await response.arrayBuffer().then((body) => body.byteLength, () => "broken off")]; };
+  assert.deepEqual(await post(true), ["1", 188]); assert.deepEqual(await post(false), [null, 188]);
+  broken = true; assert.deepEqual(await post(true), ["1", "broken off"]);
+  // Without a length nobody can tell: it ends as it always did.
+  length = ""; assert.deepEqual(await post(true), [null, 188]);
 });
 
 test("a light picture that no browser can begin with is not passed through", async (t) => {

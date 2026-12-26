@@ -1609,8 +1609,8 @@ export function createMediaService(ctx) {
     gone();
     if (same && open.height === height) {
       // The player that is open is done with: it would only stop what is read up to the new place.
-      open.moving = true;
-      try { place = await open.recording.reach(from); } finally { open.moving = false; }
+      const moving = open.moving = {};
+      try { place = await open.recording.reach(from); } finally { if (open.moving === moving) open.moving = null; }
       gone();
     }
     // The seconds of the player that is open are not the programme's when something was missing before.

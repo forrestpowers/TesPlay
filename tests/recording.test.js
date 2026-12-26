@@ -183,6 +183,14 @@ test('a place that would take too long to get to is left to a new question', asy
   recording.end(); assert.equal(await recording.reach(10), null);
 });
 
+test('a jump that is given up for another has no say any more', async (t) => {
+  const provider = archive({ cast: HEAVY, answer: () => ({ slow: 1 }) }), recording = open(t, provider, { end: 175, times: { ...TIMES, on: 5000 } });
+  await recording.ready; const viewer = player(recording, 0, { takes: 1e6 }); await until(() => viewer.size() >= 1e6, 'it plays');
+  const given = assert.rejects(recording.reach(90), { status: 410 }); await delay(20);
+  const place = await recording.reach(130); assert.ok(place.seconds >= 127 && place.seconds <= 130, `${place.seconds}`);
+  await given; assert.equal(provider.asked.length, 1);
+});
+
 test('what was recorded since is asked for when the viewer needs it', async (t) => {
   // It began two minutes ago, and all of it is read at once.
   const base = Math.floor(Date.now() / 60_000) * 60 - 120, now = () => Date.now() / 1000, asked = async (times, ms) => {
@@ -195,6 +203,9 @@ test('what was recorded since is asked for when the viewer needs it', async (t) 
   await until(() => seldom.asked.length > 1, 'some time it is asked again'); await delay(150); assert.equal(seldom.asked.length, 2);
   // Closer to what is on now there is less left.
   assert.ok(await recording.reach(now() - base - 2)); await until(() => seldom.asked.length > 5, 'then it is asked more often');
+  // Also when it had been put off for much longer.
+  const [late, further] = await asked({ left: 5000, idle: 60_000 }, 50); assert.equal(late.asked.length, 1);
+  assert.ok(await further.reach(now() - base - 2)); await until(() => late.asked.length > 1, 'it is looked at again');
 });
 
 test('behind a gap in the recording a player counts other seconds than the programme', async (t) => {
