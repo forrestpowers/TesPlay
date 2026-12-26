@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createYouTubeResolver, normalizeYouTube, validateYouTubeId } from '../server/youtube.js';
 const id = 'eRsGyueVLvQ';
 const info = () => ({ id, requested_formats: [
@@ -45,12 +48,22 @@ test('yt-dlp arguments isolate server config, avoid downloads and sanitize extra
     assert.ok(!template.includes('fragments'));
     assert.deepEqual(args.slice(-2), ['--', `https://www.youtube.com/watch?v=${id}`]);
     assert.equal(options.timeout, 90000);
-    assert.equal(options.maxBuffer, 8 * 1024 * 1024);
+    assert.equal(options.maxBuffer, 64 * 1024 * 1024);
     return { stdout: output() };
   } });
   assert.ok((await resolver(id)).audio);
   const broken = createYouTubeResolver({ enabled: true, resolverUrl: '', run: async () => { throw new Error('upstream signed=secret'); } });
   await assert.rejects(broken(id), error => error.status === 502 && !error.message.includes('secret'));
+});
+test('a video with automatic subtitles in twenty languages plays: yt-dlp lists each in 157 more', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'tesplay-yt-dlp-')), binary = join(folder, 'yt-dlp'); t.after(() => rm(folder, { recursive: true, force: true }));
+  const url = `https://www.youtube.com/api/timedtext?v=${id}&kind=asr&lang=en&signature=${'s'.repeat(400)}`;
+  await writeFile(binary, `#!${process.execPath}
+const each = more => Array.from({ length: 7 }, () => ({ ext: 'json3', url: ${JSON.stringify(url)} + more, name: 'English' })), automatic = { 'en-orig': each('') };
+for (let i = 0; i < 20 * 157; i++) automatic['x' + i] = each('&tlang=x' + i);
+process.stdout.write(JSON.stringify({ ...${output()}, subtitles: null, automatic }));`, { mode: 0o755 });
+  const found = await createYouTubeResolver({ enabled: true, resolverUrl: '', binary })(id);
+  assert.ok(found.audio); assert.deepEqual(found.subtitles.map(track => track.id), ['en.automatic']);
 });
 test('compact output supports combined streams, unlabelled HLS audio and preserves validation', async () => {
   const resolve = metadata => createYouTubeResolver({ enabled: true, resolverUrl: '', run: async () => ({ stdout: output(metadata) }) })(id);

@@ -850,7 +850,10 @@ export function createInnertubeService({
   }
   /** The subtitles that came with a video's streams. One that needs a proof-of-origin token takes it once it is chosen. */
   function subtitlesOf(yt, info, videoId) {
-    return subtitleTracks((info.captions?.caption_tracks || []).map(track => ({ url: track.base_url, name: text(track.name) })))
+    const { caption_tracks, audio_tracks, default_audio_track_index: sound } = info.captions || {}, listed = caption_tracks || [];
+    // Those of the sound that plays come first: of the automatic ones, the first is then in the language that is spoken.
+    const first = (audio_tracks?.[sound ?? 0]?.caption_track_indices || []).map(index => listed[index]).filter(Boolean);
+    return subtitleTracks([...first, ...listed].map(track => ({ url: track.base_url, name: text(track.name) })))
       .map(track => needsToken(track) ? { ...track, token: async () => ({ pot: await poToken(videoId), potc: '1', c: yt.session?.context?.client?.clientName }) } : track);
   }
   /** A live session over the H.264 and AAC segment URLs of a live player response, or null without them. */

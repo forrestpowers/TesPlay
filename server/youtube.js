@@ -5,9 +5,16 @@ import { subtitleTracks } from './youtube-subtitles.js';
 const execute = promisify(execFile);
 // Full metadata can include millions of fragment entries for long videos. Print
 // only the selected stream fields, retaining all inputs used by validation below.
-const streamTemplate = '{"info":%(.{id,is_live,live_status,has_drm,url,vcodec,acodec,protocol,http_headers})j,"formats":%(requested_formats.:.{url,vcodec,acodec,protocol,http_headers,has_drm})j,"subtitles":%(subtitles|null)j,"automatic":%(automatic_captions|null)j}';
-/** yt-dlp lists every track in each of seven formats, and the automatic one in every language YouTube translates to. */
-const listedSubtitles = ({ subtitles, automatic }) => [subtitles, automatic].flatMap(tracks => Object.values(tracks || {})).map(formats => formats?.[0]);
+const streamTemplate = '{"info":%(.{id,is_live,live_status,has_drm,language,url,vcodec,acodec,protocol,http_headers})j,"formats":%(requested_formats.:.{url,vcodec,acodec,protocol,http_headers,has_drm})j,"subtitles":%(subtitles|null)j,"automatic":%(automatic_captions|null)j}';
+/** yt-dlp lists every track in each of seven formats, and each automatic one in every language YouTube translates to: 0.5 MB a track, and there are 20 at times. */
+const MAX_ANSWER_BYTES = 64 * 1024 * 1024;
+/** One address of each track. The automatic one in the language that is spoken comes first, as in YouTube's own list. */
+function listedSubtitles({ info, subtitles, automatic }) {
+  // Of a picture and its sound, the sound comes last: "en-US" here, where the track is called "en-orig".
+  const language = String(info?.language || '').split('+').at(-1).split('-')[0];
+  const spoken = Object.keys(automatic || {}).find(key => language && key.endsWith('-orig') && key.split('-')[0] === language);
+  return [spoken && { spoken: automatic[spoken] }, subtitles, automatic].flatMap(tracks => Object.values(tracks || {})).map(formats => formats?.[0]);
+}
 
 export function validateYouTubeId(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(value)) throw providerError('Enter a valid YouTube video ID.', 400);
@@ -66,7 +73,7 @@ export function createYouTubeResolver({ binary = process.env.YT_DLP_PATH || 'yt-
         '--socket-timeout', '15', '--retries', '1', '--extractor-retries', '1', '--js-runtimes', `node:${process.execPath}`, ...potArgs,
         '-f', `bv[protocol^=m3u8][height<=${ceiling}][vcodec^=avc1]+ba[protocol^=m3u8]/bv*[height<=${ceiling}][vcodec^=avc1]+ba[acodec^=mp4a]/b[height<=${ceiling}][ext=mp4]`,
         '--', `https://www.youtube.com/watch?v=${id}`,
-      ], { timeout: 90000, maxBuffer: 8 * 1024 * 1024, signal, windowsHide: true });
+      ], { timeout: 90000, maxBuffer: MAX_ANSWER_BYTES, signal, windowsHide: true });
       const compact = JSON.parse(stdout);
       return normalizeYouTube({ ...compact.info, requested_formats: compact.formats, subtitles: listedSubtitles(compact) }, id);
     } catch (error) {

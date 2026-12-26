@@ -56,6 +56,20 @@ test('written subtitles keep their lines and characters, and are never more than
   assert.ok(parseSubtitles(timedTextToVtt({ events: [line(0, 1000, '&'.repeat(9000))] }), 'webvtt')[0].text.length <= 2000);
 });
 
+test('colored and animated subtitles show a line once, and others stay exactly as they are', () => {
+  const read = events => parseSubtitles(timedTextToVtt({ events }), 'webvtt').map(cue => [cue.startSeconds, cue.endSeconds, cue.text]);
+  const drawn = (start, length, text) => ({ ...line(start, length, text), pPenId: 2, wpWinPosId: 1 }), inside = (start, length, text) => ({ ...line(start, length, text), segs: [{ utf8: text, pPenId: 3 }] });
+  assert.deepEqual(read([drawn(1000, 1000, 'WHAT ARE YOU?!'), drawn(1000, 1000, 'WHAT ARE YOU?!'), inside(1500, 1000, 'Two  layers'), inside(1500, 1000, '\u200bTwo layers')]), [[1, 2, 'WHAT ARE YOU?!'], [1.5, 2.5, 'Two layers']]);
+  assert.deepEqual(read([...Array.from({ length: 5 }, (_, i) => drawn(1000 + i * 67, 66, 'moving')), drawn(9000, 1000, 'moving')]), [[1, 1.334, 'moving'], [9, 10, 'moving']], 'a new event for each picture, and the same words later');
+  assert.deepEqual(read([line(1000, 4000, '>> Yes.'), line(3000, 4000, '>> Yes.'), line(7000, 1000, '>> Yes.')]), [[1, 5, '>> Yes.'], [3, 7, '>> Yes.'], [7, 8, '>> Yes.']], 'said twice');
+});
+
+test('a line without anything to read does not take the other lines away', () => {
+  for (const nothing of ['&nbsp;', ' &NBSP;\n&nbsp; ', '\u0007', '\u007f', '&\u0001nbsp;']) {
+    assert.deepEqual(parseSubtitles(timedTextToVtt({ events: [line(0, 1000, 'one'), line(2000, 1000, nothing), line(4000, 1000, 'two&nbsp;words\u0007\tmore')] }), 'webvtt').map(cue => cue.text), ['one', 'two words more'], JSON.stringify(nothing));
+  }
+});
+
 test('subtitles that YouTube does not send are explained without their address, and a token goes along where one is needed', async () => {
   const [track] = subtitleTracks([{ url: address('lang=en') }]), asked = [];
   const answers = [new Error(`HTTP 429 for ${track.url}`), '', {}, { events: [] }];
@@ -103,6 +117,27 @@ test('the subtitles in YouTube\'s answer to its own apps come with the video, an
   assert.deepEqual(asked, ['visitor'], 'no token is asked for before the subtitles are chosen');
   assert.deepEqual(await found.subtitles[1].token(), { pot: `token for ${id}`, potc: '1', c: 'VISIONOS' });
   assert.deepEqual((await service(undefined).resolve({}, null, id)).subtitles, []);
+});
+
+test('of automatic subtitles in many languages, the one that is spoken comes first, however the video was found', async () => {
+  const codes = ['ar', 'bn', 'nl', 'en'], list = codes.map(code => ({ base_url: address(`kind=asr&lang=${code}`), name: { text: code }, kind: 'asr' }));
+  const format = (mime_type, more) => ({ mime_type, decipher: async () => 'https://r1.googlevideo.com/videoplayback?expire=9999999999', url: 'x', content_length: 1000, bitrate: 1000, ...more });
+  const found = async captions => (await createInnertubeService({ getConnection: () => null, saveConfig() {}, env: {}, log: {}, probe: async () => true, visitorData: async () => 'visitor',
+    createInnertube: async () => ({ session: { on() {}, player: {}, context: { client: {} } }, getBasicInfo: async () => ({ playability_status: { status: 'OK' }, basic_info: { title: 'Video' }, captions,
+      streaming_data: { adaptive_formats: [format('video/mp4; codecs="avc1.64001f"', { itag: 136, height: 720, has_video: true }), format('audio/mp4; codecs="mp4a.40.2"', { itag: 140, has_audio: true })] } }) }),
+  }).resolve({}, null, id)).subtitles.map(track => track.language);
+  assert.deepEqual(await found({ caption_tracks: list, audio_tracks: [{ caption_track_indices: [0, 1, 2, 3] }, { caption_track_indices: [3, 0, 1, 9] }], default_audio_track_index: 1 }), ['en', 'ar', 'bn', 'nl']);
+  assert.deepEqual(await found({ caption_tracks: list, audio_tracks: [{ caption_track_indices: [3, 0, 1, 2] }] }), ['en', 'ar', 'bn', 'nl']);
+  assert.deepEqual(await found({ caption_tracks: list }), codes); assert.deepEqual(await found({ caption_tracks: list, audio_tracks: [{}], default_audio_track_index: 4 }), codes);
+  const each = query => [{ ext: 'json3', url: address(`kind=asr&${query}`) }];
+  const automatic = { 'ar-orig': each('lang=ar'), ar: each('lang=ar'), en: each('lang=ar&tlang=en'), 'nl-orig': each('lang=nl'), 'en-orig': each('lang=en') };
+  const listed = async language => (await createYouTubeResolver({ enabled: true, resolverUrl: '', run: async (_binary, args) => {
+    assert.match(args[args.indexOf('--print') + 1], /^\{"info":%\(\.\{[^}]*\blanguage\b/);
+    return { stdout: JSON.stringify({ info: { id, language }, formats: [{ url: 'https://test.googlevideo.com/video', vcodec: 'avc1', acodec: 'none' }, { url: 'https://test.googlevideo.com/audio', vcodec: 'none', acodec: 'mp4a' }], subtitles: { de: [{ url: address('lang=de') }] }, automatic }) };
+  } })(id)).subtitles.map(track => track.id);
+  assert.deepEqual(await listed('en-US'), ['en.automatic', 'de', 'ar.automatic', 'nl.automatic']);
+  assert.deepEqual(await listed('ar+en-US'), ['en.automatic', 'de', 'ar.automatic', 'nl.automatic'], 'the sound comes after the picture');
+  for (const unknown of [null, undefined, 'sv']) assert.deepEqual(await listed(unknown), ['de', 'ar.automatic', 'nl.automatic', 'en.automatic']);
 });
 
 test('one link serves all subtitles of a video: read once, for its viewer only, and again after a failure', async (t) => {

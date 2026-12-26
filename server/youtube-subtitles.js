@@ -44,11 +44,13 @@ const clock = milliseconds => {
   return `${two(Math.floor(at / 3_600_000))}:${two(Math.floor(at / 60_000) % 60)}:${two(Math.floor(at / 1000) % 60)}.${String(at % 1000).padStart(3, '0')}`;
 };
 const escaped = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const readable = text => text.replace(/[\u200b\ufeff]/g, '').split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n').slice(0, MAX_TEXT);
+/** What the player would leave out goes here already, "&nbsp;" too: it refuses all subtitles for a single empty one. */
+const readable = text => text.replace(/[\0-\x08\x0e-\x1f\x7f\u200b\ufeff]/g, '').replace(/&nbsp;/gi, ' ').split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n').slice(0, MAX_TEXT);
 
 /**
  * YouTube's timed text as WebVTT. Automatic subtitles come line by line, each to be shown until the
  * second line after it begins: two lines that roll up, as on YouTube. (Its own WebVTT repeats them.)
+ * Colored and animated ones repeat a line for each layer and step of it: shown once, for as long as any of them.
  */
 export function timedTextToVtt(document) {
   const lines = [];
@@ -59,10 +61,15 @@ export function timedTextToVtt(document) {
     const length = Number(event.dDurationMs) > 0 ? Number(event.dDurationMs) : 4000;
     // More of what is already on the screen, as subtitles that were typed live have it.
     if (event.aAppend && last) { last.text += text; last.end = Math.max(last.end, start + length); }
-    else lines.push({ start, end: start + length, text });
+    else lines.push({ start, end: start + length, text, styled: [event, ...event.segs].some(part => part?.pPenId !== undefined) });
   }
   lines.sort((a, b) => a.start - b.start);
-  const shown = lines.map(line => ({ ...line, text: readable(line.text) })).filter(line => line.text);
+  const shown = [];
+  for (const { start, end, text: raw, styled } of lines) {
+    const text = readable(raw), same = styled && shown.slice(-20).findLast(line => line.text === text && start <= line.end + 50);
+    if (same) same.end = Math.max(same.end, end);
+    else if (text) shown.push({ start, end, text });
+  }
   // A recording of half a day has more lines than the player takes: several to a subtitle then.
   const together = Math.max(1, Math.ceil(shown.length / MAX_CUES)), cues = [];
   for (let index = 0; index < shown.length; index += together) {
