@@ -312,9 +312,9 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
         }
       } else if (camera) {
         const address = source.toString();
-        const { copyVideo, height, fps } = planCamera(await seenCamera(address, controller.signal), Number(body?.height) || null, { passthrough: passthrough && copyAllowed(address) });
+        const { copyVideo, height, fps, level } = planCamera(await seenCamera(address, controller.signal), Number(body?.height) || null, { passthrough: passthrough && copyAllowed(address) });
         if (controller.signal.aborted) return;
-        job = transcoder.start({ camera: address, signal: controller.signal, profile: { ...profileForHeight(profile, height), fps }, copyVideo });
+        job = transcoder.start({ camera: address, signal: controller.signal, profile: { ...profileForHeight(profile, height), fps }, copyVideo, level });
         // Perhaps it sends something else by now: next time it is looked at again, and converted.
         job.exit.then(() => { if (sent || controller.signal.aborted) return; seen.delete(address); if (copyVideo) refuseCopy(address); });
       } else {

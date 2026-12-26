@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { assertCameraHost, cameraStill, cameraStream, cameraTrouble, createCameraProbe, createCameraStill, planCamera, withoutAddress } from "../server/camera-input.js";
+import { assertCameraHost, cameraStill, cameraStream, cameraTrouble, createCameraProbe, createCameraStill, fittingLevel, planCamera, withoutAddress } from "../server/camera-input.js";
 import express from "express";
 import { registerCameraRoutes } from "../server/cameras.js";
 import { createApp } from "../server/index.js";
@@ -53,6 +53,12 @@ test("H.264 passes through where it fits, and everything else is converted", () 
   assert.equal(planCamera(camera("h264", 480, 60), 720).copyVideo, false);
   assert.deepEqual(planCamera(camera("hevc", 1440, 60), null), { copyVideo: false, height: 1080, fps: 30 });
   assert.equal(planCamera(camera("h264", 480), 720, { passthrough: false }).copyVideo, false);
+  // A level no higher than the picture needs, or the decoder holds pictures back.
+  assert.deepEqual([[640, 360], [1280, 720], [1920, 1080], [1536, 2048], [3840, 2160]].map(([width, height]) => fittingLevel({ width, height })), ["3", "3.1", "4", "5", "5.1"]);
+  assert.equal(fittingLevel({ width: 1280, height: 720, refs: 8 }), "4");
+  assert.equal(fittingLevel({ width: 7680, height: 4320 }), null); assert.equal(fittingLevel({ height: 720 }), null);
+  const seen = camera("h264", 720); Object.assign(seen.video, { width: 1280, refs: 1 });
+  assert.equal(planCamera(seen, null).level, "3.1"); assert.equal(planCamera(seen, 480).level, undefined);
   for (const encoder of ["vaapi", "vaapi-lp", "software"]) {
     const given = transcodeArguments({ encoder, camera: "rtsp://192.168.1.20/x" });
     assert.equal(given[given.indexOf("-i") + 1], "rtsp://192.168.1.20/x");
