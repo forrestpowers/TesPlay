@@ -14,6 +14,7 @@ import { plainText, mediaDate } from "./text.js";
 import { validateRemoteUrl } from "./media.js";
 import { readName } from "./catalog-text.js";
 import { search } from "./catalog-search.js";
+import { archiveDays } from "./catchup.js";
 
 export const TMDB_CARD = "w342", TMDB_STILL = "w300", TMDB_BACKDROP = "w1280";
 // An ordinary TMDB picture address: parsing and rebuilding it would give the same text back.
@@ -53,8 +54,11 @@ const align8 = (n) => (n + 7) & ~7;
 /** A provider's answer as a list: providers send one object where a list of one is meant. */
 export const listOf = (value) => (value == null ? [] : Array.isArray(value) ? value : [value]);
 
-// What `flags` says about a title: it has a poster that can be shown; its name says 4K, HDR or H.265.
-export const HAS_POSTER = 1, HEAVY = 2;
+// What `flags` says about a title: it has a poster that can be shown; its name says 4K, HDR or H.265; its channel keeps
+// what it has shown (see catchup.js).
+export const HAS_POSTER = 1, HEAVY = 2, ARCHIVED = 4;
+/** The form a part is written in now. Channels have a newer one, since they say how long they keep what they have shown. */
+const formOf = (kind) => (kind === "live" ? 3 : 2);
 /** Names as numbers: the words used, and per name which words in what order (see `readName`). */
 function wordColumns(kind, names, years) {
   const words = [], wordIndex = new Map(), ids = [], shape = new Uint8Array(names.length * 3), heavy = new Uint8Array(names.length);
@@ -97,10 +101,11 @@ export function buildPart(kind, raw, from = 0, to = raw.length) {
     const poster = kind === "live" ? x.stream_icon : tmdbSized(x.stream_icon || x.cover, TMDB_CARD);
     const backdrop = kind === "series" ? firstUrl(x.backdrop_path) : undefined;
     const categoryName = String(x.category_id ?? ""), year = String(x.year || x.releaseDate?.slice?.(0, 4) || "");
+    const catchupDays = kind === "live" ? archiveDays(x) : 0;
     const text = JSON.stringify({
       id, title, addedAt, type: kind, poster,
       ...(backdrop ? { backdrop: tmdbSized(backdrop, TMDB_BACKDROP) } : {}),
-      description: plainText(x.plot), year, category: `${kind}:${categoryName}`,
+      description: plainText(x.plot), year, category: `${kind}:${categoryName}`, ...(catchupDays ? { catchupDays } : {}),
     });
     if (used + text.length * 3 > json.length) {
       const grown = Buffer.allocUnsafeSlow(Math.max(json.length * 2, used + text.length * 3));
@@ -114,7 +119,7 @@ export function buildPart(kind, raw, from = 0, to = raw.length) {
     cats[count] = category;
     added[count] = Date.parse(addedAt || "") || 0;
     // Only film and series rows ask for titles with a poster.
-    flags[count] = kind !== "live" && usableArtwork(poster) ? HAS_POSTER : 0;
+    flags[count] = kind === "live" ? (catchupDays ? ARCHIVED : 0) : usableArtwork(poster) ? HAS_POSTER : 0;
     const film = kind === "live" ? 0 : Number(x.tmdb_id ?? x.tmdb);
     if (film > 0 && film < 2 ** 32) tmdb[count] = film;
     const guide = kind === "live" ? guideKey(x) : "";
@@ -150,7 +155,7 @@ export function buildPart(kind, raw, from = 0, to = raw.length) {
   const layout = {};
   let length = 0;
   for (const [name, data] of sections) { layout[name] = [length, data.byteLength]; length = align8(length + data.byteLength); }
-  const header = Buffer.from(JSON.stringify({ v: 2, kind, count, le: LITTLE_ENDIAN, catNames, sections: layout }), "utf8");
+  const header = Buffer.from(JSON.stringify({ v: formOf(kind), kind, count, le: LITTLE_ENDIAN, catNames, sections: layout }), "utf8");
   const base = align8(8 + header.length);
   const out = Buffer.allocUnsafeSlow(base + length).fill(0);
   out.write(MAGIC, 0, "latin1");
@@ -173,15 +178,16 @@ export async function buildParts(kind, value, pause) {
 
 /**
  * A part's bytes as readable columns. Nothing is copied unless the bytes are misaligned.
- * Parts of version 1 have no TMDB numbers, guide ids or words: they are shown and searched all
- * the same until the list is fetched again, which `outdated` asks for.
+ * Parts of version 1 have no TMDB numbers, guide ids or words, and channels of version 2 do not say
+ * whether they keep what they have shown: they are shown and searched all the same until the list is
+ * fetched again, which `outdated` asks for.
  */
 export function decodePart(buffer) {
   if (!Buffer.isBuffer(buffer)) buffer = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
   if (buffer.length < 8 || buffer.toString("latin1", 0, 4) !== MAGIC) throw new Error("Not a catalogue part.");
   const headerLength = buffer.readUInt32LE(4);
   const header = JSON.parse(buffer.toString("utf8", 8, 8 + headerLength));
-  if (![1, 2].includes(header.v) || header.le !== LITTLE_ENDIAN) throw new Error("Unsupported catalogue part.");
+  if (![1, 2, 3].includes(header.v) || header.le !== LITTLE_ENDIAN) throw new Error("Unsupported catalogue part.");
   const base = align8(8 + headerLength), { kind, count, sections } = header;
   const bytes = (name) => { const [offset, length] = sections[name]; return buffer.subarray(base + offset, base + offset + length); };
   const column = (name, Type) => {
@@ -196,7 +202,7 @@ export function decodePart(buffer) {
     return out;
   };
   const lines = (name) => { const text = bytes(name).toString("utf8"); return text ? text.split("\n") : []; };
-  const idLens = column("idLens", Uint32Array), outdated = header.v !== 2;
+  const idLens = column("idLens", Uint32Array), outdated = header.v < formOf(kind);
   return {
     kind, count, bytes: buffer.length, outdated, catNames: header.catNames,
     json: bytes("json"), offsets: column("offsets", Uint32Array), cats: column("cats", Uint32Array),
@@ -205,7 +211,7 @@ export function decodePart(buffer) {
     guides: sections.guides ? { names: lines("guideNames"), ids: column("guides", Uint32Array) } : null,
     ids: () => strings("ids", idLens),
     keys: () => (sections.keys ? strings("keys", column("keyLens", Uint32Array)) : strings("ids", idLens)),
-    names: () => (outdated ? wordColumns(kind, strings("titles", column("titleLens", Uint32Array)))
+    names: () => (header.v === 1 ? wordColumns(kind, strings("titles", column("titleLens", Uint32Array)))
       : { words: lines("words"), wordIds: column("wordIds", Uint32Array), shape: column("shape", Uint8Array) }),
   };
 }
@@ -284,6 +290,8 @@ export async function composeIndex(kind, parts, selected = null, pause) {
     await step();
   }
   keys.length = count;
+  const archived = new Uint8Array(catIds.length);
+  for (let i = 0; i < count; i++) if (flags[i] & ARCHIVED) archived[cats[i]] = 1;
   const keyStarts = new Uint32Array(count + 1);
   let keyAt = 1;
   for (let i = 0; i < count; i++) { keyStarts[i] = keyAt; keyAt += keys[i].length + 1; }
@@ -353,6 +361,8 @@ export async function composeIndex(kind, parts, selected = null, pause) {
     kind, count, catIds,
     cats: cats.subarray(0, count), added: added.subarray(0, count), flags: flags.subarray(0, count), recent, copies, tmdb,
     outdated: parts.some((part) => part.outdated),
+    /** For each category whether channels in it keep what they have shown. */
+    archived,
     bytes: [...used].reduce((sum, p) => sum + parts[p].bytes, 0) + count * (25 + (copies ? 8 : 0) + (guides ? 4 : 0)) + keyText.length,
     /** Makes ready for searches; until then the lists can be shown, not searched. Done once. */
     prepareSearch(pause) { return searchable ??= prepare.call(this, pause); },
@@ -375,6 +385,11 @@ export async function composeIndex(kind, parts, selected = null, pause) {
     categoryOf(key) {
       const position = this.find(key);
       return position < 0 ? undefined : catIds[cats[position]];
+    },
+    /** For how many days the channel listed under `key` keeps what it has shown; 0 for none, or when that is not known. */
+    archiveOf(key) {
+      const position = this.find(key);
+      return position >= 0 && flags[position] & ARCHIVED ? this.item(position).catchupDays : 0;
     },
     /**
      * What the programme guide of the channel listed under `key` is kept under: null when the
@@ -403,10 +418,11 @@ function ranked(match, order) {
  * filter), `heavy[c]` (optional) when the category holds titles that are hard to play.
  * A search (`index.prepareSearch` first) puts the best matches first, then the newest; `sortRecent` puts the newest first.
  * Where a film is listed several times, the copy that plays most easily takes the first of
- * their places; with `onePerFilm` it is the only one shown.
+ * their places; with `onePerFilm` it is the only one shown. `archived` leaves only channels
+ * that keep what they have shown.
  * Returns `{ hits: [{ source, position }], hasMore }`.
  */
-export function queryIndexes(sources, { q = "", sortRecent = false, preferArtwork = false, onePerFilm = false, page = 1, limit = 60 } = {}) {
+export function queryIndexes(sources, { q = "", sortRecent = false, preferArtwork = false, onePerFilm = false, archived = false, page = 1, limit = 60 } = {}) {
   const active = sources.filter(({ index, mask }) => index.count && mask.includes(1));
   // Home rows prefer titles with a usable poster, when the selection has any.
   const artwork = preferArtwork && active.some(({ index, mask }) => {
@@ -428,7 +444,7 @@ export function queryIndexes(sources, { q = "", sortRecent = false, preferArtwor
     // How well each title matches: 0 is best, 255 not at all.
     const found = q ? search(index, q) : null, match = found?.how;
     if (q && !match) continue;
-    const passes = (i) => mask[cats[i]] && (!artwork || flags[i] & HAS_POSTER) && (!match || match[i] !== 255);
+    const passes = (i) => mask[cats[i]] && (!artwork || flags[i] & HAS_POSTER) && (!archived || flags[i] & ARCHIVED) && (!match || match[i] !== 255);
     // Channels keep the provider's order, films and series go by date.
     const dated = sortRecent || (match && index.kind !== "live");
     const before = (a, b) => (match && !sortRecent && match[a] - match[b]) || (dated && added[b] - added[a]) || a - b;
@@ -452,7 +468,7 @@ export function queryIndexes(sources, { q = "", sortRecent = false, preferArtwor
   }
   if (!sortRecent && !q) {
     scan: for (const cursor of cursors) {
-      const { index, mask } = cursor.source, open = !artwork && !mask.includes(0);
+      const { index, mask } = cursor.source, open = !artwork && !archived && !mask.includes(0);
       let i = 0;
       // Nothing to test per title: step over the pages before this one.
       if (open && passed < skip) { i = Math.min(index.count, skip - passed); passed += i; }

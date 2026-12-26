@@ -2,6 +2,7 @@ import { assertAllowed } from "./access.js";
 import { categoryLoaded } from './iptv-selection.js';
 import { cleanText, httpError, validateMediaItem } from "./security.js";
 import { isRetiredConnection } from "./connection-routes.js";
+import { keptSince, parseCatchupId } from "./catchup.js";
 export function createLibraryContext(store, { getProfileId, getConnection, artwork = () => undefined }) {
   /** A favorite channel's picture as a link of this server; the address it was found at stays here. */
   const picture = (req, c, url) => url ? artwork(req, c, url) : undefined;
@@ -24,9 +25,11 @@ export function createLibraryContext(store, { getProfileId, getConnection, artwo
     };
   };
   // Saved titles and stars of a connection type TesPlay no longer offers stay
-  // in the database but are not shown: they can no longer be opened.
+  // in the database but are not shown: they can no longer be opened. Nor can a
+  // past programme once its channel does not keep it any more.
   const usable = (connectionOf, item) => {
     if (!item?.connectionId) return true;
+    if (item.type === "video" && item.catchupDays && parseCatchupId(item.id)?.end < keptSince(item.catchupDays)) return false;
     try { return !isRetiredConnection(connectionOf(item.connectionId)); }
     catch { return true; }
   };

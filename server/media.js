@@ -1711,5 +1711,7 @@ export function createMediaService(ctx) {
   /** Whether someone is watching: something is being relayed, or was a moment ago (a channel comes in pieces). */
   const watching = (withinMs = 60_000) => relaying > 0 || Date.now() - relayedAt < withinMs;
   const liveStart = (req, res, playback, asStream) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS, asStream);
-  return { register, handler, release, releaseHandler, liveStart, playRecording, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, looksInto, takenFrom, learnLimit, carModeAvailable: !!transcoder };
+  /** Ends what goes on without a player: recordings and conversions that wait for theirs, and would ask the provider again. */
+  const close = () => { for (const relay of [...relays.keys()]) relay.end(); for (const end of [...ahead.keys()]) end(); };
+  return { register, handler, release, releaseHandler, close, liveStart, playRecording, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, looksInto, takenFrom, learnLimit, carModeAvailable: !!transcoder };
 }

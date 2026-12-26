@@ -7,6 +7,8 @@ import { createSabrBridge } from "./youtube-sabr.js";
 import { createProviderCache, pacer, plausible } from "./provider-cache.js";
 import { createCatalogRefresh } from "./catalog-refresh.js";
 import { createProgramGuide } from "./program-guide.js";
+import { archivePath, keptSince, parseCatchupId, providerClock } from "./catchup.js";
+import { RECORDED_LATE } from "./recording.js";
 import { marksHeavy } from "./catalog-text.js";
 import { queryIndexes, tmdbSized, TMDB_CARD, TMDB_STILL, TMDB_BACKDROP } from "./catalog-index.js";
 import { categoryLoaded } from './iptv-selection.js';
@@ -241,6 +243,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   ctx.forgetCatalog = (id) => {
     forget(id);
     guide.forget(id);
+    past.clear(); clocks.delete(id);
     ctx.deleteGuides?.(id);
     innertube?.forgetPages?.(id);
   };
@@ -315,6 +318,13 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       throw providerError("The IPTV provider rejected these credentials.");
     return result;
   }
+  /** The provider's address that its streams' addresses begin with. */
+  function streamBase(c) {
+    const u = validateRemoteUrl(c.config.url);
+    u.pathname = u.pathname.replace(/\/?(?:player_api\.php)?$/, "/");
+    u.search = "";
+    return u.toString();
+  }
   /** How many streams at a time the account allows, 0 without a limit, and how many are open. NaN where the provider does not say. */
   async function streamsOf(c, signal) {
     const { max_connections: most, active_cons: open } = (await xtream(c, undefined, {}, signal)).user_info ?? {};
@@ -376,8 +386,21 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     }));
   }
   /** The prepared list of one kind of title; see catalog-index.js. Made once, then read from memory. */
-  const xtreamIndex = (c, kind, force = false) =>
-    catalogIndex(c, kind, xtreamLists(c, kind), { selected: Array.isArray(c.config.loadedCategories) ? c.config.loadedCategories : null, force });
+  async function xtreamIndex(c, kind, force = false) {
+    const index = await catalogIndex(c, kind, xtreamLists(c, kind), { selected: Array.isArray(c.config.loadedCategories) ? c.config.loadedCategories : null, force });
+    if (index.outdated && kind === "live") renewChannels(c);
+    return index;
+  }
+  /**
+   * Channels stored by an earlier version do not say whether they keep what they have shown. They are fetched again behind
+   * the ones that are shown, rather than when they are old.
+   */
+  const channelsTried = new Map();
+  function renewChannels(c) {
+    if (!refreshHours || Date.now() - (channelsTried.get(c.id) ?? 0) < 10 * 60_000) return;
+    channelsTried.set(c.id, Date.now());
+    (async () => { for (const { name, load } of xtreamLists(c, "live")) await renewList(c, "live", name, load); await renewIndex(c, "live"); })().catch(() => { /* Later, or with the next refresh. */ });
+  }
   const categoryActions = { movie: 'get_vod_categories', series: 'get_series_categories', live: 'get_live_categories' };
   async function iptvCategories(c, kinds, force = false, draft = false) {
     const read = (resource, get) => draft ? get() : catalogCached(c, resource, get, force);
@@ -460,6 +483,32 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   }
   const guide = createProgramGuide({ store: ctx, ask: async (c, streamId, limit) =>
     epgPrograms(await xtream(c, "get_short_epg", { stream_id: streamId, limit: String(limit) })) });
+
+  /** The clock by which a provider's archive is addressed; asked for once an hour. */
+  const CLOCK_MS = 3600_000, clocks = new Map();
+  function clockOf(c) {
+    const print = cacheKey(c), known = clocks.get(c.id);
+    if (known?.print === print && Date.now() - known.at < CLOCK_MS) return known.clock;
+    const made = { print, at: Date.now(), clock: xtream(c).then(({ server_info: info }) => providerClock(info)) };
+    clocks.set(c.id, made);
+    made.clock.catch(() => { if (clocks.get(c.id) === made) clocks.delete(c.id); });
+    return made.clock;
+  }
+  /**
+   * What a channel has shown and will show today, as far as its provider has a guide for that. One answer has many days,
+   * and what has been does not change, so it is kept for a while.
+   */
+  const PAST_MS = 30 * 60_000, past = new Map();
+  function pastPrograms(c, channel) {
+    const key = `${cacheKey(c)}:${channel}`, known = past.get(key);
+    if (known && Date.now() - known.at < PAST_MS) return known.programs;
+    const made = { at: Date.now(), programs: xtream(c, "get_simple_data_table", { stream_id: channel }).then((data) =>
+      epgPrograms(data).filter(({ start, end }) => Date.parse(end) > Date.now() - 31 * 86400_000 && Date.parse(start) < Date.now() + PAST_MS)) };
+    past.delete(key); past.set(key, made);
+    if (past.size > 100) past.delete(past.keys().next().value);
+    made.programs.catch(() => { if (past.get(key) === made) past.delete(key); });
+    return made.programs;
+  }
 
   // When a library was last looked at: only libraries in use are kept current, and never while
   // someone is looking through one.
@@ -656,7 +705,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         const sources = await Promise.all(kinds.map(async (k) => {
           const index = await xtreamIndex(c, k, force);
           if (p.q) await index.prepareSearch(pacer());
-          return { index, mask: Uint8Array.from(index.catIds, (id) => ((!category || id === category) && permitted(req, c, { type: k, category: id }) ? 1 : 0)) };
+          const allowed = index.catIds.map((id) => permitted(req, c, { type: k, category: id }));
+          return { index, keeps: index.archived.some((yes, i) => yes && allowed[i]), mask: Uint8Array.from(index.catIds, (id, i) => ((!category || id === category) && allowed[i] ? 1 : 0)) };
         }));
         const categories = (
           await Promise.all(
@@ -681,7 +731,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         // valid artwork, each film once. Keep the complete catalog and an empty-artwork fallback.
         const preview = req.query.artwork === 'prefer' && kinds.every(k => k !== 'live'), sortRecent = req.query.sort === "recent";
         const { hits, hasMore } = queryIndexes(sources, {
-          q: p.q, page: p.page, limit: p.limit, sortRecent, preferArtwork: preview, onePerFilm: preview && sortRecent,
+          q: p.q, page: p.page, limit: p.limit, sortRecent, preferArtwork: preview, onePerFilm: preview && sortRecent, archived: req.query.catchup === "1",
         });
         const paged = { items: hits.map(({ source, position }) => {
           const item = itemBase(c, source.index.item(position));
@@ -699,6 +749,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         }));
         return res.json({
           ...paged,
+          // Some channels keep what they have shown: the app offers those by themselves.
+          ...(sources.some(({ keeps }) => keeps) ? { catchup: true } : {}),
           categories: [
             ...new Map(
               categories.filter(x=>(!Array.isArray(c.config.loadedCategories) || c.config.loadedCategories.includes(x.id)) && (!c.access?.categories || c.access.categories.includes(x.id))).map(({ id, name }) => [id, { id, name }]),
@@ -751,6 +803,26 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     res.json({items, ...note, next: index >= 0 ? items[index + 1] || null : null, previous: index > 0 ? items[index - 1] : null});
   }));
 
+  /** A past programme, or the one that is on from its beginning, out of the provider's archive; see recording.js. */
+  async function playPast(req, c, { channel, start, end }, chosen) {
+    await ensureXtream(req, c, "live", channel);
+    const now = Date.now() / 1000, days = (await xtreamIndex(c, "live")).archiveOf(channel);
+    if (!days) throw providerError("This channel does not keep what it has shown.", 404);
+    if (end < keptSince(days, now)) throw providerError(`This programme is not kept any more. The channel keeps what it has shown for ${days === 1 ? "one day" : `${days} days`}.`, 404);
+    if (start > now - RECORDED_LATE) throw providerError(start > now ? "This programme has not begun yet." : "This programme has only just begun. It can be watched from the start in a few minutes.", 404);
+    media.learnLimit(req, c, async () => (await streamsOf(c)).allowed);
+    const clock = await clockOf(c), base = streamBase(c), durationSeconds = end - start;
+    const height = req.query.compatibility === "video" && media.carModeAvailable ? req.query.carHeight === "480" ? 480 : 720 : null;
+    const from = Math.max(0, Math.min(Math.floor(Number(req.query.start) || 0), durationSeconds - 5, now - RECORDED_LATE - start));
+    const { url, seconds } = await media.playRecording(req, c, {
+      name: `${channel}:${start}:${end}`, start, end, from, height, chosen, allowedPrivateHosts: privateHosts(c.config.url),
+      address: (time, minutes) => base + archivePath(c.config, channel, time, minutes, clock),
+    });
+    return {
+      url, type: "video", streamKind: "continuous-ts", compatibility: "vod", durationSeconds, startSeconds: Math.max(0, seconds),
+      ...(media.carModeAvailable ? { carMode: true } : {}), ...(height ? { carModeHeight: height } : {}),
+    };
+  }
   app.get(
     "/api/playback",
     route(async (req, res) => {
@@ -763,6 +835,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       // The channel this one takes over from: many accounts allow one connection at a time.
       for (const token of String(req.query.replaces || "").split(",", 4))
         try { if (token) media.release(req, token); } catch { /* Another profile's stream: it ends when its player leaves. */ }
+      const programme = kind === "video" && c.type === "xtream" ? parseCatchupId(id) : null;
+      if (programme) return res.json(await playPast(req, c, programme, { again, asked }));
       media.endWaiting(req, c);
       // Server audio conversion (AC-3 to AAC) and car mode (a 720p30 stream
       // from the transcoder) need a continuous MPEG-TS source and are offered
@@ -807,11 +881,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         if (titleSource) extension = titleSource.extension;
         if (!/^[a-zA-Z0-9]{1,8}$/.test(extension))
           throw providerError("Invalid stream format.");
-        const u = validateRemoteUrl(c.config.url);
-        u.pathname =
-          u.pathname.replace(/\/?(?:player_api\.php)?$/, "/") +
-          `${category}/${encodeURIComponent(c.config.username)}/${encodeURIComponent(c.config.password)}/${streamId}.${extension}`;
-        u.search = "";
+        const u = `${streamBase(c)}${category}/${encodeURIComponent(c.config.username)}/${encodeURIComponent(c.config.password)}/${streamId}.${extension}`;
         const type = extension === "m3u8" ? "hls" : "video";
         // Read the index ahead of the player: it is what a film played as a file needs first.
         const file = kind !== "live" && type === "video" && extension !== "ts";
@@ -819,7 +889,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         // IPTV movies and episodes the browser cannot decode (most are H.265)
         // are converted to H.264 by the transcoder, from the requested position.
         if (kind !== "live" && media.carModeAvailable) {
-          const title = { ...titleOf(c, kind, streamId), extension, duration: titleSource.duration, url: u.toString(), allowedPrivateHosts: privateHosts(c.config.url), readable: file && !UNREADABLE.test(extension),
+          const title = { ...titleOf(c, kind, streamId), extension, duration: titleSource.duration, url: u, allowedPrivateHosts: privateHosts(c.config.url), readable: file && !UNREADABLE.test(extension),
             failed({ again = false } = {}) { if (again && titles.doubt(title)) return; titleSource.forget(); titles.forget(title); } };
           // The same title in the same browser: this playback follows another, and takes its provider connection.
           const viewer = createHash("sha256").update([req.session?.id, ctx.getProfileId(req), title.key].join("\0")).digest("base64url");
@@ -838,7 +908,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
             const { start, input } = playing ? await titles.place(title, plan, wanted, { answer: res }) : { start: wanted };
             return res.json({
               url: media.register(req, c, {
-                url: u.toString(), allowedPrivateHosts: privateHosts(c.config.url), kind: "video",
+                url: u, allowedPrivateHosts: privateHosts(c.config.url), kind: "video",
                 remux: "vod", transcodeStart: start, transcodeHeight: plan.height,
                 ...(plan.fps ? { transcodeFps: plan.fps } : {}),
                 ...(plan.copyVideo ? { transcodeCopyVideo: true } : {}),
@@ -853,7 +923,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
         }
         const answer = {
           url: media.register(req, c, {
-            url: u.toString(),
+            url: u,
             allowedPrivateHosts: privateHosts(c.config.url),
             kind: type,
             ...conversion(),
@@ -868,7 +938,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
           ...titleDirect,
         };
         // A player that can take it gets the playlist and the first segment along with the address.
-        if (kind === "live" && type === "hls" && req.query.ahead === "1") return await media.liveStart(req, res, answer, asStream(c, u.toString().replace(/\.m3u8$/, ".ts")));
+        if (kind === "live" && type === "hls" && req.query.ahead === "1") return await media.liveStart(req, res, answer, asStream(c, u.replace(/\.m3u8$/, ".ts")));
         return res.json(answer);
       }
       if (c.type === "m3u") {
@@ -915,6 +985,22 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       const programs = await guide.programs(c, id, index?.guideOf(id), 30);
       // A kept schedule began hours ago.
       res.json({ programs: programs.filter(({ end }) => !(Date.parse(end) <= Date.now())) });
+    }),
+  );
+
+  // What can be played of a channel that keeps what it has shown: for how many days, and the programmes since, up to the
+  // one that is on. Many a channel is kept without a guide for it; the app then offers the time by the hour.
+  app.get(
+    "/api/epg/past",
+    route(async (req, res) => {
+      const c = connection(req, req.query.connectionId, "xtream"), id = numeric(req.query.itemId);
+      await ensureXtream(req, c, "live", id);
+      const days = (await xtreamIndex(c, "live")).archiveOf(id);
+      if (!days) return res.json({ days, programs: [] });
+      // Needed when one of them is played.
+      Promise.resolve(clockOf(c)).catch(() => {});
+      const since = keptSince(days) * 1000, now = Date.now(), programs = await pastPrograms(c, id).catch(() => []);
+      res.json({ days, programs: programs.filter(({ start, end }) => Date.parse(end) > since && Date.parse(start) <= now) });
     }),
   );
 

@@ -299,6 +299,11 @@ export function validateMediaItem(value) {
       throw httpError(400, `Invalid media ${field}.`);
     item[field] = value[field];
   }
+  // For how many days a live channel, or the channel a past programme was on, keeps what it has shown.
+  if (value.catchupDays != null) {
+    if (!Number.isInteger(value.catchupDays) || value.catchupDays < 1 || value.catchupDays > 30) throw httpError(400, "Invalid media catchupDays.");
+    item.catchupDays = value.catchupDays;
+  }
   if(value.watched != null) { if(typeof value.watched !== "boolean") throw httpError(400,"Invalid watched status."); item.watched=value.watched; }
   return item;
 }
