@@ -1602,7 +1602,15 @@ export function createMediaService(ctx) {
    */
   async function playRecording(req, connection, { name, start, end, from, height = null, address, allowedPrivateHosts, chosen }) {
     const { account, screen } = viewerOf(req, connection), where = [account, screen, ctx.getProfileId(req)].join("\n"), title = `${account}\n${name}`;
-    const open = recordings.get(where), same = open?.title === title, place = same && open.height === height ? open.recording.near(from) : null;
+    const open = recordings.get(where), same = open?.title === title;
+    let place = null;
+    if (same && open.height === height) {
+      // The player that is open is done with: it would only stop what is read up to the new place.
+      open.moving = true;
+      try { place = await open.recording.reach(from); } finally { open.moving = false; }
+      // Meanwhile something else was opened here, or nobody waits for this any more.
+      if (req.res?.destroyed || (recordings.get(where) ?? open) !== open) throw providerError("This recording was closed.", 410);
+    }
     // The seconds of the player that is open are not the programme's when something was missing before.
     if (!place && same) from = open.recording.placeOf(from);
     // The provider's connection is given back before it is asked for another.
@@ -1613,7 +1621,7 @@ export function createMediaService(ctx) {
     clearTimeout(own.timer); own.timer = null; own.ticket = ticket;
     const base = place?.byte ?? 0;
     ticket.relay = {
-      attach: (byte, res) => own.recording.relay.attach(base + byte, res),
+      attach: (byte, res) => own.ticket === ticket && !own.moving && own.recording.relay.attach(base + byte, res),
       end() { if (own.ticket === ticket) own.timer ??= setTimeout(own.recording.end, own.waits); },
     };
     if (place) return { url, seconds: place.seconds };

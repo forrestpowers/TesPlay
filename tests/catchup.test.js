@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { archiveDays, archivePath, parseCatchupId, providerClock } from '../server/catchup.js';
+import { archiveDays, archivePath, joinGuides, parseCatchupId, providerClock } from '../server/catchup.js';
 import { createApp } from '../server/index.js';
 import { broadcast, inOrder, read } from './fixtures/broadcast.js';
 
@@ -48,6 +48,16 @@ test("the archive is addressed by the provider's own clock, in summer and in win
   assert.equal(archivePath({ username: 'us er', password: 'p/w?' }, '77', utc('2026-07-15T02:05:00'), 31, clock), 'timeshift/us%20er/p%2Fw%3F/31/2026-07-14:22-05/77.ts');
 });
 
+test('what a guide told before fills in what it does not tell any more', () => {
+  const at = (hour, minute = 0) => new Date(Date.UTC(2026, 0, 15, hour, minute)).toISOString(), one = (title, from, to) => ({ title, start: at(...[from].flat()), end: at(...[to].flat()) });
+  const before = [one('Old', 1, 2), one('Early', 2, 4), one('Morning', 4, 6), one('News', 6, 7), one('Film as planned', 7, 9), one('Late', 9, 10)];
+  // The film began later than planned, and nothing is told any more of what was before the news. One that ended before four is not kept.
+  const now = [one('News', [6, 5], 7), one('Match', 7, [7, 40]), one('Film', [7, 40], [9, 40])], join = (...lists) => joinGuides(...lists, Date.parse(at(4)) / 1000).map(({ title }) => title);
+  assert.deepEqual(join(before, now), ['Morning', 'News', 'Match', 'Film']);
+  assert.deepEqual(join(before, [...now].reverse()), ['Morning', 'News', 'Match', 'Film']);
+  assert.deepEqual(join(before, []), ['Morning', 'News', 'Film as planned', 'Late']); assert.deepEqual(join([], now), ['News', 'Match', 'Film']); assert.deepEqual(join([], []), []);
+});
+
 /** A minute that begins a good hour ago; the archive below has four minutes from there. */
 const BASE = Math.floor(Date.now() / 60_000) * 60 - 65 * 60, CAST = broadcast({ seconds: 240 });
 const NEW_YORK = providerClock({ timezone: 'America/New_York' });
@@ -79,7 +89,7 @@ async function fixture(t, { transcoder = false } = {}) {
       null: () => ({ user_info: { auth: 1, max_connections: '1' }, server_info: { timezone: 'America/New_York' } }),
       get_live_streams: () => world.channels.filter((x) => !url.searchParams.get('category_id') || String(x.category_id) === url.searchParams.get('category_id')),
       get_live_categories: () => [{ category_id: 5, category_name: 'General' }, { category_id: 6, category_name: 'More' }],
-      get_simple_data_table: () => (world.noGuide ? null : { epg_listings: listings(url.searchParams.get('stream_id')) }),
+      get_simple_data_table: () => (world.noGuide ? null : { epg_listings: listings(url.searchParams.get('stream_id')).filter((x) => Number(x.stop_timestamp) > Date.now() / 1000 - (world.back ?? Infinity)) }),
       get_short_epg: () => ({ epg_listings: listings(url.searchParams.get('stream_id')).filter((x) => Number(x.stop_timestamp) > Date.now() / 1000) }),
     };
     const answer = answers[action]?.();
@@ -168,7 +178,7 @@ test('channels stored by an earlier version are shown as they are, and fetched a
 });
 
 test('what was on: from as far back as the channel keeps it, up to what is on now', async (t) => {
-  const f = await fixture(t), past = async (id, who = f.owner) => (await who.ask(`/api/epg/past?connectionId=${f.id}&itemId=${id}`)).data, now = Date.now();
+  const f = await fixture(t), past = async (id, who = f.owner, of = f.id) => (await who.ask(`/api/epg/past?connectionId=${of}&itemId=${id}`)).data, now = Date.now();
   const { days, programs } = await past(3); assert.equal(days, 2);
   const first = Date.parse(programs[0].end), last = programs.at(-1);
   assert.ok(first > now - 2 * 86400_000 - 1000 && first < now - 2 * 86400_000 + 601_000); assert.ok(Date.parse(last.start) <= Date.now() && Date.parse(last.end) > now);
@@ -178,11 +188,50 @@ test('what was on: from as far back as the channel keeps it, up to what is on no
   assert.deepEqual(await past(2), { days: 0, programs: [] }); assert.equal(f.world.actions.filter((action) => action === 'get_simple_data_table').length, 2, 'a channel that keeps nothing is not asked for');
   assert.equal((await f.owner.ask(`/api/epg/past?connectionId=${f.id}&itemId=x`)).status, 400);
   // Without a guide it can still be played by its times.
-  await f.restart(); f.world.noGuide = true; assert.deepEqual(await past(1), { days: 7, programs: [] });
+  f.world.noGuide = true; assert.deepEqual(await past(1, f.owner, await f.add()), { days: 7, programs: [] });
   // A phone that is a remote only sees the same.
   const phone = f.browser(), pairing = (await f.owner.ask('/api/remote/pair', {})).data;
   assert.equal((await phone.ask('/api/auth/remote/redeem', { code: pairing.code, token: pairing.token })).data.scope, 'remote');
   assert.equal((await past(1, phone)).days, 7); assert.equal((await phone.ask(`/api/epg?connectionId=${f.id}&itemId=1`)).status, 200); assert.equal((await f.play(0, { who: phone })).status, 403);
+});
+
+test('a guide that forgets sooner than the channel is remembered, also over a restart', async (t) => {
+  const f = await fixture(t); f.world.back = 12 * HOUR;
+  const past = async () => (await f.owner.ask(`/api/epg/past?connectionId=${f.id}&itemId=3`)).data.programs, now = Date.now();
+  assert.equal((await past()).length, 73); assert.equal((await past()).length, 73);
+  // The same provider was asked yesterday, and had another idea of the hours since.
+  const { store } = f.app(), [name] = store.guideTimes(f.id, 'past:').keys(), told = Array.from({ length: 60 * 6 }, (_, i) => BASE + (i - 36 * 6) * 600).map((start) => ({ title: `told ${start}`, description: 'x'.repeat(80), start: new Date(start * 1000).toISOString(), end: new Date((start + 600) * 1000).toISOString() }));
+  const yesterday = () => store.writeGuides(f.id, [{ guide: name, at: now - 25 * HOUR * 1000, programs: told }]);
+  yesterday();
+  const programs = await past(), first = programs.findIndex(({ title }) => title.startsWith('3 at')); assert.ok(first >= 149 && first <= 151, `${first}`);
+  assert.ok(programs.slice(0, first).every(({ title }) => title.startsWith('told')) && programs.slice(first).every(({ title }) => title.startsWith('3 at')));
+  for (const [i, { start }] of programs.entries()) assert.ok(!i || start === programs[i - 1].end);
+  assert.equal(f.world.actions.filter((action) => action === 'get_simple_data_table').length, 2);
+  // It stays when the provider is not there, when other guides are renewed, and when a setting changes. It goes with its connection.
+  await f.restart(); assert.deepEqual(await past(), programs); assert.equal(f.world.actions.filter((action) => action === 'get_simple_data_table').length, 2, 'asked a moment ago');
+  const kept = () => f.app().store.guideTimes(f.id, 'past:').size;
+  f.app().store.writeGuides(f.id, [{ guide: '=news:12', at: now, programs: [] }], now); assert.equal(kept(), 1);
+  assert.equal((await f.owner.raw(`/api/connections/${f.id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'TV' }) })).status, 200);
+  assert.deepEqual([kept(), f.app().store.guideTimes(f.id, '=').size], [1, 0]);
+  f.app().store.writeGuides(f.id, [{ guide: name, at: now - 25 * HOUR * 1000, programs: told }]); f.world.noGuide = true; assert.equal((await past())[0].title, programs[0].title);
+  assert.equal((await f.owner.raw(`/api/connections/${f.id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 200); assert.equal(kept(), 0);
+});
+
+test('once a day the guides of all channels that keep something are asked for, one at a time', async (t) => {
+  const f = await fixture(t), real = Date.now, asked = () => f.world.actions.filter((action) => action === 'get_simple_data_table').length;
+  /** One step of it, so many minutes from now: nobody has been looking through the channels for a while then. */
+  const step = async (minutes = 5) => { Date.now = () => real() + minutes * 60_000; try { return await f.app().ctx.pastRefresh.step(); } finally { Date.now = real; } };
+  assert.equal(await step(), 600_000); assert.equal(asked(), 0, 'no channels yet');
+  await list(f); assert.equal(await f.app().ctx.pastRefresh.step(), 60_000, 'somebody is looking at them right now');
+  assert.ok(await step() >= 2000); assert.equal(asked(), 1);
+  // What is missing after a restart is asked for, and no more than that.
+  await f.restart(); await step(); assert.equal(asked(), 2); assert.equal(await step(), 600_000); assert.equal(asked(), 2);
+  const names = [...f.app().store.guideTimes(f.id, 'past:').keys()]; assert.deepEqual(names.map((name) => name.split(':').at(-1)).sort(), ['1', '3']);
+  const later = (hours) => { const { store } = f.app(); for (const name of names) { const { at, programs } = store.readGuide(f.id, name); store.writeGuides(f.id, [{ guide: name, at: at - hours * 3600_000, programs }]); } };
+  later(23); assert.equal(await step(), 600_000); assert.equal(asked(), 2);
+  later(2); await step(); await step(); assert.equal(await step(), 600_000); assert.equal(asked(), 4);
+  // A provider that does not answer is left alone, and what is known stays.
+  later(25); f.world.noGuide = true; await step(); await step(); assert.equal(asked(), 5); assert.ok((await f.owner.ask(`/api/epg/past?connectionId=${f.id}&itemId=1`)).data.programs.length > 100);
 });
 
 /** Reads what a player gets: all of it, or at least so many bytes, after which it goes. */

@@ -7,7 +7,7 @@
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 
 /**
- * `lists()` gives what is stored now: `{ id, provider, group, storedAt, renew(signal, believe), join() }`.
+ * `lists()` gives what is stored now, or a promise of it: `{ id, provider, group, storedAt, renew(signal, believe), join() }`.
  * `renew` fetches one list again and says "replaced", "same" or "kept" (the answer was not
  * plausible); `join` brings the lists of one group into use. `busy()` says whether to wait,
  * `stop()` whether to give up what was begun. `hours` is the age at which a list is fetched
@@ -33,7 +33,7 @@ export function createCatalogRefresh({ lists, busy = () => false, stop = busy, t
   /** One step: at most one list. Returns how long to wait before the next. */
   async function step() {
     if (busy()) return MINUTE;
-    const waiting = lists().filter((list) => list.storedAt + hours * HOUR <= now() && !resting(list)).sort((a, b) => lastSeen(a) - lastSeen(b));
+    const waiting = (await lists()).filter((list) => list.storedAt + hours * HOUR <= now() && !resting(list)).sort((a, b) => lastSeen(a) - lastSeen(b));
     const list = waiting[0], started = now();
     if (list) {
       const { signal } = controller = new AbortController();

@@ -165,7 +165,7 @@ export async function createApp(options = {}) {
     readProviderCatalogBytes: (...args) => store.readProviderCatalogBytes(...args),
     deleteProviderCatalog: (...args) => store.deleteProviderCatalog(...args),
     ...Object.fromEntries(['readProviderCatalogTime', 'readCatalogPart', 'writeCatalogPart', 'deleteCatalogParts', 'readCatalogList', 'writeCatalogList', 'catalogLists', 'catalogPartNames',
-      'usedIptvConnections', 'markCatalogUsed', 'readGuide', 'writeGuides', 'deleteGuides'].map((name) => [name, (...args) => store[name](...args)])),
+      'usedIptvConnections', 'markCatalogUsed', 'readGuide', 'writeGuides', 'deleteGuides', 'guideTimes'].map((name) => [name, (...args) => store[name](...args)])),
     sealMedia: (value) => store.sealMedia(value),
     openMedia: (token) => store.openMedia(token),
   };
@@ -336,7 +336,7 @@ export async function createApp(options = {}) {
     setupToken,
     ctx,
     close() {
-      ctx.catalogRefresh?.close();
+      ctx.catalogRefresh?.close(); ctx.pastRefresh?.close();
       ctx.media.close();
       qrAuth.close();
       remote.close();

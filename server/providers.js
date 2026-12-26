@@ -7,7 +7,7 @@ import { createSabrBridge } from "./youtube-sabr.js";
 import { createProviderCache, pacer, plausible } from "./provider-cache.js";
 import { createCatalogRefresh } from "./catalog-refresh.js";
 import { createProgramGuide } from "./program-guide.js";
-import { archivePath, keptSince, parseCatchupId, providerClock } from "./catchup.js";
+import { archivePath, joinGuides, keptSince, parseCatchupId, providerClock } from "./catchup.js";
 import { RECORDED_LATE } from "./recording.js";
 import { marksHeavy } from "./catalog-text.js";
 import { queryIndexes, tmdbSized, TMDB_CARD, TMDB_STILL, TMDB_BACKDROP } from "./catalog-index.js";
@@ -238,12 +238,12 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   const fetchData = dependencies.remoteData || remoteData;
   const media = ctx.media || createMediaService(ctx);
   const resolveYouTube = dependencies.resolveYouTube || createYouTubeResolver();
-  const { cacheKey, catalogCached, cachedAt, catalogIndex, listTimes, renewList, renewIndex, tidy, forget } = createProviderCache(ctx);
+  const { cacheKey, contentKey, catalogCached, cachedAt, catalogIndex, listTimes, renewList, renewIndex, tidy, forget } = createProviderCache(ctx);
   // Settings that change or remove a connection drop what is held in memory for it.
   ctx.forgetCatalog = (id) => {
     forget(id);
     guide.forget(id);
-    past.clear(); clocks.delete(id);
+    clocks.delete(id);
     ctx.deleteGuides?.(id);
     innertube?.forgetPages?.(id);
   };
@@ -495,19 +495,20 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     return made.clock;
   }
   /**
-   * What a channel has shown and will show today, as far as its provider has a guide for that. One answer has many days,
-   * and what has been does not change, so it is kept for a while.
+   * What a channel that keeps it for `days` has shown and will show, as far as its provider has a guide for that. Many a
+   * guide goes back only for hours, but tells days ahead: so what it says is stored, and joined to what it said before.
    */
-  const PAST_MS = 30 * 60_000, past = new Map();
-  function pastPrograms(c, channel) {
-    const key = `${cacheKey(c)}:${channel}`, known = past.get(key);
+  const PAST_MS = 30 * 60_000, pastGuides = (c) => `past:${contentKey(c).slice(-8)}:`;
+  async function askPast(c, channel, days, known, signal) {
+    const programs = joinGuides(known?.programs ?? [], epgPrograms(await xtream(c, "get_simple_data_table", { stream_id: channel }, signal)), keptSince(days + 1));
+    // Those of channels that are gone, or do not keep anything any more, are dropped after a while.
+    ctx.writeGuides?.(c.id, [{ guide: pastGuides(c) + channel, at: Date.now(), programs }], keptSince(8) * 1000);
+    return programs;
+  }
+  async function pastPrograms(c, channel, days) {
+    const known = ctx.readGuide?.(c.id, pastGuides(c) + channel);
     if (known && Date.now() - known.at < PAST_MS) return known.programs;
-    const made = { at: Date.now(), programs: xtream(c, "get_simple_data_table", { stream_id: channel }).then((data) =>
-      epgPrograms(data).filter(({ start, end }) => Date.parse(end) > Date.now() - 31 * 86400_000 && Date.parse(start) < Date.now() + PAST_MS)) };
-    past.delete(key); past.set(key, made);
-    if (past.size > 100) past.delete(past.keys().next().value);
-    made.programs.catch(() => { if (past.get(key) === made) past.delete(key); });
-    return made.programs;
+    return askPast(c, channel, days, known).catch(() => known?.programs ?? []);
   }
 
   // When a library was last looked at: only libraries in use are kept current, and never while
@@ -548,11 +549,31 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       ]);
     }).filter((list) => list.storedAt !== undefined);
   }
-  const watching = () => !!media.watching?.();
+  const watching = () => !!media.watching?.(), busy = () => watching() || Date.now() - browsedAt < 30_000;
   ctx.catalogRefresh = createCatalogRefresh({
-    lists: storedLists, hours: refreshHours, stop: watching, busy: () => watching() || Date.now() - browsedAt < 30_000,
+    lists: storedLists, hours: refreshHours, stop: watching, busy,
     tidy: async () => { for (const c of ctx.usedIptvConnections?.(0) ?? []) await tidy(c); },
   });
+  /** What was on the channels that keep it (see `pastPrograms`), for the same: asked for once a day, nothing of it is missed. */
+  const PAST_HOURS = 24, archives = new Map();
+  async function storedPast() {
+    const lists = [];
+    for (const c of ctx.usedIptvConnections?.(Date.now() - USED_DAYS * 86400000) ?? []) {
+      const names = c.type === "xtream" ? xtreamLists(c, "live").map(({ name }) => name) : [], stored = listTimes(c);
+      if (!names.length || !names.every((name) => stored.has(name))) continue;
+      const kind = pastGuides(c), times = ctx.guideTimes(c.id, kind);
+      // The channels need not be looked through as long as all are there and none is due.
+      if (times.size >= archives.get(kind) && ![...times.values()].some((at) => at + PAST_HOURS * 3600_000 <= Date.now())) continue;
+      const channels = (await xtreamIndex(c, "live")).archives;
+      archives.set(kind, channels.length);
+      for (const [channel, days] of channels) lists.push({
+        id: `${c.id}\n${channel}`, provider: c.id, group: c.id, storedAt: times.get(kind + channel) ?? 0,
+        renew: async (signal) => { await askPast(c, channel, days, ctx.readGuide(c.id, kind + channel), signal); return "same"; },
+      });
+    }
+    return lists;
+  }
+  ctx.pastRefresh = createCatalogRefresh({ lists: storedPast, hours: refreshHours && PAST_HOURS, stop: watching, busy, firstMs: 4 * 60_000, gapMs: 2000 });
   const youtubeSignInLimit = rateLimit({ windowMs: 60000, limit: 6, keyGenerator: (req) => req.user.id, standardHeaders: "draft-8", legacyHeaders: false, message: { error: "Too many Google sign-in attempts. Try again in a minute." } });
   if (innertube) registerInnertubeRoutes(app, { connection, route, art, service: innertube, limiter: youtubeSignInLimit,
     favorites: ctx.favoriteChannels });
@@ -999,7 +1020,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       if (!days) return res.json({ days, programs: [] });
       // Needed when one of them is played.
       Promise.resolve(clockOf(c)).catch(() => {});
-      const since = keptSince(days) * 1000, now = Date.now(), programs = await pastPrograms(c, id).catch(() => []);
+      const since = keptSince(days) * 1000, now = Date.now(), programs = await pastPrograms(c, id, days);
       res.json({ days, programs: programs.filter(({ start, end }) => Date.parse(end) > since && Date.parse(start) <= now) });
     }),
   );

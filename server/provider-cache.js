@@ -197,7 +197,7 @@ export function createProviderCache(
     remember(key, { value, expires: now() + seconds * 1000 });
     return value;
   }
-  const cacheKey = (c) => fingerprintsOf(c).full;
+  const cacheKey = (c) => fingerprintsOf(c).full, contentKey = (c) => fingerprintsOf(c).content;
   const catalogFlights = new Map();
   // Catalogs remain usable until the user refreshes, the refresh in the background
   // (catalog-refresh.js) brings a new one, or the connection changes. Persist raw
@@ -473,5 +473,5 @@ export function createProviderCache(
     forgotten.set(connectionId, (forgotten.get(connectionId) || 0) + 1);
     for (const key of cache.keys()) if (key.startsWith(`${connectionId}:`)) cache.delete(key);
   }
-  return { cached, cacheKey, catalogCached, cachedAt, catalogIndex, listTimes, renewList, renewIndex, tidy, forget };
+  return { cached, cacheKey, contentKey, catalogCached, cachedAt, catalogIndex, listTimes, renewList, renewIndex, tidy, forget };
 }

@@ -24,7 +24,7 @@ export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES
   let chunks = [], first = 0, last = 0;
   /** The player's response, and up to where it was given the conversion. */
   let res = null, sent = 0;
-  let over = false, broken = false, gone = false;
+  let over = false, broken = false, gone = false, running = false;
 
   const at = (position) => {
     let start = first;
@@ -59,6 +59,7 @@ export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES
   source.on("data", (chunk) => {
     if (gone) return;
     chunks.push(chunk); last += chunk.length;
+    if (running) sent = last;
     send();
     if (last - sent > ahead) source.pause();
   });
@@ -67,19 +68,15 @@ export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES
   source.once("close", () => finish(true));
   // Broken already, it tells nobody any more.
   if (source.destroyed) finish(true);
+  const alone = () => { res = null; clearTimeout(timer); timer = setTimeout(end, wait); timer.unref?.(); };
 
   return {
     attach(from, response) {
       if (gone || from < first || from > last || broken && from === last) return false;
       clearTimeout(timer);
       // The response before may not have noticed that its connection is gone.
-      const before = res, left = () => {
-        if (res !== response) return;
-        res = null;
-        timer = setTimeout(end, wait);
-        timer.unref?.();
-      };
-      res = response; sent = from;
+      const before = res, left = () => { if (res === response) alone(); };
+      res = response; sent = from; running = false;
       before?.destroy();
       if (response.destroyed) { left(); return true; }
       response.on("drain", () => { if (res === response) send(); });
@@ -90,6 +87,15 @@ export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES
       return true;
     },
     end,
+    /** Lets go of the player and reads on as fast as anything comes, until the next one: for a place that is not here yet. */
+    run(on = true) {
+      if (gone || running === on) return;
+      running = on;
+      if (!on) return;
+      const before = res;
+      alone(); before?.destroy();
+      sent = last; send();
+    },
     /** What can still be had: from this byte up to that one. */
     get first() { return first; },
     get last() { return last; },

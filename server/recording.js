@@ -4,6 +4,9 @@
 // the second asked for is found in that, what comes is put in order (see archive-stream.js), and the archive is asked
 // again for what is missing, where the provider broke off or was still recording. What was sent lately is kept: a
 // viewer who goes a little ahead or back joins what is here, and the provider is not asked.
+//
+// Every question is a stream of the account, and some providers count it for minutes after it has ended. So what lies a
+// little further on is read up to rather than asked for, when that takes no longer.
 
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,12 +19,17 @@ export const RECORDING_TIMES = {
   begin: 20_000, convert: 35_000,
   /** So long what comes is read to get to the second asked for. After that it begins where it is. */
   skip: 6_000,
+  /** A place further on is read up to when that takes no longer than `on`. How fast it comes is looked at so often. */
+  look: 300, on: 1500,
   /** Between two questions to a provider that has refused or broken off. */
   again: [700, 1500, 3000, 6000, 12_000, 15_000, 15_000],
   /** The same before there is anything to show. */
   tries: 2,
-  /** Between two questions for what was recorded since, and how long nothing new may come. */
-  poll: 20_000, idle: 300_000,
+  /**
+   * Between two questions for what was recorded since: at least so long, and until this is all that the viewer has left.
+   * And how long nothing new may come.
+   */
+  poll: 20_000, left: 45_000, idle: 300_000,
 };
 /** The last minutes of a programme take a while to get into the archive. */
 export const RECORDED_LATE = 180;
@@ -35,6 +43,8 @@ const DRIFT = 90;
 const OVERLAP = 15;
 /** Seconds that a place to join may lie before the one that was asked for, when another one behind it is nearer. */
 const NEAR = 3;
+/** To a place that is further on than this many seconds it is never read. */
+const FURTHER = 180;
 /** So close to where a recording has ended too early it is not joined any more: the provider is asked anew. */
 const LAST = 10;
 
@@ -63,6 +73,8 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
    * does begin at once that shows. `points` are the places found in this minute's recording, to reckon others from.
    */
   let answer = null, points = [], hops = 0, reading = 0, noted = 0;
+  /** Where the viewer was last known to be, and when. Up to `target` it is read whether they have enough or not. */
+  let seen = { second: from, at: Date.now() }, target = -Infinity;
   ready.promise.catch(() => {});
   out.on("error", () => {}).on("drain", () => { full = false; });
   const relay = relayConversion(out, { keep, ...(wait ? { wait } : {}), closed: () => { leaving.abort(); clearTimeout(limit); ready.reject(httpError(410, "This recording was closed.")); closed(); } });
@@ -78,7 +90,7 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
       return answer.second;
     },
     write: (bytes) => { full = !out.write(bytes); },
-    begun: (what) => { clearTimeout(limit); ready.resolve({ ...what, picture: cutter.picture }); },
+    begun: (what) => { clearTimeout(limit); seen = { second: what.seconds, at: Date.now() }; ready.resolve({ ...what, picture: cutter.picture }); },
   });
   const fail = (error) => { over = true; ready.reject(error); if (cutter.begun) out.destroy(error); else relay.end(); };
   const limit = setTimeout(() => { if (!cutter.settle()) fail(httpError(504, TOO_SLOW)); }, converted ? times.convert : times.begin);
@@ -97,6 +109,19 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
     const rate = next && next !== last ? (next.byte - last.byte) / (next.second - last.second) : known.rate, byte = last.byte + (span - 4 - span / 10) * rate;
     return byte > HOP_BYTES ? Math.floor(byte) : 0;
   };
+  /**
+   * Looks at how fast the recording comes. The function it gives says whether that is fast enough to get to a second soon:
+   * null as long as that cannot be told, as a connection takes a moment to get to its speed.
+   */
+  const pace = (second) => {
+    let at = Date.now(), here = cutter.reached, looks = 0;
+    return () => {
+      const took = Date.now() - at, came = cutter.reached - here;
+      if (took < times.look) return null;
+      at += took; here += came;
+      return looks++ ? (second - cutter.reached) * took <= times.on * came : null;
+    };
+  };
   /** Where this answer begins has shown. Returns another byte to ask from, when that gets there sooner than to read on. */
   const hop = () => {
     const { byte, second } = answer, left = from - second;
@@ -104,7 +129,7 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
     if (points.length > 1 && points.at(-1).second - points[0].second > NEAR) known.rate = (points.at(-1).byte - points[0].byte) / (points.at(-1).second - points[0].second);
     if (hops >= HOPS || !(left * known.rate > HOP_BYTES || byte && left < -1)) return null;
     const next = aim();
-    if (left > 0 && next - byte < HOP_BYTES / 2) return null;
+    if (left > 0 && next - byte - answer.read < HOP_BYTES / 2) return null;
     hops++;
     return next;
   };
@@ -120,22 +145,26 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
     const place = /^bytes (\d+)-/.exec(headers["content-range"] || ""), length = Number(headers["content-length"]);
     if (byte && !(status === 206 && place)) { known.ranges = false; byte = 0; } else if (byte) byte = Number(place[1]);
     if (!byte && length) known.rate ??= length / Math.max(60, Math.min(minutes * 60, Date.now() / 1000 - start - second));
-    answer = { byte, second: second + (Number(headers["x-tesplay-skipped"]) || 0) + (byte ? byte / known.rate : 0), found: false };
-    for await (const chunk of response) {
-      signal.throwIfAborted();
-      if (Date.now() - noted >= 1000) { noted = Date.now(); served(); }
-      const lost = !answer.found;
-      cutter.push(chunk);
-      if (cutter.begun && cutter.reached >= duration) return null;
-      if (!cutter.begun && answer.found) {
-        const next = lost ? hop() : null;
-        if (next !== null) return next;
-        reading ||= Date.now();
-        if (Date.now() - reading > times.skip) cutter.settle();
+    answer = { byte, second: second + (Number(headers["x-tesplay-skipped"]) || 0) + (byte ? byte / known.rate : 0), found: false, read: 0, flows: true, soon: null };
+    try {
+      for await (const chunk of response) {
+        signal.throwIfAborted();
+        if (Date.now() - noted >= 1000) { noted = Date.now(); served(); }
+        cutter.push(chunk); answer.read += chunk.length;
+        if (cutter.begun && cutter.reached >= duration) return null;
+        if (!cutter.begun && answer.found) {
+          // Behind the place that was asked for there is nothing to wait for.
+          const wrong = !answer.soon && answer.second > from + 1;
+          answer.soon ??= pace(from);
+          const next = wrong || answer.soon() === false ? hop() : null;
+          if (next !== null) return next;
+          reading ||= Date.now();
+          if (Date.now() - reading > times.skip) cutter.settle();
+        }
+        if (full && !(cutter.reached < target)) await room();
       }
-      if (full) await room();
-    }
-    return null;
+      return null;
+    } finally { answer.flows = false; }
   }
 
   (async () => {
@@ -159,7 +188,9 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
       if (!failed && !fresh && !recording || Date.now() - news > times.idle) break;
       failures = failed && !fresh ? failures + 1 : 0;
       if (failures > (begun ? times.again.length : times.tries)) throw failed;
-      await delay(failed ? times.again[Math.max(0, failures - 1)] : recording ? Math.max(0, asked + times.poll - Date.now()) : 0, undefined, { signal });
+      // What was recorded since is asked for when the viewer needs it. Nobody gets further in a time than that time.
+      const left = (cutter.reached - seen.second) * 1000 - (Date.now() - seen.at) - times.left;
+      await delay(failed ? times.again[Math.max(0, failures - 1)] : recording ? Math.max(0, asked + times.poll - Date.now(), Math.min(left, times.idle / 2)) : 0, undefined, { signal });
       await room();
       // Where it breaks off before it gets to anything new, it is asked for less of what is here already.
       if (begun) second = minuteOf(cutter.reached - (failures ? 0 : OVERLAP));
@@ -169,21 +200,39 @@ export function openRecording({ ask, start, end, from = 0, known = {}, converted
     cutter.end(); over = true; out.end();
   })().catch((error) => fail(error?.status ? error : httpError(502, BROKEN_OFF)));
 
+  /** The place nearest to a second of its player where another player can join what is here: `{ byte, seconds }`, or null. */
+  const near = (second) => {
+    const before = cutter.marks.findLast(({ seconds }) => seconds <= second), after = cutter.marks.find(({ seconds }) => seconds > second), early = second - before?.seconds;
+    if (!before || early > NEAR && !after && second > cutter.shown || over && cutter.reached < duration - 1 && second > cutter.shown - LAST) return null;
+    const place = after && early > NEAR && after.seconds - second < early ? after : before;
+    return place.byte >= relay.first && place.byte <= relay.last ? place : null;
+  };
+  /** Which second of the recording a second of its player is. */
+  const placeOf = (second) => {
+    const mark = cutter.marks.findLast(({ seconds }) => seconds <= second);
+    return mark ? second + mark.place - mark.seconds : second;
+  };
   return {
     /** Resolves when the recording begins, with the second it begins at; see `begun` in archive-stream.js. */
     ready: ready.promise,
     relay,
-    /** Which second of the recording a second of its player is. */
-    placeOf(second) {
-      const mark = cutter.marks.findLast(({ seconds }) => seconds <= second);
-      return mark ? second + mark.place - mark.seconds : second;
-    },
-    /** The place nearest to a second of its player where another player can join what is here: `{ byte, seconds }`, or null. */
-    near(second) {
-      const before = cutter.marks.findLast(({ seconds }) => seconds <= second), after = cutter.marks.find(({ seconds }) => seconds > second), early = second - before?.seconds;
-      if (!before || early > NEAR && !after && second > cutter.shown || over && cutter.reached < duration - 1 && second > cutter.shown - LAST) return null;
-      const place = after && early > NEAR && after.seconds - second < early ? after : before;
-      return place.byte >= relay.first && place.byte <= relay.last ? place : null;
+    placeOf, near,
+    /**
+     * Where another player joins that is to begin at a second of the one before. When that is a little further on it is
+     * read up to there, and the player before gets nothing any more. Null when the provider has to be asked for it.
+     */
+    async reach(second) {
+      const wanted = placeOf(second);
+      let place = near(second);
+      if (!place && !converted && answer?.flows && wanted > cutter.reached && wanted - cutter.reached <= FURTHER) {
+        const soon = pace(wanted);
+        target = Math.max(target, wanted + NEAR); relay.run();
+        while (!(place = near(second)) && answer.flows && !signal.aborted && soon() !== false) await delay(10);
+        relay.run(false);
+      }
+      if (signal.aborted) return null;
+      if (place) seen = { second: place.place, at: Date.now() };
+      return place;
     },
     end: relay.end,
   };

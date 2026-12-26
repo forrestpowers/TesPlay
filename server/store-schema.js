@@ -65,6 +65,7 @@ function createBaseSchema(db) {
     CREATE TABLE IF NOT EXISTS provider_catalog_lists (connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE, resource TEXT NOT NULL, fingerprint TEXT NOT NULL, generation TEXT NOT NULL, parts INTEGER NOT NULL, items INTEGER NOT NULL, stored_at INTEGER NOT NULL, PRIMARY KEY(connection_id,resource));
     CREATE TABLE IF NOT EXISTS provider_catalog_use (connection_id TEXT PRIMARY KEY REFERENCES connections(id) ON DELETE CASCADE, used_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS provider_guides (connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE, guide TEXT NOT NULL, encrypted_value BLOB NOT NULL, stored_at INTEGER NOT NULL, PRIMARY KEY(connection_id,guide));
+    CREATE INDEX IF NOT EXISTS provider_guides_age ON provider_guides(connection_id,stored_at,guide);
     CREATE TABLE IF NOT EXISTS favorites (profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, item_key TEXT NOT NULL, item TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(profile_id,item_key));
     CREATE TABLE IF NOT EXISTS progress (profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, item_key TEXT NOT NULL, item TEXT NOT NULL, seconds REAL NOT NULL, duration REAL NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(profile_id,item_key));
   `);

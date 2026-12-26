@@ -47,5 +47,15 @@ export function archivePath({ username, password }, channel, seconds, minutes, c
   return `timeshift/${encodeURIComponent(username)}/${encodeURIComponent(password)}/${minutes}/${date}:${time.slice(0, 5).replace(":", "-")}/${channel}.ts`;
 }
 
+/**
+ * What was on, out of what a guide told `before` and what it tells `now`: many a guide forgets a programme after hours that
+ * the channel keeps for days. Where both say something the newer one counts. What ended before `since` is left out.
+ */
+export function joinGuides(before, now, since) {
+  const times = now.map(({ start, end }) => [Date.parse(start), Date.parse(end)]);
+  const told = ({ start, end }) => { const middle = (Date.parse(start) + Date.parse(end)) / 2; return times.some(([from, to]) => from <= middle && middle < to); };
+  return [...before.filter((programme) => !told(programme)), ...now].filter(({ end }) => Date.parse(end) > since * 1000).sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+}
+
 /** What can be played of a channel that keeps `days`: from when on. */
 export const keptSince = (days, now = Date.now() / 1000) => now - days * DAY;

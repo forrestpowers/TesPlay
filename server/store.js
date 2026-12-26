@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
+import { deflateSync, inflateSync } from "node:zlib";
 import { allows } from "./access.js";
 import { categoryLoaded, isIptv } from './iptv-selection.js';
 import {
@@ -396,19 +397,29 @@ export function createStore({ dataDir = resolve("data"), encryptionKey } = {}) {
     readGuide(connectionId, guide) {
       const row = db.prepare('SELECT encrypted_value,stored_at FROM provider_guides WHERE connection_id=? AND guide=?').get(connectionId, guide);
       if (!row) return undefined;
-      try { return { at: row.stored_at, programs: JSON.parse(decryptBytes(row.encrypted_value, key, `provider-guide:v1:${connectionId}:${guide}`).toString('utf8')) }; }
-      catch { return undefined; }
+      try {
+        const text = decryptBytes(row.encrypted_value, key, `provider-guide:v1:${connectionId}:${guide}`);
+        return { at: row.stored_at, programs: JSON.parse((text[0] === 0x5b ? text : inflateSync(text)).toString('utf8')) };
+      } catch { return undefined; }
     },
+    /** When the guides whose names begin with `kind` were stored, by their names. */
+    guideTimes(connectionId, kind) {
+      return new Map(db.prepare('SELECT guide,stored_at FROM provider_guides WHERE connection_id=? AND substr(guide,1,?)=?').all(connectionId, kind.length, kind).map((row) => [row.guide, row.stored_at]));
+    },
+    /** Drops what is on now. What was on (see `writeGuides`) goes with its connection, or when it is old. */
     deleteGuides(connectionId) {
-      db.prepare('DELETE FROM provider_guides WHERE connection_id=?').run(connectionId);
+      db.prepare("DELETE FROM provider_guides WHERE connection_id=? AND guide NOT LIKE 'past:%'").run(connectionId);
     },
-    /** Stores programmes of several channels in one step, and drops those older than `since`. */
+    /** Stores programmes of several channels in one step, and drops those older than `since`: of what was on ("past:…"), or of what is on. */
     writeGuides(connectionId, guides, since = 0) {
       db.exec('BEGIN IMMEDIATE');
       try {
         const write = db.prepare('INSERT INTO provider_guides(connection_id,guide,encrypted_value,stored_at) VALUES(?,?,?,?) ON CONFLICT(connection_id,guide) DO UPDATE SET encrypted_value=excluded.encrypted_value,stored_at=excluded.stored_at');
-        for (const { guide, at, programs } of guides) write.run(connectionId, guide, encryptBytes(Buffer.from(JSON.stringify(programs)), key, `provider-guide:v1:${connectionId}:${guide}`), at);
-        db.prepare('DELETE FROM provider_guides WHERE connection_id=? AND stored_at<?').run(connectionId, since);
+        for (const { guide, at, programs } of guides) {
+          const text = Buffer.from(JSON.stringify(programs));
+          write.run(connectionId, guide, encryptBytes(text.length > 16384 ? deflateSync(text) : text, key, `provider-guide:v1:${connectionId}:${guide}`), at);
+        }
+        db.prepare("DELETE FROM provider_guides WHERE connection_id=? AND stored_at<? AND (guide LIKE 'past:%')=?").run(connectionId, since, Number(!!guides[0]?.guide.startsWith('past:')));
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },

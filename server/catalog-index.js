@@ -312,7 +312,7 @@ export async function composeIndex(kind, parts, selected = null, pause) {
   }
   const recent = await newestFirst(added, count, pause);
   const used = new Set(partOf.subarray(0, count));
-  let searchable = null;
+  let searchable = null, archives = null;
   /** What a search needs: which words each title has, in order, and which titles have each word. */
   async function prepare(step = () => {}) {
     // Every word once, with a number; `spelled[p]` turns a part's own word numbers into these.
@@ -385,6 +385,13 @@ export async function composeIndex(kind, parts, selected = null, pause) {
     categoryOf(key) {
       const position = this.find(key);
       return position < 0 ? undefined : catIds[cats[position]];
+    },
+    /** The channels that keep what they have shown, each with for how many days: `[key, days]`. */
+    get archives() {
+      if (archives) return archives;
+      archives = [];
+      for (let i = 0; i < count; i++) if (flags[i] & ARCHIVED) archives.push([keyText.slice(keyStarts[i], keyStarts[i + 1] - 1), this.item(i).catchupDays]);
+      return archives;
     },
     /** For how many days the channel listed under `key` keeps what it has shown; 0 for none, or when that is not known. */
     archiveOf(key) {
