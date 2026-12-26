@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createApp} from '../server/index.js';
@@ -49,4 +49,14 @@ test('self-hosted playback works across browsers without a plan, lease or public
   }
   const tables = instance.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   for (const name of ['subscriptions', 'subscription_payments', 'stream_leases']) assert.ok(!tables.includes(name));
+});
+
+test('Compose hands every setting of the yt-dlp updater to the container it runs in', async () => {
+  const [updater, compose, example] = await Promise.all(['server/ytdlp-updater.js', 'compose.yaml', '.env.example'].map(name => readFile(new URL(`../${name}`, import.meta.url), 'utf8')));
+  const youtube = /^  youtube:\n((?:    .*\n|\n)+)/m.exec(compose)[1], names = [...new Set(updater.match(/(?<=process\.env\.)YT_DLP_\w+/g))];
+  assert.ok(names.includes('YT_DLP_UPDATE_DIR'));
+  for (const name of names) {
+    assert.match(youtube, new RegExp(`^ {6}${name}: `, 'm'));
+    assert.match(example, new RegExp(`^(?:# )?${name}=`, 'm'));
+  }
 });

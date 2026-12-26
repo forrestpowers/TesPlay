@@ -54,6 +54,7 @@ services:
       YOUTUBE_ENABLED: "true"
       YT_DLP_PATH: /opt/yt-dlp/bin/yt-dlp
       YT_DLP_AUTO_UPDATE: ${YT_DLP_AUTO_UPDATE:-true}
+      YT_DLP_UPDATE_DIR: ${YT_DLP_UPDATE_DIR:-}
       YOUTUBE_POT_PROVIDER_URL: ${YOUTUBE_POT_PROVIDER_URL:-}
     read_only: true
     tmpfs:
