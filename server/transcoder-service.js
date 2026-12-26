@@ -221,6 +221,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       if (req.method !== "POST" || !["/transcode", "/probe"].includes(req.url)) return json(res, 404, { error: "Not found" });
       if (!authorized(req, token)) return json(res, 401, { error: "A valid transcoder token is required." });
       const body = await readJson(req);
+      if (controller.signal.aborted) return;
       let source;
       try { source = validateRemoteUrl(String(body?.url || "")); }
       catch { return json(res, 400, { error: "Send the title's http(s) address." }); }
@@ -235,7 +236,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       // A past programme comes like a channel, only faster. TesPlay may want some seconds at its start left out.
       const vod = body?.mode === "vod", recording = !vod && body?.recording === true, skip = recording ? number(body.skip, 0, 0, 120) : 0;
       if (vod && !relay) return json(res, 404, { error: "This transcoder does not convert movies." });
-      let job, entry = null, sent = 0, skipped = 0, changed = false, stuck = false, watchdog;
+      let job, entry = null, sent = 0, skipped = 0, changed = false, stuck = false, watchdog, whole = () => false;
       // A conversion that never produces output is stuck on the provider.
       const watch = () => { watchdog = setTimeout(() => { if (sent) return; stuck = true; job?.stop(); }, firstBytesMs); };
       const viewer = (vod || recording) && typeof body.viewer === "string" ? body.viewer.slice(0, 100) : null, before = viewers.get(viewer);
@@ -315,9 +316,18 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
           if (upstream.readableEnded || upstream.destroyed) input.end(head);
           else { input.write(head); upstream.pipe(input); }
         }
+        // Whoever left meanwhile gets no conversion: nobody would take what it gives, nor end it.
+        if (controller.signal.aborted) { upstream.destroy(); return; }
         job = transcoder.start({ input, signal: controller.signal, profile: sized, copyVideo, skip });
+        whole = () => recording && upstream.readableEnded;
         // A picture that is passed through begins where the provider's stream does.
         if (!copyVideo) skipped = skip;
+        if (skipped) {
+          // Nothing is given before the seconds left out have come, and a slow provider needs long for those: as long
+          // as they keep coming, the conversion is not stuck.
+          const clock = streamClock();
+          input.on("data", (chunk) => { if (!sent && clock(chunk).span < skipped * 1000) watchdog?.refresh(); });
+        }
         if (copyVideo) job.exit.then(async () => { if (!sent && !controller.signal.aborted) refuseCopy(source.toString()); });
       }
       // A live conversion arrives in real time, so the player can only stay as
@@ -360,6 +370,9 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       // A film that could not be read to its end does not end like one: TesPlay opens it again from there.
       if (sent && entry?.broken && res.socket) return res.socket.destroySoon();
       if (sent) return res.end();
+      // The provider's file was read to its end, and holds no more than the seconds left out: no failure, there is nothing
+      // more. The type is what a TesPlay server that knows no 204 goes by: it takes this for a recording without content.
+      if (code === 0 && whole()) return res.writeHead(204, { "content-type": "video/mp2t", "cache-control": "no-store" }).end();
       // FFmpeg only sees pipes, so its messages name no provider address or credential.
       log.warn?.(`Car-mode conversion ended (exit ${code ?? error?.code ?? "?"}): ${String(stderr || "").trim().slice(0, 500)}`);
       return json(res, error?.code === "ENOENT" ? 503 : 502, { error: error?.code === "ENOENT" ? "FFmpeg is not installed on the transcoder." : entry?.refused >= 400 ? `Media provider returned HTTP ${entry.refused}.` : vod ? "This title could not be converted." : "This channel could not be converted." });

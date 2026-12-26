@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -96,6 +96,14 @@ async function serve(t, handler) {
   t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
   return `http://127.0.0.1:${server.address().port}`;
 }
+
+test("a conversion whose viewer has left already ends at once and gives its place back", async (t) => {
+  const transcoder = createTranscoder({ limit: 1, spawnProcess: (_ffmpeg, _args, options) => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], options) });
+  const input = new Readable({ read() {} }), job = transcoder.start({ input, signal: AbortSignal.abort() });
+  t.after(() => job.stop());
+  assert.equal(await Promise.race([job.exit.then(() => "over"), new Promise((resolve) => setTimeout(resolve, 1000, "running"))]), "over");
+  assert.equal(transcoder.active, 0); assert.equal(input.destroyed, true);
+});
 
 test("the transcoder service requires its token, validates the address and respects its limit", async (t) => {
   const requested = [];

@@ -195,6 +195,55 @@ test("a recording begins at the second TesPlay asks for, and only one runs for a
   await first.arrayBuffer().catch(() => {}); await second.arrayBuffer().catch(() => {});
 });
 
+test("who leaves while the start of a stream is looked at leaves no conversion behind", async (t) => {
+  let looked, look, upstream;
+  const started = [], transcoder = { encoder: "software", active: 0, limit: 3, start() { started.push(1); return job(true); } };
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, liveProbe: () => { looked(); return new Promise((resolve) => { look = resolve; }); },
+    request: async () => { upstream = new Readable({ read() {} }); upstream.push(Buffer.alloc(1024 * 1024, 0x47)); return Object.assign(upstream, { statusCode: 200, headers: { "content-type": "video/mp2t" } }); } }));
+  for (const recording of [true, false]) {
+    const looking = new Promise((resolve) => { looked = resolve; });
+    const asked = http.request(`${base}/transcode`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } }).on("error", () => {}).end(JSON.stringify({ url: "http://203.0.113.5/live/u/p/1.ts", recording }));
+    await looking; asked.destroy(); await new Promise((resolve) => setTimeout(resolve, 50));
+    look(light); await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(started, []); assert.equal(upstream.destroyed, true, "the provider is let go");
+  }
+});
+
+/** A recording's bytes that only say what time it is there, in milliseconds. */
+const tick = (ms) => { const one = Buffer.alloc(188, 0xff); one[0] = 0x47; one[3] = 0x20; one[4] = 183; one[5] = 0x10; one.writeUInt32BE(ms * 45, 6); one[10] = 0x7e; return one; };
+
+test("a slow provider has the time it needs for the seconds of a recording that are left out", async (t) => {
+  let upstream, output;
+  const transcoder = { encoder: "software", active: 0, limit: 3, start({ input }) { let over; output = new Readable({ read() {} }); const exit = new Promise((resolve) => { over = resolve; }); input.resume(); return { output, exit, stop() { input.destroy(); output.destroy(); over({ code: null }); } }; } };
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, firstBytesMs: 200, log: {}, request: async () => Object.assign(upstream = new Readable({ read() {} }), { statusCode: 200, headers: { "content-type": "video/mp2t" } }) }));
+  /** Sends a second of the recording every 40 ms, so many of them, and has the first converted bytes come after `gives`. */
+  const open = async (seconds, gives = null) => {
+    upstream = null; const began = performance.now(), response = fetch(`${base}/transcode`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ url: "http://203.0.113.5/timeshift/1.ts", recording: true, skip: 12 }) });
+    while (!upstream) await new Promise((resolve) => setTimeout(resolve, 2));
+    const own = upstream; let second = 0;
+    const timer = setInterval(() => { if (second > seconds || own.destroyed) return clearInterval(timer); own.push(tick(second * 1000)); if (second++ === gives) output.push(packet); }, 40);
+    const { status, body } = await response; await body.cancel(); clearInterval(timer);
+    return { status, took: performance.now() - began };
+  };
+  assert.equal((await open(14, 13)).status, 200);
+  const silent = await open(3); assert.equal(silent.status, 502, "a provider that sends nothing more is not waited for"); assert.ok(silent.took < 1500);
+  const stuck = await open(100); assert.equal(stuck.status, 502, "nor a conversion that gives nothing when they are all there"); assert.ok(stuck.took < 2500, `${Math.round(stuck.took)} ms`);
+});
+
+test("a recording that ends within the seconds left out is no failure", async (t) => {
+  let code = 0, broken = false;
+  // Converts to the end of what comes, and has nothing to give.
+  const transcoder = { encoder: "software", active: 0, limit: 3, start({ input }) { const output = Readable.from([]); return { output, stop() {}, exit: new Promise((resolve) => { input.resume(); for (const over of ["end", "error"]) input.once(over, () => resolve({ code, stderr: "" })); }) }; } };
+  const request = async () => Object.assign(Readable.from((async function* () { yield packet; if (broken) throw new Error("broken off"); })()), { statusCode: 200, headers: { "content-type": "video/mp2t" } });
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, request, log: {} }));
+  const post = async (recording) => { const response = await fetch(`${base}/transcode`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ url: "http://203.0.113.5/timeshift/1.ts", recording, skip: 50 }) }); await response.arrayBuffer(); return response; };
+  const nothing = await post(true); assert.equal(nothing.status, 204);
+  assert.equal(nothing.headers.get("content-type"), "video/mp2t", "or an older TesPlay server takes it for a sign-in page");
+  assert.equal((await post(false)).status, 502, "a channel has no end");
+  broken = true; assert.equal((await post(true)).status, 502, "the provider broke off: there may be more");
+  broken = false; code = 1; assert.equal((await post(true)).status, 502);
+});
+
 test("a light picture that no browser can begin with is not passed through", async (t) => {
   // Parts of a picture by their number: 7 the header of a full picture, 5 one that nothing looks past, 1 any other.
   const parts = (...numbers) => Buffer.concat([packet, ...numbers.map((number) => Buffer.from([0, 0, 1, 0x60 | number, 1, 2, 3]))]);
@@ -208,7 +257,6 @@ test("a light picture that no browser can begin with is not passed through", asy
 });
 
 test("a channel's start is inspected as soon as enough of it is there", async (t) => {
-  const tick = (ms) => { const one = Buffer.alloc(188, 0xff); one[0] = 0x47; one[3] = 0x20; one[4] = 183; one[5] = 0x10; one.writeUInt32BE(ms * 45, 6); one[10] = 0x7e; return one; };
   const began = [], transcoder = { encoder: "software", active: 0, limit: 3, start() { return job(true); } };
   let sent = 0;
   const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, liveProbe: async (head) => { began.push([head.length, performance.now() - sent]); return light; },

@@ -206,6 +206,8 @@ export function createTranscoder({
         source.once("error", stop);
         source.pipe(child.stdin);
       }
+      // A signal that is aborted already tells nobody any more.
+      if (signal?.aborted) stop();
       signal?.addEventListener("abort", stop, { once: true });
       exit.then(() => signal?.removeEventListener("abort", stop));
       return { output: child.stdout, exit, stop };
