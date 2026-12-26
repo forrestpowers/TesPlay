@@ -107,7 +107,7 @@ test('a provider that has given up on a recording is not asked for ever', async 
 
 test('there may be no recording, or none for now', async (t) => {
   const opened = (kind, options) => { const provider = archive(kind); return [open(t, provider, options).ready, provider.asked]; };
-  const [missing, one] = opened({ answer: () => ({ status: 404 }) }); await assert.rejects(missing, { status: 404, message: 'The provider has no recording of this programme.' }); assert.equal(one.length, 1);
+  const [missing, one] = opened({ answer: () => ({ status: 404 }) }); await assert.rejects(missing, { status: 404, message: 'The provider has no recording of this program.' }); assert.equal(one.length, 1);
   await assert.rejects(opened({ type: 'text/html; charset=utf-8' })[0], { status: 404 });
   await assert.rejects(opened({ now: () => BASE })[0], { status: 404 }, 'an answer without anything in it');
   const [refused, three] = opened({ answer: () => ({ status: 403 }) }); await assert.rejects(refused, { status: 502, message: 'The provider refused this recording (HTTP 403).' }); assert.equal(three.length, 3);

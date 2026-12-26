@@ -20,10 +20,11 @@ test('My List keeps live channels, movies, shows and YouTube apart, in the order
     { id: 'm1', type: 'movie', title: 'First film', source: 'My IPTV', providerType: 'xtream' },
     { id: 'e1', type: 'episode', title: 'Episode', source: 'My IPTV', providerType: 'xtream' },
     { id: 'bbc', type: 'live', title: 'BBC', source: 'My IPTV', providerType: 'xtream' },
+    { id: 'catchup:7:1766600000:1766603600', type: 'video', title: 'Last night', source: 'My IPTV', providerType: 'xtream' },
   ];
   const groups = myList.groupMyList(items);
   assert.deepEqual(groups.map(g => [g.title, g.items.map(i => i.id)]), [
-    ['Live TV', ['cnn', 'bbc']], ['Movies', ['m2', 'm1']], ['TV shows', ['s1', 'e1']], ['YouTube', ['yt']],
+    ['Live TV', ['cnn', 'bbc']], ['Catch-up', ['catchup:7:1766600000:1766603600']], ['Movies', ['m2', 'm1']], ['TV shows', ['s1', 'e1']], ['YouTube', ['yt']],
   ]);
   assert.deepEqual(myList.groupMyList([]), [], 'empty lists are left out');
 });

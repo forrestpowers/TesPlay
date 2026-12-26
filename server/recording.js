@@ -38,7 +38,7 @@ const NEAR = 3;
 /** So close to where a recording has ended too early it is not joined any more: the provider is asked anew. */
 const LAST = 10;
 
-const NO_RECORDING = "The provider has no recording of this programme.";
+const NO_RECORDING = "The provider has no recording of this program.";
 const TOO_SLOW = "The provider did not send this recording in time. Try again in a moment.";
 const BROKEN_OFF = "The provider broke off this recording. Try again in a moment.";
 

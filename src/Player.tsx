@@ -5,8 +5,10 @@ import {
   X,
   LoaderCircle,
   SkipForward,
+  CalendarClock,
 } from "lucide-react";
 import { ApiError, STREAM_TAKEN, errorMessage, reachable, unanswered } from "./api";
+import { isRecording, whenShown } from "./catchup";
 import type { MediaItem, Playback, PlaybackSettings } from "./types";
 import EpisodeSelector from "./EpisodeSelector";
 import {resolvePlayback} from "./playback-selection";
@@ -31,6 +33,7 @@ export default function Player({
   onClose,
   onProgress,
   onRemoteState,
+  onGuide,
   next,
   previous,
   episodes = [],
@@ -53,6 +56,8 @@ export default function Player({
   remoteOnly?: boolean;
   onClose: () => void;
   onRemoteState?: (state:RemotePlayback)=>void;
+  /** Shows the programs of the channel that is playing, live or from what it has kept. */
+  onGuide?: () => void;
   onProgress?: (item: MediaItem, seconds: number, duration: number, state?:"playing"|"paused"|"stopped") => void;
   settings?: PlaybackSettings;
   episodes?: MediaItem[];
@@ -97,8 +102,10 @@ export default function Player({
   const [jump, setJump] = useState<{ item: string; at: number } | null>(null), jumped = jump?.item === itemId ? jump.at : null;
   const kept = useRef<Kept | null>(null);
   const convertible = item.providerType === 'xtream' && (item.type === 'movie' || item.type === 'episode');
-  // Car mode covers live IPTV channels and Xtream movies and episodes.
-  const carModeItem = convertible || (item.type === 'live' && ['xtream','m3u'].includes(item.providerType || ''));
+  // What a channel showed earlier: it comes as one stream from the place asked for, like a converted film.
+  const recorded = isRecording(item);
+  // Car mode covers IPTV channels, live and recorded, and Xtream movies and episodes.
+  const carModeItem = convertible || recorded || (item.type === 'live' && ['xtream','m3u'].includes(item.providerType || ''));
   // Car mode belongs to this channel: changing channel or closing the player turns it off.
   const carModeChannel = channelOf(item);
   useEffect(() => () => clearCarMode(), [carModeChannel]);
@@ -174,7 +181,7 @@ export default function Player({
       try {
         // Car mode is a per-device choice for live IPTV; the server ignores it without a transcoder.
         const carMode = carModeItem ? effectiveCarMode(carModeChannel, defaultCarMode) : null;
-        const p = await resolvePlayback(item,{...settings,...(carMode?{carMode}:{}),...(convertible?{vodStart:jumped ?? resumeRef.current ?? 0,dolby:decodesDolby(item),convertFrom:convertFrom(item)}:{}),again},controller.signal);
+        const p = await resolvePlayback(item,{...settings,...(carMode?{carMode}:{}),...(convertible||recorded?{vodStart:jumped ?? resumeRef.current ?? 0,dolby:decodesDolby(item),convertFrom:convertFrom(item)}:{}),again},controller.signal);
         if (!dead&&!resumeLoaded.current) {
           if (settings.startOver) resumeRef.current=0;
           resumeLoaded.current=true;
@@ -236,10 +243,13 @@ export default function Player({
       <div ref={shell} className={`player-shell ${immersive?"immersive":""}`}>
         {!remoteOnly && <header className="player-header">
           <div>
-            <span className="small-caps">{item.source}</span>
+            <span className="small-caps">{whenShown(item) ?? item.source}</span>
             <h2>{item.title}</h2>
           </div>
           <div className="player-actions">
+            {onGuide && (recorded || item.type === "live" && item.providerType === "xtream") && <button className="icon-button" aria-label="Programs on this channel" title="Programs on this channel" onClick={onGuide}>
+              <CalendarClock />
+            </button>}
             <button
               className="icon-button"
               aria-label="Close player"
@@ -278,7 +288,7 @@ export default function Player({
                 setJump(null);
                 if (played.current?.item !== itemId) played.current = { item: itemId, at: 0, retries: 0 };
                 played.current.at ||= Date.now(); broken.current.item = '';
-                if (playback.compatibility === 'video') carModePlays(carModeChannel);
+                if (playback.compatibility === 'video' || recorded && playback.carModeHeight) carModePlays(carModeChannel);
               }}
               onEnded={() => setEnded(true)}
               onError={(message,taken=false,broke=false)=>{
@@ -312,7 +322,7 @@ export default function Player({
               <span className="next-episode-actions">
                 {countdown !== null && (
                   <>
-                    <span role="status">{item.type === "episode" ? "Next episode" : "Next video"} in {countdown}s</span>
+                    <span role="status">{item.type === "episode" ? "Next episode" : recorded ? "Next program" : "Next video"} in {countdown}s</span>
                     <button
                       className="button ghost small"
                       onClick={() => setAutoplayCancelled(true)}

@@ -12,9 +12,12 @@ import {
   ListPlus,
   Radio,
   Info,
+  Clock,
+  History,
 } from "lucide-react";
 import { services } from "./catalog";
 import { RefreshCw } from "lucide-react";
+import { whenShown } from "./catchup";
 import type { MediaItem } from "./types";
 export const isYouTubeItem = (item: MediaItem) => item.providerType === "youtube" || item.source === "YouTube";
 export const MediaDetailsContext = createContext<{onDetails:(item:MediaItem)=>void;onPlay:(item:MediaItem)=>void}|null>(null);
@@ -117,6 +120,11 @@ export function Modal({
     </dialog>
   );
 }
+/** Under an IPTV channel: what is on, and for a channel that keeps what it has shown the way to that. */
+export function ProgramButton({ item, onGuide }: { item: MediaItem; onGuide: (channel: MediaItem) => void }) {
+  if (item.type !== "live" || item.providerType !== "xtream") return null;
+  return <button className="text-button program-button" onClick={() => onGuide(item)}>{item.catchupDays ? <><History size={14}/>Catch-up</> : <><Clock size={14}/>Program guide</>}</button>;
+}
 /** The size of the server's stand-in for a picture that did not arrive (see server/media.js). */
 const STAND_IN = { width: 482, height: 723 };
 /** Addresses that brought the stand-in, with how often: next time they are asked for anew, since
@@ -159,6 +167,7 @@ export const Card = memo(function Card({
   progress,
   presentation,
   onAir = false,
+  lists = false,
 }: {
   item: MediaItem;
   onOpen: (i: MediaItem) => void;
@@ -168,6 +177,8 @@ export const Card = memo(function Card({
   presentation?: "continue";
   /** A YouTube broadcast that is on air now; a saved item cannot know whether it still is. */
   onAir?: boolean;
+  /** A tap shows what the channel has kept, and does not play the channel. */
+  lists?: boolean;
 }) {
   const details = useContext(MediaDetailsContext);
   const youtube = isYouTubeItem(item);
@@ -185,7 +196,7 @@ export const Card = memo(function Card({
         className="card-image"
         disabled={item.unavailable}
         onClick={() => hasDetails ? details?.onDetails(item) : onOpen(item)}
-        aria-label={`${hasDetails ? "Details for" : item.type === "folder" || item.type === "series" ? "Browse" : "Play"} ${item.title}`}
+        aria-label={`${lists ? "Past programs on" : hasDetails ? "Details for" : item.type === "folder" || item.type === "series" ? "Browse" : "Play"} ${item.title}`}
       >
         {item.poster ? (
           <CardArtwork
@@ -205,11 +216,13 @@ export const Card = memo(function Card({
         {!hasDetails&&<span className="card-play">
           {item.type === "folder" ? (
             <Folder />
+          ) : lists ? (
+            <History size={25} />
           ) : (
             <Play size={25} fill="currentColor" />
           )}
         </span>}
-        {(onAir || item.type === "live") && <span className="live-badge">LIVE</span>}
+        {lists ? !!item.catchupDays && <span className="kept-badge">{item.catchupDays} {item.catchupDays === 1 ? "day" : "days"}</span> : (onAir || item.type === "live") && <span className="live-badge">LIVE</span>}
         {progress !== undefined && (
           <span className="watch-progress">
             <span style={{ width: `${Math.min(progress, 100)}%` }} />
@@ -222,7 +235,7 @@ export const Card = memo(function Card({
         <div>
           <h3>{hasDetails?<button className="card-title-button" onClick={()=>details?.onDetails(item)}>{item.title}</button>:item.title}</h3>
           <p>
-            {[
+            {whenShown(item) ?? [
               item.unavailable ? "No longer available" : item.year,
               item.categoryLabel ||
                 item.category ||

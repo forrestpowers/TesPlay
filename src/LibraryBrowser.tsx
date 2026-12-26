@@ -1,8 +1,8 @@
 import { RefreshButton } from "./components";
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ChevronLeft, Clock, Film, Radio, Search, Star, Tv, Info } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChevronLeft, Film, Radio, Search, Star, Tv, Info } from 'lucide-react';
 import { api, errorMessage } from './api';
-import { Busy, Card, Empty, MediaDetailsContext } from './components';
+import { Busy, Card, Empty, MediaDetailsContext, ProgramButton } from './components';
 import { itemKey } from './types';
 import type { Connection, Library, MediaItem, Starred } from './types';
 import {invalidateHomePreview} from './home-library';
@@ -17,7 +17,7 @@ type Props = {connections:Connection[];library:Library;hideYouTubeShorts?:boolea
 const kinds=[['live','Live TV',Radio],['movie','Movies',Film],['series','TV shows',Tv]] as const;
 const starred=(library:Library,s:Starred)=>library.stars?.some(x=>x.connectionId===s.connectionId&&x.kind===s.kind&&x.id===s.id)||false;
 function StarsButton({value,props}:{value:Starred;props:Props}) {const selected=starred(props.library,value);return <button className={`category-star icon-button ${selected?'selected':''}`} aria-label={`${selected?'Unstar':'Star'} ${value.title}`} aria-pressed={selected} onClick={()=>props.onStar(value)}><Star size={16} fill={selected?'currentColor':'none'}/></button>;}
-function Grid({items:rawItems,props,onOpen}:{items:MediaItem[];props:Props;onOpen?:(i:MediaItem)=>void}) {
+function Grid({items:rawItems,props,onOpen,lists}:{items:MediaItem[];props:Props;onOpen?:(i:MediaItem)=>void;/** Channels that a tap shows the past programs of. */lists?:boolean}) {
   const details=useContext(MediaDetailsContext);
   const items=filterYouTubeItems(rawItems,props.hideYouTubeShorts||false,props.connections,props.library.progress);
   const {favorites,queue,progress:watched}=props.library;
@@ -28,7 +28,7 @@ function Grid({items:rawItems,props,onOpen}:{items:MediaItem[];props:Props;onOpe
     const seasons=episodeSeasons(items);
     return <div className="episode-seasons">{seasons.map(season=><section key={season}><h2>Season {season}</h2><div className="episode-grid">{episodesForSeason(items,season).map((item,index)=><div key={itemKey(item)} className="episode-tile"><button className={`episode-number ${item.watched||(progress(item)||0)>=97?'watched':''}`} title={item.title} aria-label={`Play episode ${item.episodeNumber??index+1}: ${item.title}`} onClick={()=>(onOpen||props.onOpen)(item)}><span>{item.episodeNumber??index+1}</span>{(item.watched||(progress(item)||0)>=97)&&<small aria-label="Watched">✓</small>}</button>{details&&<button className="episode-info icon-button" aria-label={`Information about ${item.title}`} onClick={()=>details.onDetails(item)}><Info size={16}/></button>}</div>)}</div></section>)}</div>;
   }
-  return <div className="catalog-grid source-grid">{items.map(item=><div key={itemKey(item)}><Card item={item} onOpen={onOpen||props.onOpen} onFavorite={props.onFavorite} saved={saved.has(itemKey(item))} progress={progress(item)}/>{item.type==='live'&&item.providerType==='xtream'&&<button className="text-button program-button" onClick={()=>props.onGuide(item)}><Clock size={14}/>Program guide</button>}</div>)}</div>;}
+  return <div className="catalog-grid source-grid">{items.map(item=><div key={itemKey(item)}><Card item={item} onOpen={onOpen||props.onOpen} onFavorite={props.onFavorite} saved={saved.has(itemKey(item))} progress={progress(item)} lists={lists}/>{!lists&&<ProgramButton item={item} onGuide={props.onGuide}/>}</div>)}</div>;}
 function SearchBox({query,onChange,children}:{query:string;onChange:(s:string)=>void;children?:React.ReactNode}) {return <div className="library-search"><div className="inline-search"><Search size={18}/><input aria-label="Search this library" value={query} placeholder="Search this library…" onChange={e=>onChange(e.target.value)}/></div>{children}</div>;}
 
 export function SourceBrowser({connection:c,initialParent,initialKind='all',initialCategory='',props,onBack}:{connection:Connection;initialParent?:MediaItem;initialKind?:string;initialCategory?:string;props:Props;onBack?:()=>void}) {
@@ -73,7 +73,7 @@ export function SourceBrowser({connection:c,initialParent,initialKind='all',init
 
 export default function LibraryBrowser({mode,selectedConnection,initialParent,initialKind,initialCategory, ...props}:Props&{mode:LibraryMode;selectedConnection:Connection|null;initialParent?:MediaItem;initialKind?:string;initialCategory?:string}) {
   const sources=useMemo(()=>librarySources(props.connections),[props.connections]);
-  const bundle = (connection:Connection,wanted?:string,category?:string,lockKind=false) => <IptvBundleBrowser connections={props.connections} library={props.library} onStar={props.onStar} onOpen={props.onOpen} onConnect={props.onConnect} query={props.query} initialConnection={connection} initialKind={wanted} initialCategory={category} lockKind={lockKind} renderItems={(items,onOpen)=><Grid items={items} props={props} onOpen={onOpen}/>} renderParent={(parent,back)=>{const c=props.connections.find(c=>c.id===parent.connectionId);return c?<SourceBrowser key={`${c.id}:${parent.id}`} connection={c} initialParent={parent} initialKind="series" props={props} onBack={back}/>:null;}}/>;
+  const bundle = (connection:Connection,wanted?:string,category?:string,lockKind=false) => <IptvBundleBrowser connections={props.connections} library={props.library} onStar={props.onStar} onOpen={props.onOpen} onConnect={props.onConnect} query={props.query} onGuide={props.onGuide} initialConnection={connection} initialKind={wanted} initialCategory={category} lockKind={lockKind} renderItems={(items,onOpen,lists)=><Grid items={items} props={props} onOpen={onOpen} lists={lists}/>} renderParent={(parent,back)=>{const c=props.connections.find(c=>c.id===parent.connectionId);return c?<SourceBrowser key={`${c.id}:${parent.id}`} connection={c} initialParent={parent} initialKind="series" props={props} onBack={back}/>:null;}}/>;
   if(mode==='catalog'&&selectedConnection) return <section className="page-section library-page">{isIptv(selectedConnection)&&!initialParent?bundle(selectedConnection,initialKind,initialCategory):<SourceBrowser key={`${selectedConnection.id}:${initialParent?.id||''}:${initialKind}`} connection={selectedConnection} initialParent={initialParent} initialKind={initialKind} initialCategory={initialCategory} props={props}/>}</section>;
   // Live TV, Movies and Series open the IPTV library of that kind straight away, with the
   // categories chosen for it in the sidebar.

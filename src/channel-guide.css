@@ -1,0 +1,45 @@
+/* The programs of one channel: what is on, what comes, and by day what the channel has kept. */
+.modal.channel-guide { width: min(640px, calc(100vw - 24px)); }
+.channel-guide .modal-content { padding: 0 24px 24px; }
+.channel-guide-head { position: sticky; top: 0; z-index: 2; margin: 0 -24px 6px; padding: 20px 24px 12px; background: #1a1a1e; border-bottom: 1px solid #ffffff14; }
+.channel-guide-head .modal-head { margin: 0; }
+.channel-guide-head h2 { overflow-wrap: anywhere; }
+.channel-guide-days { display: flex; gap: 8px; margin: 12px -24px 0; padding: 2px 24px 4px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: #4d464d transparent; }
+.channel-guide-days button { flex: 0 0 auto; min-height: 44px; padding: 0 16px; border: 1px solid #ffffff14; border-radius: 22px; background: #ffffff08; color: #bcb6c0; font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.channel-guide-days button:hover { background: #ffffff12; color: #fff; }
+.channel-guide-days button[aria-pressed=true] { border-color: #f5654560; background: #f5654520; color: #ff8a70; }
+.channel-guide-list { list-style: none; margin: 0; padding: 0; }
+.channel-guide-list li { border-bottom: 1px solid #ffffff0f; }
+.channel-guide-list li:last-child { border-bottom: 0; }
+.guide-entry { display: grid; grid-template-columns: 78px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; width: 100%; min-height: 60px; margin: 0; padding: 11px 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
+.guide-entry time { align-self: start; padding-top: 2px; font-size: 13px; color: #b59180; font-variant-numeric: tabular-nums; }
+.guide-entry strong { display: block; font-size: 15px; font-weight: 550; line-height: 1.35; overflow-wrap: anywhere; }
+.guide-entry small { display: -webkit-box; margin-top: 3px; font-size: 13px; line-height: 1.45; color: var(--secondary); -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.guide-entry .guide-entry-play { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: #ffffff0c; color: #d9c2b6; }
+button.guide-entry { cursor: pointer; }
+button.guide-entry:hover strong { color: #ff9d86; }
+button.guide-entry:hover .guide-entry-play { background: var(--accent); color: #fff; }
+button.guide-entry[aria-current=true] .guide-entry-play { background: #f5654530; color: #ff8a70; }
+.guide-entry.unknown strong { color: var(--secondary); font-weight: 450; }
+.guide-entry.later { opacity: .62; }
+.guide-on-air { margin: 12px 0; padding: 14px 16px 16px; border: 1px solid #f565453d; border-radius: 12px; background: #f5654512; }
+.channel-guide-list li:has(> .guide-on-air) { border-bottom: 0; }
+.guide-on-air .guide-entry { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 0; }
+.guide-on-air .guide-entry small { display: block; }
+.guide-on-air-label { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; font-size: 12px; color: #ff9d86; }
+.guide-on-air-progress { height: 3px; margin-top: 12px; border-radius: 2px; background: #ffffff1c; overflow: hidden; }
+.guide-on-air-progress span { display: block; height: 100%; background: var(--accent); }
+.guide-on-air-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.guide-on-air-actions .button { min-height: 46px; }
+.channel-guide-hours { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; margin: 12px 0; padding: 0; list-style: none; }
+.channel-guide-hours li { border: 0; }
+.channel-guide-hours button { width: 100%; min-height: 48px; border: 1px solid #ffffff14; border-radius: 10px; background: #ffffff08; color: var(--text); font: inherit; font-size: 15px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.channel-guide-hours button:hover, .channel-guide-hours button[aria-current=true] { border-color: #f5654560; background: #f5654520; }
+.channel-guide .channel-guide-note { margin: 14px 0 4px; font-size: 14px; color: var(--secondary); }
+@media (max-width: 600px) {
+  .channel-guide .modal-content { padding: 0 16px 18px; }
+  .channel-guide-head { margin: 0 -16px 6px; padding: 14px 16px 10px; }
+  .channel-guide-days { margin: 10px -16px 0; padding: 2px 16px 4px; }
+  .guide-entry { grid-template-columns: 66px minmax(0, 1fr) auto; gap: 4px 8px; }
+  .guide-on-air-actions .button { flex: 1 1 auto; }
+}

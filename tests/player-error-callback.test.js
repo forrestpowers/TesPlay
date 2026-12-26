@@ -7,9 +7,11 @@ import vm from 'node:vm';
 import ts from 'typescript';
 
 const require = createRequire(import.meta.url);
-const code = ts.transpileModule(readFileSync(new URL('../src/Player.tsx', import.meta.url), 'utf8'), {
+const compiled = file => ts.transpileModule(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
+const code = compiled('Player.tsx'), catchup = {};
+vm.runInNewContext(compiled('catchup.ts'), { exports: catchup, Date });
 
 // Exercise the actual parent component's JSX and callbacks with controlled
 // browser effects. TesPlayer reports onError('') when it enters playing.
@@ -36,7 +38,8 @@ async function mount(item = { id: 'fixture', type: 'video', title: 'Playback reg
   const modules = {
     react: hooks,
     'react/jsx-runtime': require('react/jsx-runtime'),
-    'lucide-react': { X: 'icon', LoaderCircle: 'icon', SkipForward: 'icon', MonitorPlay: 'icon' },
+    'lucide-react': { X: 'icon', LoaderCircle: 'icon', SkipForward: 'icon', MonitorPlay: 'icon', CalendarClock: 'icon' },
+    './catchup': catchup,
     './playback-audio': { getPlaybackAudio() {} },
     './retain-player-dialog': { retainPlayerDialog: () => () => {} },
     './api': {
@@ -277,4 +280,18 @@ test('choosing another channel never opens the old stream once more', async () =
   assert.equal(f.player(), null, 'the answer on hand is for the channel before');
   await settle(f);
   assert.equal(f.player().props.item.id, '8'); assert.deepEqual(f.resolved, ['7', '8']);
+});
+
+test('a past program is asked for at its place like a converted film, and is followed by the next one', async () => {
+  const channel = { id: '12', type: 'live', title: 'Seven HD', source: 'My TV', connectionId: 'c1', providerType: 'xtream' };
+  const past = (hour, title) => catchup.recording(channel, { title, start: Date.UTC(2026, 11, 20, hour), end: Date.UTC(2026, 11, 20, hour + 1) });
+  const f = await mount(past(20, 'News')), button = () => f.find(node => node.props?.['aria-label'] === 'Programs on this channel');
+  assert.equal(f.asked[0].vodStart, 0); assert.equal(button(), null, 'only where somebody shows them');
+  let shown = 0; f.props.onGuide = () => shown++; f.render(); button().props.onClick(); assert.equal(shown, 1);
+  f.player().props.onVodSeek(1200); f.render(); await new Promise(resolve => setImmediate(resolve)); f.render(); assert.equal(f.asked[1].vodStart, 1200);
+  Object.assign(f.props, { next: past(21, 'Film'), onNext() {} }); f.player().props.onEnded(); f.render(); f.render();
+  assert.ok(f.find(node => node.type === 'span' && node.props.role === 'status' && [node.props.children].flat().includes('Next program')));
+  // A channel has them too; a film, and a channel out of a playlist, do not.
+  const buttons = []; for (const item of [channel, { ...channel, providerType: 'm3u' }, { ...channel, type: 'movie' }]) { const g = await mount(item); g.props.onGuide = () => {}; g.render(); buttons.push(!!g.find(node => node.props?.['aria-label'] === 'Programs on this channel')); }
+  assert.deepEqual(buttons, [true, false, false]);
 });

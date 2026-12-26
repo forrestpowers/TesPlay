@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { api, ApiError, errorMessage } from "./api";
 import { Brand, Busy, Modal } from "./components";
+import { whenShown } from "./catchup";
 import { beginPlaybackGesture } from "./playback-audio";
 import LiveIndicator from "./LiveIndicator";
 import QrCode, { isLocalOnlyUrl } from "./QrCode";
@@ -515,7 +516,7 @@ export default function Remote({
                         )}
                         <span>
                           <strong>{item.title}</strong>
-                          <small>{item.source}</small>
+                          <small>{whenShown(item) ?? item.source}</small>
                         </span>
                         <Play size={18} />
                       </button>
@@ -603,7 +604,7 @@ export default function Remote({
                         : "Choose something in Browse to get started."}
                     </p>
                   </div>
-                  {item && <span className="cinema-source">{item.source}</span>}
+                  {item && <span className="cinema-source">{whenShown(item) ?? item.source}</span>}
                 </div>
               </div>
               <div className="cinema-progress">
@@ -822,7 +823,7 @@ export default function Remote({
                   >
                     <span>
                       {item.title}
-                      <small>{item.source}</small>
+                      <small>{whenShown(item) ?? item.source}</small>
                     </span>
                     {added ? <Check size={20} /> : <Plus size={20} />}
                   </button>

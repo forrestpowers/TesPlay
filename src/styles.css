@@ -1053,25 +1053,6 @@ form {
 .toast > svg {
   color: #d49e7f;
 }
-.program {
-  padding: 18px 0;
-  border-bottom: 1px solid #ffffff11;
-}
-.program span {
-  font-size: 12px;
-  color: #b59180;
-}
-.program h3 {
-  font-size: 17px;
-  font-weight: 550;
-  margin: 7px 0;
-}
-.program p {
-  margin: 6px 0;
-}
-.modal .program:last-of-type {
-  margin-bottom: 25px;
-}
 .player-modal {
   border: 0;
   background: #08080a;
@@ -1750,6 +1731,7 @@ form {
 .format-logo .card-image > img { object-fit:contain; padding:22px; }
 .format-logo .card-shade { background:none; }
 .format-logo .live-badge { right:8px; bottom:8px; }
+.kept-badge { position:absolute; right:8px; bottom:8px; padding:3px 7px; border-radius:4px; background:#0e0e10d9; color:#ffb39f; font-size:12px; font-weight:600; }
 .watched-badge { position:absolute; top:8px; right:8px; display:grid; place-items:center; width:25px; height:25px; color:#fff; background:var(--accent,#c77858); border-radius:50%; box-shadow:0 2px 8px #0008; }
 .card-image:disabled { cursor:default; }
 .card-image:disabled::after { content:'Not on this server'; position:absolute; bottom:10px; left:8px; right:8px; background:#171719dd; color:#ccc; font-size:11px; padding:5px; border-radius:5px; }

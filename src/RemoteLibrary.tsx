@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ArrowLeft, Search, SlidersHorizontal } from "lucide-react";
-import { Busy, ConnectorLogo, Empty } from "./components";
+import { Busy, ConnectorLogo, Empty, Modal } from "./components";
 import GlobalSearch from "./GlobalSearch";
 import type { Connection, Library, MediaItem, Starred } from "./types";
 import { isIptv } from "./iptv-library";
 const LibraryBrowser = lazy(() => import("./LibraryBrowser"));
 const YouTube = lazy(() => import("./YouTube"));
 const RemoteEpisodes = lazy(() => import("./RemoteEpisodes"));
+const ChannelGuide = lazy(() => import("./ChannelGuide"));
 export default function RemoteLibrary({
   connections,
   library,
@@ -41,6 +42,7 @@ export default function RemoteLibrary({
     >(),
     [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
+  const [guideOf, setGuideOf] = useState<MediaItem | null>(null);
   const firstIptv = connections.find(isIptv);
   const sources = connections.filter(
     (c) => !isIptv(c) || c.id === firstIptv?.id,
@@ -187,7 +189,7 @@ export default function RemoteLibrary({
             onYouTube={() =>
               setSource(connections.find((c) => c.type === "youtube") || null)
             }
-            onGuide={() => {}}
+            onGuide={setGuideOf}
           />
         ) : (
           <Empty title="Select a source">
@@ -195,6 +197,24 @@ export default function RemoteLibrary({
           </Empty>
         )}
       </Suspense>
+      {guideOf && (
+        <Suspense
+          fallback={
+            <Modal title={guideOf.title} onClose={() => setGuideOf(null)}>
+              <Busy label="Loading programs" />
+            </Modal>
+          }
+        >
+          <ChannelGuide
+            channel={guideOf}
+            onClose={() => setGuideOf(null)}
+            onOpen={(item) => {
+              setGuideOf(null);
+              open(item);
+            }}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }

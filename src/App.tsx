@@ -11,7 +11,6 @@ import {
   useState,
 } from "react";
 import {
-  Play,
   Plus,
   Check,
   Search,
@@ -25,7 +24,7 @@ import {
   Info,
 } from "lucide-react";
 import { api, errorMessage } from "./api";
-import { Brand, Busy, Card, Empty, Modal, MediaDetailsContext } from "./components";
+import { Brand, Busy, Card, Empty, Modal, MediaDetailsContext, ProgramButton } from "./components";
 import type {
   Auth,
   Connection,
@@ -40,6 +39,8 @@ import { forgetKeptPages } from "./youtube-pages";
 import type { LibraryIdentity } from "./profile-library";
 import { episodesPath, showEpisodes, type EpisodeCatalog } from "./episodes";
 import { itemKey } from "./types";
+import { channelOf } from "./catchup";
+import useProgramsAround from "./useProgramsAround";
 import { idleRemotePlayback, remoteReportInterval, type RemotePlayback } from "./remote-state";
 import AuthScreen from "./Auth";
 // The phone remote, connection setup and device approval are fetched when first shown: the sign-in
@@ -75,6 +76,7 @@ const YouTubeHub = lazy(() => import("./YouTube"));
 const Home = lazy(() => import("./Home"));
 const Greeting = lazy(() => import("./Greeting"));
 const LibraryBrowser = lazy(() => import("./LibraryBrowser"));
+const ChannelGuide = lazy(() => import("./ChannelGuide"));
 const GlobalSearch=lazy(()=>import("./GlobalSearch"));
 
 const SettingsDashboard = lazy(() => import("./SettingsDashboard"));
@@ -180,12 +182,8 @@ export default function App() {
   const [connectionsReady, setConnectionsReady] = useState(false), [connectionsError, setConnectionsError] = useState("");
   const activeLibraryRef=useRef("");
   activeLibraryRef.current=`${auth?.user?.id||""}:${auth?.activeProfileId||""}`;
-  const [epg, setEpg] = useState<
-      | { title: string; start: string; end: string; description?: string }[]
-      | null
-    >(null),
-    [epgItem, setEpgItem] = useState<MediaItem | null>(null),
-    [epgError, setEpgError] = useState("");
+  /** The channel whose programs are shown. */
+  const [guideOf, setGuideOf] = useState<MediaItem | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const signedIn = !!auth?.user && (!rearScreen || auth?.scope!=='remote');
   const [browseCategory,setBrowseCategory]=useState('');
@@ -555,26 +553,6 @@ export default function App() {
     setPlayerSettings(settings);
     setPlayer(item);
   }
-  async function guide(item: MediaItem) {
-    setEpgItem(item);
-    setEpg(null);
-    setEpgError("");
-    try {
-      const r = await api<{
-        programs: {
-          title: string;
-          start: string;
-          end: string;
-          description?: string;
-        }[];
-      }>(
-        `/epg?connectionId=${encodeURIComponent(item.connectionId || "")}&itemId=${encodeURIComponent(item.id)}`,
-      );
-      setEpg(r.programs);
-    } catch (e) {
-      setEpgError(errorMessage(e));
-    }
-  }
   const filter = (items: MediaItem[]) => {
     const visible = filterYouTubeItems(items, hideYouTubeShorts, connections, rawLibrary.progress);
     return query
@@ -600,17 +578,7 @@ export default function App() {
             saved={favorites.has(itemKey(item))}
             progress={progressFor(item)}
           />
-          {item.type === "live" &&
-            item.connectionId &&
-            connections.find((c) => c.id === item.connectionId)?.type ===
-              "xtream" && (
-              <button
-                className="text-button program-button"
-                onClick={() => guide(item)}
-              >
-                <Clock size={14} /> Program guide
-              </button>
-            )}
+          <ProgramButton item={item} onGuide={setGuideOf} />
         </div>
       ))}
     </div>
@@ -624,16 +592,18 @@ export default function App() {
     if(held)setPlayTurn('playing');
     if(shown||!held)setAuth(value=>value&&{...value,greeting:shown?greetingShown(value.greeting):undefined});
   }}/></Suspense>;
+  const programs=useProgramsAround(signedIn?player:null);
   const playerView=player&&!held&&<Suspense fallback={rearScreen?<div className="rear-opening-player"><Busy label="Opening player"/></div>:<Busy label="Opening player"/>}>
     <Player key={rearScreen?`${playerProfileId}:remote:${remoteLoadId}`:playerProfileId||"player"}
       item={player} remoteOnly={rearScreen} settings={playerSettings}
       episodes={seriesEpisodes} episodesLoading={episodesLoading} episodesError={episodesError}
-      previous={preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.previous : previousEpisode) : undefined}
+      previous={preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.previous : previousEpisode ?? programs.previous) : undefined}
       resume={(()=>{const saved=rawLibrary.progress.find(p=>itemKey(p.item)===itemKey(player));return saved&&saved.duration>0&&saved.seconds/saved.duration<.97?saved.seconds:0;})()}
       onClose={()=>{setPlayer(null);if(!rearScreen)closePlaybackAudio();}}
       onRemoteState={state=>{remoteSnapshot.current={key:itemKey(player),state};}}
       onProgress={saveProgress}
-      next={preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.next : nextEpisode) : undefined}
+      onGuide={()=>setGuideOf(channelOf(player))}
+      next={preferencesReady ? (queueNavigation?.inQueue ? queueNavigation.next : nextEpisode ?? programs.next) : undefined}
       autoPlayNext={preferencesReady && (!!queueNavigation?.inQueue || preferences.autoPlayNext)}
       defaultCarMode={preferencesReady ? preferences.carMode : undefined}
       skipSponsors={preferencesReady && preferences.skipSponsors}
@@ -742,7 +712,7 @@ export default function App() {
         )}
         {["movies","series","live","catalog"].includes(view) && (
           <Suspense fallback={<Busy label="Loading your libraries…"/>}>
-            <LibraryBrowser hideYouTubeShorts={hideYouTubeShorts} key={`${auth.activeProfileId}:${view}:${selectedConnection?.id||"all"}`} mode={view as "movies"|"series"|"live"|"catalog"} selectedConnection={selectedConnection} initialParent={browseParent} initialKind={kind} initialCategory={browseCategory} connections={connections} library={rawLibrary} query={query} onOpen={openItem} onFavorite={favorite} onStar={star} onConnect={()=>navigate("connections")} onYouTube={()=>navigate("apps")} onGuide={guide}/>
+            <LibraryBrowser hideYouTubeShorts={hideYouTubeShorts} key={`${auth.activeProfileId}:${view}:${selectedConnection?.id||"all"}`} mode={view as "movies"|"series"|"live"|"catalog"} selectedConnection={selectedConnection} initialParent={browseParent} initialKind={kind} initialCategory={browseCategory} connections={connections} library={rawLibrary} query={query} onOpen={openItem} onFavorite={favorite} onStar={star} onConnect={()=>navigate("connections")} onYouTube={()=>navigate("apps")} onGuide={setGuideOf}/>
           </Suspense>
         )}
         {view === "list" && (
@@ -988,45 +958,7 @@ export default function App() {
           </form>
         </Modal>
       )}
-      {epgItem && (
-        <Modal title={`On ${epgItem.title}`} onClose={() => setEpgItem(null)}>
-          {epgError ? (
-            <p className="form-error">{epgError}</p>
-          ) : epg === null ? (
-            <Busy label="Loading program guide" />
-          ) : epg.length ? (
-            epg.map((p, i) => (
-              <div className="program" key={i}>
-                <span>
-                  {new Date(p.start).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}{" "}
-                  –{" "}
-                  {new Date(p.end).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </span>
-                <h3>{p.title}</h3>
-                <p>{p.description}</p>
-              </div>
-            ))
-          ) : (
-            <p>Your provider has no program information for this channel.</p>
-          )}
-          <button
-            className="button primary"
-            onClick={() => {
-              open(epgItem);
-              setEpgItem(null);
-            }}
-          >
-            <Play size={17} fill="currentColor" />
-            Watch channel
-          </button>
-        </Modal>
-      )}
+      {guideOf && <Suspense fallback={<Modal title={guideOf.title} onClose={()=>setGuideOf(null)}><Busy label="Loading programs"/></Modal>}><ChannelGuide key={itemKey(guideOf)} channel={guideOf} playing={player} onClose={()=>setGuideOf(null)} onOpen={item=>{setGuideOf(null);open(item);}}/></Suspense>}
       {greetingView}
     </div></MediaDetailsContext.Provider>
   );

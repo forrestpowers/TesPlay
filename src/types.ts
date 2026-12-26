@@ -28,6 +28,8 @@ export type MediaItem = {
   resumeSeconds?: number;
   unavailable?: boolean;
   unavailableReason?: string;
+  /** For how many days a channel, or the channel a past program was on, keeps what it has shown (see catchup.ts). */
+  catchupDays?: number;
   seriesId?: string;
   seasonNumber?: number;
   episodeNumber?: number;

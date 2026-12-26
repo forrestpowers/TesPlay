@@ -109,7 +109,8 @@ export async function createTesPlayAdapter(playback: Playback, item: MediaItem, 
   // The media playlist `prepare` read last, for the engine's first read of it (see replayingFetch).
   let startPlaylist: PlaylistRead | undefined;
   // What kind of picture a channel sends, and whether there is one to begin with, read from its first bytes. A film
-  // whose picture is passed through by a conversion begins at the place that was asked for, or not at all.
+  // whose picture is passed through by a conversion, and what a channel showed earlier, begins at the place that was
+  // asked for, or not at all.
   let kindOfPicture: string | null | undefined, pictures = item.type === 'live' && !playback.compatibility ? pictureLook() : playback.compatibility === 'vod' ? pictureLook(0) : null;
   const looking = (response: Response) => {
     if (!pictures || /mpegurl/i.test(response.headers.get('content-type') || '') || /^bytes [1-9]/.test(response.headers.get('content-range') || '')) return response;

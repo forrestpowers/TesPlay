@@ -1,8 +1,9 @@
 import type { MediaItem } from './types';
 
-/** My List is kept apart by kind: live channels, movies, shows and YouTube each have their own list. */
+/** My List is kept apart by kind: live channels, past programs, movies, shows and YouTube each have their own list. */
 export const MY_LIST_GROUPS = [
   { id: 'live', title: 'Live TV' },
+  { id: 'catchup', title: 'Catch-up' },
   { id: 'movies', title: 'Movies' },
   { id: 'series', title: 'TV shows' },
   { id: 'youtube', title: 'YouTube' },
@@ -13,6 +14,7 @@ export type MyListGroupId = typeof MY_LIST_GROUPS[number]['id'];
 export function myListGroup(item: MediaItem): MyListGroupId {
   if (item.providerType === 'youtube' || item.source === 'YouTube') return 'youtube';
   if (item.type === 'live') return 'live';
+  if (item.type === 'video' && item.id.startsWith('catchup:')) return 'catchup';
   if (item.type === 'movie') return 'movies';
   if (item.type === 'series' || item.type === 'episode' || (item.type === 'folder' && !!item.seriesId)) return 'series';
   return 'other';

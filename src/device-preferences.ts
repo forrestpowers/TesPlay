@@ -53,9 +53,10 @@ export function effectiveCarMode(channel: string, accountDefault?: CarModeDefaul
   const choice = readCarModeOverride(channel) ?? (accountDefault === '720' ? 720 : accountDefault === '480' ? 480 : (converted().get(channel) ?? 0) > Date.now() ? 720 : 'off');
   return choice === 'off' ? null : choice;
 }
-/** The identity car mode is tied to: one channel of one connection. */
+/** The identity car mode is tied to: one channel of one connection. What the channel showed earlier (see catchup.ts) goes with it. */
 export function carModeChannel(item: { connectionId?: string; type: string; id: string }): string {
-  return `${item.connectionId || ''}:${item.type}:${item.id}`;
+  const channel = item.type === 'video' && /^catchup:(\d+):/.exec(item.id)?.[1];
+  return channel ? `${item.connectionId || ''}:live:${channel}` : `${item.connectionId || ''}:${item.type}:${item.id}`;
 }
 /** Chosen since the page was opened. A browser may store nothing (private browsing). */
 const chosen = new Map<string, boolean>();

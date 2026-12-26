@@ -808,8 +808,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     await ensureXtream(req, c, "live", channel);
     const now = Date.now() / 1000, days = (await xtreamIndex(c, "live")).archiveOf(channel);
     if (!days) throw providerError("This channel does not keep what it has shown.", 404);
-    if (end < keptSince(days, now)) throw providerError(`This programme is not kept any more. The channel keeps what it has shown for ${days === 1 ? "one day" : `${days} days`}.`, 404);
-    if (start > now - RECORDED_LATE) throw providerError(start > now ? "This programme has not begun yet." : "This programme has only just begun. It can be watched from the start in a few minutes.", 404);
+    if (end < keptSince(days, now)) throw providerError(`This program is not kept any more. The channel keeps what it has shown for ${days === 1 ? "one day" : `${days} days`}.`, 404);
+    if (start > now - RECORDED_LATE) throw providerError(start > now ? "This program has not begun yet." : "This program has only just begun. It can be watched from the start in a few minutes.", 404);
     media.learnLimit(req, c, async () => (await streamsOf(c)).allowed);
     const clock = await clockOf(c), base = streamBase(c), durationSeconds = end - start;
     const height = req.query.compatibility === "video" && media.carModeAvailable ? req.query.carHeight === "480" ? 480 : 720 : null;

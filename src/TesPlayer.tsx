@@ -1,6 +1,7 @@
 import { remotePlayback, type RemotePlayback } from './remote-state';
 import {playbackBufferLimits} from './playback-buffer-limits';
 import { api, arrival, clearMediaError, errorMessage, recentMediaError } from './api';
+import { isRecording } from './catchup';
 import SutroIcon from "./SutroIcon";
 import LiveIndicator from "./LiveIndicator";
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
@@ -74,9 +75,9 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<PlayerEngine | null>(null);
   const [snapshot, setSnapshot] = useState<PlayerSnapshot | null>(null);
-  // A converted IPTV movie or episode arrives as a stream that begins at
-  // startSeconds. Show, save and seek on the title's own timeline; seeking
-  // restarts the conversion at the new position.
+  // A converted IPTV movie or episode, or what a channel showed earlier, arrives as a
+  // stream that begins at startSeconds. Show, save and seek on the title's own timeline;
+  // seeking restarts the stream at the new position.
   const vod = playback.compatibility === 'vod';
   const vodOffset = vod ? playback.startSeconds || 0 : 0;
   const vodDuration = vod ? playback.durationSeconds ?? null : null;
@@ -95,7 +96,9 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
   const [halfFrameRate, setHalfFrameRate] = useState(() => readDevicePreference(HALF_FRAME_RATE_KEY));
   // Live car mode, or a movie or episode converted to a car mode size.
   const carModeHeight: CarModeHeight | null = playback.compatibility === 'video' || ((playback.compatibility === 'vod' || playback.carModeDirect) && playback.carModeHeight) ? (playback.carModeHeight === 480 ? 480 : 720) : null;
-  // Live channels restart at the live edge; a movie or episode carries on from where it is.
+  /** What a channel showed earlier. Of its picture and sound the same is known as of the channel's. */
+  const recorded = isRecording(item);
+  // Live channels restart at the live edge; anything else carries on from where it is.
   const chooseCarMode = (height: CarModeHeight | null) => { if (height === carModeHeight) return; writeCarModeOverride(carModeChannel(item), height ?? 'off'); setSettings(false); if (item.type === 'live') freshRetry.current(); else vodSeek.current?.(range(now()).position); };
   // YouTube picture sizes, served straight from YouTube: the choice is kept on this screen for
   // later videos, and this one reopens at the same place (a live broadcast at its live edge).
@@ -125,12 +128,13 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
       }
       return;
     }
-    if (item.type !== 'live' || !playback.carMode || verdict !== 'step-down') return;
+    if (item.type !== 'live' && !recorded || !playback.carMode || verdict !== 'step-down') return;
     const channel = carModeChannel(item);
     if (carModeChosenByViewer(channel) || carModeHeight === 480) return;
     const next: CarModeHeight = carModeHeight === 720 ? 480 : 720;
     writeCarModeOverride(channel, next, true);
-    reopen(carModeHeight ? `Car mode ${next}p to keep this channel smooth` : 'Car mode on to keep this channel smooth');
+    const what = recorded ? 'program' : 'channel';
+    reopen(carModeHeight ? `Car mode ${next}p to keep this ${what} smooth` : `Car mode on to keep this ${what} smooth`, recorded ? range(now()).position : undefined);
   };
   const getEngineSnapshot = useCallback(() => engine.current?.getSnapshot() ?? null, []);
   const pictures = useRef<ReturnType<typeof pictureDecoders> | null>(null);
@@ -286,6 +290,9 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
       if (controller.signal.aborted) return;
       // A decoder that could not be loaded says nothing about this title: every title rests for a while then.
       if (decodesDolby(options.current.item)) refuseDolby(options.current.item);
+      // The server converts the sound of what was recorded with the picture, or not at all.
+      const channel = carModeChannel(options.current.item);
+      if (recorded && playback.carMode && !carModeHeight && !carModeChosenByViewer(channel)) writeCarModeOverride(channel, 720, true);
       if (options.current.item.type === 'live') freshRetry.current(true);
       else vodSeek.current?.(didPlay && active ? timeline(active.getSnapshot()).positionSeconds : resumeAt, true);
     };
@@ -315,10 +322,10 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
     const cannotShow = (kind: string, seconds = asked) => {
       const { item } = options.current, channel = carModeChannel(item), none = kind === NO_BEGINNING;
       if (controller.signal.aborted) return true;
-      if (item.type !== 'live') return none && cannotBeginHere(seconds);
-      if (playback.carMode && playback.compatibility !== 'video' && !carModeChosenByViewer(channel)) {
+      if (item.type !== 'live' && !recorded) return none && cannotBeginHere(seconds);
+      if (playback.carMode && !carModeHeight && !carModeChosenByViewer(channel)) {
         needsCarMode(channel);
-        reopen(`This browser cannot ${none ? 'begin with the pictures of this channel, so it' : `show ${kind ? `${kind} pictures` : 'this picture'}, so the channel`} is converted to 720p`);
+        reopen(`This browser cannot ${none ? 'begin with the pictures of this channel, so it' : `show ${kind ? `${kind} pictures` : 'this picture'}, so the channel`} is converted to 720p`, recorded ? seconds : undefined);
         return true;
       }
       // What the engine cannot show it reports itself. What it does not know it leaves out, and plays the sound.

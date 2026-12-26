@@ -228,11 +228,11 @@ test('the player of a recording that is closed frees the provider, and asks for 
 test('what cannot be played says why, and the provider is asked only when it may have it', async (t) => {
   const f = await fixture(t), refused = async (...question) => { const { status, data } = await f.play(...question); return [status, data.error]; };
   assert.deepEqual(await refused(0, { channel: 2 }), [404, 'This channel does not keep what it has shown.']); assert.deepEqual(await refused(0, { channel: 99 }), [404, 'This channel does not keep what it has shown.']);
-  assert.deepEqual(await refused(0, { channel: 3, start: -3 * 86400, end: 600 - 3 * 86400 }), [404, 'This programme is not kept any more. The channel keeps what it has shown for 2 days.']);
-  assert.deepEqual(await refused(0, { start: 2 * HOUR, end: 3 * HOUR }), [404, 'This programme has not begun yet.']);
-  assert.deepEqual(await refused(0, { start: Math.floor(Date.now() / 1000) - BASE - 60, end: 3 * HOUR }), [404, 'This programme has only just begun. It can be watched from the start in a few minutes.']);
+  assert.deepEqual(await refused(0, { channel: 3, start: -3 * 86400, end: 600 - 3 * 86400 }), [404, 'This program is not kept any more. The channel keeps what it has shown for 2 days.']);
+  assert.deepEqual(await refused(0, { start: 2 * HOUR, end: 3 * HOUR }), [404, 'This program has not begun yet.']);
+  assert.deepEqual(await refused(0, { start: Math.floor(Date.now() / 1000) - BASE - 60, end: 3 * HOUR }), [404, 'This program has only just begun. It can be watched from the start in a few minutes.']);
   assert.deepEqual(f.world.archive, []);
-  f.world.refuses = 404; assert.deepEqual(await refused(0), [404, 'The provider has no recording of this programme.']); f.world.refuses = 0;
+  f.world.refuses = 404; assert.deepEqual(await refused(0), [404, 'The provider has no recording of this program.']); f.world.refuses = 0;
   // Kept for seven days: a programme that ended an hour less ago is asked for.
   assert.equal((await f.play(0, { start: 0, end: 200 })).status, 200);
 });

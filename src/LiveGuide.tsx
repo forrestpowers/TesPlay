@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Play, Tv } from 'lucide-react';
+import { History, Play, Tv } from 'lucide-react';
 import { api } from './api';
 import { Modal } from './components';
 import { clockTime, guideWindow, halfHourMarks, placePrograms, shimmerDelay, windowMinutes } from './live-guide';
@@ -25,7 +25,7 @@ function stale(entry: Entry | undefined, now: number) {
  * A light program guide: one row per channel, a four-hour timeline from the current half
  * hour. Schedules are asked for only for rows on screen, in batches.
  */
-export default function LiveGuide({ items, onOpen }: { items: MediaItem[]; onOpen: (item: MediaItem) => void }) {
+export default function LiveGuide({ items, onOpen, onGuide }: { items: MediaItem[]; onOpen: (item: MediaItem) => void; /** Shows what a channel has kept. */ onGuide: (item: MediaItem) => void }) {
   const [now, setNow] = useState(() => Date.now());
   const [, setVersion] = useState(0);
   const [chosen, setChosen] = useState<{ item: MediaItem; program: GuideProgram } | null>(null);
@@ -104,9 +104,12 @@ export default function LiveGuide({ items, onOpen }: { items: MediaItem[]; onOpe
 
   const span = guideWindow(now), minutes = windowMinutes(span);
   const nowOffset = (now - span.start) / 60_000;
-  return <div className="live-guide" ref={container} aria-label="Program guide" style={{ '--guide-minutes': minutes, '--guide-now': nowOffset } as React.CSSProperties}>
+  // What has been is to the left of now: there is the way to it, where a channel has kept it.
+  const kept = items.some(item => item.catchupDays);
+  return <div className={`live-guide ${kept ? 'with-past' : ''}`} ref={container} aria-label="Program guide" style={{ '--guide-minutes': minutes, '--guide-now': nowOffset } as React.CSSProperties}>
     <div className="guide-row guide-head">
       <div className="guide-channel guide-corner">{new Date(now).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}</div>
+      {kept && <div className="guide-past" aria-hidden="true"/>}
       <div className="guide-track" aria-hidden="true">{halfHourMarks(span).map(mark => <span key={mark} className="guide-mark" style={{ '--at': (mark - span.start) / 60_000 } as React.CSSProperties}>{clockTime(mark)}</span>)}</div>
     </div>
     <div className="guide-body">
@@ -119,6 +122,7 @@ export default function LiveGuide({ items, onOpen }: { items: MediaItem[]; onOpe
             <span className="guide-logo">{item.poster ? <img src={item.poster} alt="" loading="lazy" decoding="async" onError={event => { event.currentTarget.hidden = true; }}/> : null}<Tv size={18} aria-hidden="true"/></span>
             <span className="guide-name">{item.title}</span>
           </button>
+          {kept && <div className="guide-past">{item.catchupDays && <button className="icon-button" aria-label={`Past programs on ${item.title}`} title="Catch-up" onClick={() => onGuide(item)}><History size={18}/></button>}</div>}
           <div className="guide-track">
             {placed.map(program => <button key={`${program.start}:${program.title}`} className={`guide-program ${program.live ? 'live' : ''}`}
               style={{ '--at': program.offset, '--length': program.length, '--progress': program.progress } as React.CSSProperties}
