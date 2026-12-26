@@ -10,7 +10,7 @@ function cut(parts, { wanted = 0, base = 0, seconds = [], anew = false, sizes = 
   const out = [], located = []; let told = null;
   const cutter = createCutter({ wanted, locate: (time) => { located.push(time); return seconds[located.length - 1] ?? base; }, write: (bytes) => out.push(bytes), begun: (what) => { told = what; } });
   [parts].flat().forEach((part, i) => {
-    if (i) cutter.join({ anew, second: seconds[i] });
+    if (i) { if (anew) cutter.settle(); cutter.join({ anew, second: seconds[i] }); }
     // The times are written into what goes in.
     const bytes = Buffer.from(part);
     for (let at = 0; at < bytes.length;) { const size = sizes(); cutter.push(bytes.subarray(at, at + size)); at += size; }
@@ -115,6 +115,18 @@ test('asked again from before the clock was set anew, the provider still repeats
   }
 });
 
+test('behind a gap of unknown length, what the provider repeats is left out all the same', () => {
+  // 80 seconds are missing, and the clock is set anew in them, or the recording begins with them. The archive is asked twice more, from where the end seems to be.
+  for (const clock of [5, 5000]) for (const start of [20, 0]) {
+    const before = start ? broadcast({ seconds: start }).data : Buffer.alloc(0), { data, byteAt } = broadcast({ seconds: 50, first: (start + 80) * 5, clock });
+    // From within the gap, that much of it is known then. From behind it, all of it.
+    const { pictures, marks, reached } = cut([Buffer.concat([before, data.subarray(0, byteAt(40))]), data, data.subarray(byteAt(35))], { seconds: [0, start + 35, start + 115] });
+    const behind = pictures.findIndex(({ number }) => number >= (start + 80) * 5);
+    assert.ok(inOrder(pictures.slice(0, behind)) && inOrder(pictures.slice(behind)), `clock ${clock}, ${start} seconds before`); assert.equal(pictures.at(-1).number, (start + 130) * 5 - 2);
+    near(reached, start + 129.8); for (const { byte, place } of marks) near(place, pictures.find(({ at }) => at > byte).number / 5 + 0.2);
+  }
+});
+
 test('a conversion that was begun anew goes on where the one before stopped', () => {
   const one = broadcast({ seconds: 12 }), two = broadcast({ seconds: 12, first: 40, clock: 77 });
   const { pictures, marks, reached } = cut([one.data, two.data], { anew: true, seconds: [0, 8] });
@@ -122,6 +134,14 @@ test('a conversion that was begun anew goes on where the one before stopped', ()
   const next = pictures.findIndex(({ number }, i) => i && number <= pictures[i - 1].number);
   assert.deepEqual([pictures[next - 1].number, pictures[next].number, pictures[next].full], [58, 50, true]);
   assert.ok(pictures.every(({ sent }, i) => !i || sent > pictures[i - 1].sent)); near(marks.at(-1).place, 18.2); near(reached, 19.8);
+});
+
+test('a conversion that was begun anew and holds nothing new is not shown', () => {
+  // What is new begins with the full picture before it or the one behind.
+  for (const [every, next] of [[2, 90], [10, 100]]) {
+    const { data, byteAt } = broadcast({ seconds: 32, every }), { pictures } = cut([data.subarray(0, byteAt(20)), data.subarray(0, byteAt(20)), data.subarray(0, byteAt(19)), data], { anew: true, seconds: [0, 0, 0, 0] });
+    assert.deepEqual([pictures[98].number, pictures[99].number, pictures.at(-1).number], [98, next, 158]); assert.ok(inOrder(pictures.slice(0, 99)) && inOrder(pictures.slice(99)), `one every ${every} seconds`);
+  }
 });
 
 test('where no full picture is one that a browser can begin with, the others have to do', () => {
@@ -147,6 +167,24 @@ test('a picture of which something is missing is left out, and the rest goes on'
   const { data, byteAt } = broadcast(), hurt = Buffer.concat([data.subarray(0, byteAt(7.4) + PACKET), data.subarray(byteAt(7.4) + 2 * PACKET, byteAt(9.2) + 2 * PACKET + 50), data.subarray(byteAt(9.2) + 3 * PACKET)]);
   const { pictures, sounds } = cut(hurt), missing = Array.from({ length: 99 }, (_, i) => i).filter((number) => !pictures.some((picture) => picture.number === number));
   assert.deepEqual(missing, [37, 46]); pictures.forEach(({ time, number }) => near(time, 2 + number / 5)); assert.ok(sounds.length >= 194);
+});
+
+test('what is scrambled is left out, and nothing of it is kept', () => {
+  const { data, byteAt } = broadcast(), hurt = Buffer.from(data);
+  for (let at = byteAt(7); at < byteAt(11); at += PACKET) if (hurt[at + 2] === 0x31 || hurt[at + 2] === 0x32) { hurt[at + 3] |= 0x80; hurt.fill(0xa5, hurt[at + 3] & 0x20 ? at + 5 + hurt[at + 4] : at + 4, at + PACKET); }
+  const { pictures, bytes } = cut(hurt), next = pictures.findIndex(({ number }) => number > 34);
+  assert.deepEqual([pictures[next - 1].number, pictures[next].number, pictures.at(-1).number], [34, 60, 98]); assert.ok(!bytes.includes(Buffer.alloc(100, 0xa5)));
+});
+
+test('a picture without an end is not kept, and neither is everything behind a full one that a browser cannot begin with', () => {
+  // The picture's packets go on and none says a time.
+  const { data, byteAt } = broadcast(), more = Buffer.alloc(16 * PACKET, 0x55), sizes = () => 1 << 20;
+  for (let i = 0; i < 16; i++) more.set([0x47, 0, 0x31, 0x10 | i + 50 * 4 & 15], i * PACKET);
+  const { pictures, bytes } = cut([Buffer.concat([data.subarray(0, byteAt(10)), Buffer.alloc(24_000 * more.length, more), data.subarray(byteAt(10))])], { sizes });
+  assert.ok(bytes.length < data.length * 1.1); assert.deepEqual([pictures.length, pictures[49].number], [98, 50]);
+  // There are two, and no other comes.
+  const { pictures: some } = cut([Buffer.concat([broadcast({ seconds: 2.2, open: true }).data, broadcast({ seconds: 30, first: 11, clock: 1002.2, every: 100, size: 2500 }).data])], { sizes });
+  assert.deepEqual([some[0]?.number, some.length], [0, 160]); assert.ok(inOrder(some));
 });
 
 test('what is no broadcast is told apart', () => {

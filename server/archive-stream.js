@@ -41,6 +41,13 @@ const SOUND_LATE = 3 * HZ;
 const OPEN_ONES = 3, OPEN_FOR = 4 * HZ;
 /** Without tables after so many bytes this is no transport stream. */
 const NO_TABLES = 4 * 1024 * 1024;
+/**
+ * More than this is never kept for one full picture and those that build on it (20 seconds at 20 Mbit/s are 50 MB). Where
+ * a channel stops saying when its pictures are shown, or has no more full ones, that would be all that the provider sends.
+ */
+const LARGEST = 64 * 1024 * 1024;
+/** Seconds: what is no further than this past the last picture is nothing new. */
+const NEW = 0.1;
 const NOTHING = Buffer.alloc(0);
 const unreadable = () => Object.assign(httpError(502, "The provider sent this recording in a form that TesPlay cannot read."), { unreadable: true });
 
@@ -106,9 +113,10 @@ function kindOfPicture({ stream: { type }, runs }) {
 /** Looks for the picture to begin with among those that `accepts` allows, the one nearest to `wanted`, and keeps what follows it. */
 function createFinder(accepts, wanted) {
   const finder = {
-    /** The picture, when it is shown, everything since, and whether the search is over. Before there is one only a little sound is kept. */
-    first: null, at: 0, held: [], found: false,
+    /** The picture, when it is shown, everything since and its bytes, and whether the search is over. Before there is one only a little sound is kept. */
+    first: null, at: 0, held: [], size: 0, found: false,
     take(piece, time) {
+      finder.size += piece.size;
       if (!piece.stream.lead || finder.found) {
         if (finder.first || piece.stream.sound) finder.held.push(piece);
         if (!finder.first) while (ahead(piece.shown, finder.held[0]?.shown) > SOUND_LATE) finder.held.shift();
@@ -118,7 +126,7 @@ function createFinder(accepts, wanted) {
       if (good && (late <= 0 || late < early)) {
         // Sound can come a little ahead of its picture.
         finder.held = [...finder.held.filter(({ stream, shown }) => stream.sound && ahead(shown, piece.shown) >= 0), piece];
-        finder.first = piece; finder.at = time; finder.found = late >= 0;
+        finder.first = piece; finder.at = time; finder.size = piece.size; finder.found = late >= 0;
       } else if (finder.first) { finder.held.push(piece); finder.found = late >= 0 && (good || early <= NEAR || late >= early); }
     },
   };
@@ -140,7 +148,7 @@ export function createCutter({ wanted = 0, locate, write, begun = () => {} }) {
   let table = null, programmes = NOTHING, contents = NOTHING, tablesId = -1, early = [], untold = 0;
   /** The streams that are passed on, by the number they come with, and the tables that go out. */
   let streams = null, tables = null;
-  /** The clock of the recording: the time of the newest picture, which second a time is, the second of the last whole picture, and the last one that was passed on. */
+  /** The clock of the recording: the time of the newest picture, which second a time is (and how many marks there were then), the second of the last whole picture, and the last one that was passed on. */
   let newest = null, place = null, here = 0, reached = 0;
   /** What is added to the times, or null while a picture to begin with is looked for; and that picture's own time. */
   let shift = null, start = 0, seek = wanted * HZ, finders = null, opens = null;
@@ -238,6 +246,8 @@ export function createCutter({ wanted = 0, locate, write, begun = () => {} }) {
     for (const finder of finders) finder.take(piece, secondsOf(piece.shown) * HZ);
     if (piece.kind === "open") { opens ??= { since: piece.shown, count: 0 }; opens.count++; }
     if (full.found) begin(full);
+    // It gets too much: the one there is has to do, though it is not near the second asked for or a browser may not begin with it.
+    else if (finders.some(({ first, size }) => first && size > LARGEST)) begin(full.first ? full : any);
     else if (any.found && !full.first && (joinsOpen || opens?.count >= OPEN_ONES && ahead(piece.shown, opens.since) >= OPEN_FOR)) begin(any);
   };
   /** Nothing more of this stream follows. A piece whose length is given can be whole all the same. */
@@ -247,7 +257,7 @@ export function createCutter({ wanted = 0, locate, write, begun = () => {} }) {
     for (const stream of known()) if (!stream.lead) { close(stream); stream.last = undefined; }
     while (waiting.length) release();
     const distance = ahead(time, newest);
-    if (seconds !== undefined || distance < 0 || distance > MISSING) place = { time, seconds: seconds ?? here };
+    if (seconds !== undefined || distance < 0 || distance > MISSING) place = { time, seconds: seconds ?? here, marks: marks.length };
     if (shift !== null) seek = null;
     look();
   };
@@ -259,10 +269,17 @@ export function createCutter({ wanted = 0, locate, write, begun = () => {} }) {
     if (joining) {
       // It can begin before the clock was set anew, with what is here already: then only the place says so.
       if (step >= -HZ && step <= MISSING) joining.second += step / HZ;
+      // Where the clock was set anew in a gap, no one says how long that was. When a time that has been here since then
+      // comes at a later second than reckoned, it was longer.
+      const longer = joining.second - secondsOf(time);
+      if (longer > SAME_PLACE && ahead(time, place.time) >= 0 && ahead(time, newest) <= 0) {
+        for (const mark of marks.slice(place.marks)) mark.place += longer;
+        place.seconds += longer; here += longer; reached += longer;
+      }
       joining.other = Math.abs(secondsOf(time) - joining.second) > SAME_PLACE;
       if (joining.other ? joining.second < reached : distance <= 0) { joining.repeats = true; return false; }
     }
-    if (newest === null) { place = { time, seconds: locate(time) }; here = place.seconds; look(); }
+    if (newest === null) { place = { time, seconds: locate(time), marks: marks.length }; here = place.seconds; look(); }
     // An added part that repeats nothing begins behind what is there: some pictures are missing in between.
     else if (distance > JUMP_AHEAD || distance < -HZ || joining && (joining.other || !joining.repeats)) jumped(time, joining?.other ? joining.second : undefined);
     joining = null;
@@ -278,8 +295,10 @@ export function createCutter({ wanted = 0, locate, write, begun = () => {} }) {
     const stream = streams.get(id);
     if (!stream) return;
     const count = data[at + 3] & 15, times = data[body + 7] >> 6;
+    // A piece begins that cannot be read, as it is scrambled: what is there is whole, and nothing is kept until one can be.
+    if (begins && (data[body] || data[body + 1] || data[body + 2] !== 1)) return finish(stream);
     // Without a time it is one more part of what is there.
-    if (begins && !data[body] && !data[body + 1] && data[body + 2] === 1 && times & 2 && body + (times === 3 ? 19 : 14) <= at + PACKET) {
+    if (begins && times & 2 && body + (times === 3 ? 19 : 14) <= at + PACKET) {
       finish(stream);
       const shown = readTime(data, body + 9), time = times === 3 ? readTime(data, body + 14) : shown;
       if (!follows(stream, time)) return;
@@ -290,9 +309,14 @@ export function createCutter({ wanted = 0, locate, write, begun = () => {} }) {
       if (!open || count === stream.count) return;
       // Some are missing.
       if (count !== (stream.count + 1 & 15)) open.damaged = true;
-      const run = open.runs.at(-1);
-      if (run.data === data && run.to === at) run.to += PACKET; else open.runs.push({ data, from: at, to: at + PACKET });
       open.size += at + PACKET - body;
+      if (open.size > LARGEST) open.damaged = true;
+      // Of one that is not passed on nothing is kept.
+      if (open.damaged) open.runs = [];
+      else {
+        const run = open.runs.at(-1);
+        if (run.data === data && run.to === at) run.to += PACKET; else open.runs.push({ data, from: at, to: at + PACKET });
+      }
     }
     stream.count = count;
   };
@@ -374,14 +398,14 @@ export function createCutter({ wanted = 0, locate, write, begun = () => {} }) {
       for (const stream of known()) { stream.open = null; stream.seen = undefined; }
       joining = origin && !anew ? { second, other: false, repeats: false } : null;
       if (joining) return;
-      if (origin) { while (waiting.length) release(); seek = reached * HZ; flush(); }
+      if (origin) { while (waiting.length) release(); seek = (reached + NEW) * HZ; flush(); }
       for (const stream of known()) stream.last = undefined;
       newest = null; finders = null; shift = null;
     },
-    /** Begins with the best that has come, if there is anything to begin with. */
+    /** Begins with the best that has come, if there is anything to begin with. When an answer has brought nothing new, what is there is not shown again. */
     settle() {
       const best = finders?.find(({ first }) => first);
-      if (best) { begin(best); flush(); }
+      if (best && !(origin && here <= reached + NEW)) { begin(best); flush(); }
       return !!origin;
     },
     /** Nothing more follows. */
