@@ -5,8 +5,10 @@ import net from "node:net";
 /**
  * A camera for tests: FFmpeg makes the picture (and the sound), and this hands it out over RTSP within the TCP
  * connection, as Scrypted's rebroadcaster does. `login` ("user:password") is asked for in the Basic way.
+ * With `burst` it sends that many seconds at once when it is opened, as Scrypted does with what it has kept.
  */
-export async function startCamera({ codec = "libx264", size = "640x360", fps = 15, audio = "pcm_mulaw", login = null, path = "/yard" } = {}) {
+export async function startCamera({ codec = "libx264", size = "640x360", fps = 15, audio = "pcm_mulaw", login = null, path = "/yard", burst = 0, keyEvery = 1, rate = 8000 } = {}) {
+  const reading = burst ? ["-readrate", "1", "-readrate_initial_burst", String(burst)] : ["-re"];
   const connections = new Set(), asked = [];
   const server = net.createServer((socket) => {
     connections.add(socket);
@@ -21,9 +23,9 @@ export async function startCamera({ codec = "libx264", size = "640x360", fps = 1
     let playing = false;
     const describe = async () => {
       for (const [index, input] of inputs.entries()) { await new Promise((done) => input.bind(0, "127.0.0.1", done)); ports[index] = input.address().port; }
-      child = spawn("ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", `testsrc2=size=${size}:rate=${fps}`,
-        ...(audio ? ["-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000"] : []),
-        "-map", "0:v", "-c:v", codec, "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", String(fps), "-bf", "0", "-flags", "+global_header", ...(codec === "libx265" ? ["-x265-params", "log-level=error"] : []),
+      child = spawn("ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", ...reading, "-f", "lavfi", "-i", `testsrc2=size=${size}:rate=${fps}`,
+        ...(audio ? [...reading, "-f", "lavfi", "-i", `sine=frequency=440:sample_rate=${rate}`] : []),
+        "-map", "0:v", "-c:v", codec, "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", String(fps * keyEvery), "-bf", "0", "-flags", "+global_header", ...(codec === "libx265" ? ["-x265-params", "log-level=error"] : []),
         "-f", "rtp", `rtp://127.0.0.1:${ports[0]}`,
         ...(audio ? ["-map", "1:a", "-c:a", audio, "-ac", "1", "-f", "rtp", `rtp://127.0.0.1:${ports[1]}`] : []), "-sdp_file", "pipe:1"], { stdio: ["ignore", "pipe", "ignore"] });
       for await (const chunk of child.stdout) { sdp += chunk; if ((sdp.match(/^m=/gm) || []).length === (audio ? 2 : 1) && sdp.endsWith("\n") && /a=fmtp:96[^\n]*sprop/.test(sdp)) break; }

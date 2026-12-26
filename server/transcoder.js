@@ -48,6 +48,14 @@ function fileInput(source, { keyframeStart = false } = {}) {
 export const cameraInput = (url) => ["-protocol_whitelist", "rtsp,rtsps,tcp,tls,crypto", "-rtsp_transport", "tcp", "-timeout", "15000000",
   "-allowed_media_types", "video+audio", "-analyzeduration", "3000000", "-probesize", "3000000", "-i", url];
 
+/**
+ * Rebroadcasters such as Scrypted send a camera's last seconds at once, and its picture then arrives long before its
+ * sound is converted. Written first, it had the sound begin before time zero, which MPEG-TS turns into a day from now:
+ * players lose their clock over that. So everything begins at one second, and the picture waits for the sound. Not
+ * forever, as some cameras announce sound and send none.
+ */
+const CAMERA_CLOCK = ["-output_ts_offset", "1", "-max_interleave_delta", "5000000"];
+
 function videoRate(profile) {
   const kbps = Math.round(profile.videoKbps);
   return [
@@ -66,7 +74,7 @@ function audioAndContainer(profile, skip = 0) {
     "-muxdelay", "0", "-muxpreload", "0", ...(skip > 0 ? ["-ss", String(skip)] : []), "-f", "mpegts", "pipe:1",
   ];
 }
-const output = (profile, skip, camera) => [...videoRate(profile), ...(camera ? ["-max_interleave_delta", "500000"] : []), ...audioAndContainer(profile, skip)];
+const output = (profile, skip, camera) => [...videoRate(profile), ...(camera ? CAMERA_CLOCK : []), ...audioAndContainer(profile, skip)];
 
 /**
  * HDR (10-bit PQ or HLG) to ordinary 8-bit colour. Without this an HDR film
@@ -101,9 +109,8 @@ const HEADER_FIRST = "h264_mp4toannexb,filter_units=remove_types=9,dump_extra=fr
 export function transcodeArguments({ encoder = "software", device = "/dev/dri/renderD128", profile = DEFAULT_PROFILE, source = null, camera = null, copyVideo = false, tonemap = null, skip = 0 } = {}) {
   const map = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1"];
   const quiet = ["-nostdin", "-hide_banner", "-loglevel", "error"];
-  // A camera that announces sound and sends none must not hold its picture back.
   if (camera && copyVideo)
-    return [...quiet, ...cameraInput(camera), ...map, "-c:v", "copy", "-bsf:v", HEADER_FIRST, "-max_interleave_delta", "500000", ...audioAndContainer(profile)];
+    return [...quiet, ...cameraInput(camera), ...map, "-c:v", "copy", "-bsf:v", HEADER_FIRST, ...CAMERA_CLOCK, ...audioAndContainer(profile)];
   // A picture that is already light enough (H.264, small, 30 fps or less) is passed
   // through untouched: no GPU work and no loss. Only the sound is converted.
   if (copyVideo)
@@ -139,6 +146,8 @@ export function transcodeArguments({ encoder = "software", device = "/dev/dri/re
     ...(source || camera ? [...quiet, ...reading] : [...input, "-i", "pipe:0"]), ...map,
     "-vf", `yadif=mode=send_frame:deint=interlaced,${fps}scale=w=-2:h=${height}${tonemap === "software" ? `,${SOFTWARE_TONEMAP},format=yuv420p` : ""}`,
     "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p",
+    // At a camera's ten pictures a second, those the encoder keeps back to look ahead are seconds.
+    ...(camera ? ["-tune", "zerolatency"] : []),
     ...output(profile, skip, camera),
   ];
 }

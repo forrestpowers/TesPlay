@@ -93,6 +93,27 @@ test("the transcoder opens cameras in H.264 and H.265, with and without sound", 
   assert.ok(!lines.some((line) => /secret|guess|127\.0\.0\.1/.test(line)), lines.join("\n"));
 });
 
+test("a camera whose last seconds come at once begins at one time, with picture and sound together", { timeout: 40000 }, async () => {
+  const times = async (copyVideo) => {
+    const camera = await startCamera({ fps: 10, keyEvery: 4, burst: 4, audio: "aac", rate: 16000 }), parts = [];
+    const job = createTranscoder().start({ camera: camera.url, copyVideo, profile: { height: 360, fps: 10, videoKbps: 750, audioKbps: 96 } });
+    job.output.on("data", (part) => parts.push(part));
+    setTimeout(job.stop, 5000);
+    await job.exit; await camera.close();
+    const said = spawnSync("ffprobe", ["-v", "error", "-show_entries", "packet=codec_type,pts_time", "-of", "csv=p=0", "pipe:0"], { input: Buffer.concat(parts) }).stdout.toString();
+    return said.trim().split("\n").map((line) => line.split(",")).map(([kind, time]) => [kind, Number(time)]);
+  };
+  for (const packets of await Promise.all([times(true), times(false)])) {
+    const at = {};
+    let apart = 0;
+    for (const [kind, time] of packets) { at[kind] = time; if (at.video && at.audio) apart = Math.max(apart, Math.abs(at.video - at.audio)); }
+    // Before time zero would be a day from now in MPEG-TS.
+    assert.ok(packets.length > 100 && packets.every(([, time]) => time > 0.9 && time < 60));
+    assert.ok(apart < 1.5, `picture and sound are ${apart} s apart`);
+  }
+  for (const copyVideo of [true, false]) { const given = transcodeArguments({ camera: "rtsp://192.168.1.20/x", copyVideo }); assert.equal(given[given.indexOf("-output_ts_offset") + 1], "1"); }
+});
+
 test("a still comes from the screenshot's address made small, or out of the stream", { timeout: 40000 }, async (t) => {
   const large = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=2560x1440", "-frames:v", "1", "-f", "mjpeg", "pipe:1"], { maxBuffer: 1e8 }).stdout;
   let asked;
