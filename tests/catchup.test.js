@@ -68,12 +68,15 @@ const channels = [
   { stream_id: 4, name: 'News extra', category_id: 6 },
 ];
 /** Programmes of ten minutes, one of which began at BASE. */
-const listings = (id) => Array.from({ length: 6 * 24 * 9 }, (_, i) => BASE + (i - 6 * 24 * 8) * 600).map((start) => (
-  { title: Buffer.from(`${id} at ${start}`).toString('base64'), description: '', start_timestamp: String(start), stop_timestamp: String(start + 600), has_archive: 0 }));
+const listings = (id, texts) => Array.from({ length: 6 * 24 * 9 }, (_, i) => BASE + (i - 6 * 24 * 8) * 600).map((start) => (
+  { title: Buffer.from(`${id} at ${start}`).toString('base64'), description: '', start_timestamp: String(start), stop_timestamp: String(start + 600), has_archive: 0,
+    ...(texts ? { start_timestamp: 0, stop_timestamp: undefined, start: shownThere(start), end: shownThere(start + 600) } : {}) }));
+/** What the provider's clock shows at a time. */
+const shownThere = (seconds) => new Date((seconds + NEW_YORK(seconds)) * 1000).toISOString().slice(0, 19).replace('T', ' ');
 
 /** TesPlay with an owner, beside a provider whose clock is New York's and a transcoder that sends on what it is told to read. */
 async function fixture(t, { transcoder = false } = {}) {
-  const world = { actions: [], archive: [], open: 0, most: 0, converted: [], channels };
+  const world = { actions: [], lists: [], archive: [], open: 0, most: 0, converted: [], channels };
   const provider = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://iptv.example'), action = url.searchParams.get('action'), part = /^\/timeshift\/viewer\/secret\/(\d+)\/([\d-]+):(\d\d)-(\d\d)\/(\d+)\.ts$/.exec(url.pathname);
     if (part) {
@@ -86,12 +89,13 @@ async function fixture(t, { transcoder = false } = {}) {
       return void (async () => { for (let at = 0; at < all.length && !res.destroyed; at += 100_000) { res.write(all.subarray(at, at + 100_000)); await delay(world.slow ?? 1); } res.end(); })();
     }
     world.actions.push(action);
+    if (action === 'get_live_streams') { const category = url.searchParams.get('category_id'); world.lists.push(category); if (category === world.lost) return res.writeHead(500).end(); }
     const answers = {
       null: () => ({ user_info: { auth: 1, max_connections: '1' }, server_info: { timezone: 'America/New_York' } }),
       get_live_streams: () => world.channels.filter((x) => !url.searchParams.get('category_id') || String(x.category_id) === url.searchParams.get('category_id')),
       get_live_categories: () => [{ category_id: 5, category_name: 'General' }, { category_id: 6, category_name: 'More' }],
-      get_simple_data_table: () => (world.noGuide ? null : { epg_listings: listings(url.searchParams.get('stream_id')).filter((x) => Number(x.stop_timestamp) > Date.now() / 1000 - (world.back ?? Infinity)) }),
-      get_short_epg: () => ({ epg_listings: listings(url.searchParams.get('stream_id')).filter((x) => Number(x.stop_timestamp) > Date.now() / 1000) }),
+      get_simple_data_table: () => (world.noGuide ? null : { epg_listings: listings(url.searchParams.get('stream_id'), world.texts).filter((x) => !(Number(x.stop_timestamp) <= Date.now() / 1000 - (world.back ?? Infinity))) }),
+      get_short_epg: () => ({ epg_listings: listings(url.searchParams.get('stream_id'), world.texts).filter((x) => !(Number(x.stop_timestamp) <= Date.now() / 1000)) }),
     };
     const answer = answers[action]?.();
     if (world.thinks) await delay(world.thinks);
@@ -163,20 +167,60 @@ test('the channel list says who keeps what was shown, and shows those by themsel
   assert.deepEqual(f.world.archive, []);
 });
 
+test('a playlist beside it has nothing among the channels that keep what they have shown', async (t) => {
+  const f = await fixture(t), content = '#EXTM3U\n#EXTINF:-1 group-title="Local",List channel\nhttps://list.example/1.m3u8\n';
+  const made = await f.owner.ask('/api/connections', { type: 'm3u', name: 'List', config: { content } }); assert.equal(made.status, 201);
+  const { id } = made.data.connection, all = await list(f, '', f.owner, id), kept = await list(f, '&catchup=1', f.owner, id);
+  assert.deepEqual(names(all), ['List channel']); assert.deepEqual(kept, { items: [], hasMore: false, categories: all.categories }); assert.equal(kept.categories[0].name, 'Local');
+});
+
+/** Makes a stored channel list what an earlier version had stored: with an older number and without the days. */
+function storedBefore(f, id = f.id, name = 'get_live_streams') {
+  const { store } = f.app(), list = store.readCatalogList(id, name), part = store.readCatalogPart(id, `${name}@${list.generation}`, 0);
+  const bytes = Buffer.from(part.bytes), head = 8 + bytes.readUInt32LE(4), { sections } = JSON.parse(bytes.subarray(8, head)), from = Math.ceil(head / 8) * 8 + sections.flags[0];
+  bytes.write('"v":2', bytes.indexOf('"v":3')); bytes.fill(0, from, from + sections.flags[1]);
+  for (let at = 0; (at = bytes.indexOf('"catchupDays"', at)) > 0;) bytes.write('"something  "', at);
+  store.writeCatalogPart(id, `${name}@earlier`, 0, { ...part, generation: 'earlier' }, bytes); store.writeCatalogList(id, name, { ...list, generation: 'earlier' });
+}
+
 test('channels stored by an earlier version are shown as they are, and fetched again right behind', async (t) => {
   const f = await fixture(t); await list(f);
-  const before = () => {
-    // The part as it was: with an older number and without the days.
-    const { store } = f.app(), list = store.readCatalogList(f.id, 'get_live_streams'), part = store.readCatalogPart(f.id, `get_live_streams@${list.generation}`, 0);
-    const bytes = Buffer.from(part.bytes), head = 8 + bytes.readUInt32LE(4), { sections } = JSON.parse(bytes.subarray(8, head)), from = Math.ceil(head / 8) * 8 + sections.flags[0];
-    bytes.write('"v":2', bytes.indexOf('"v":3')); bytes.fill(0, from, from + sections.flags[1]);
-    for (let at = 0; (at = bytes.indexOf('"catchupDays"', at)) > 0;) bytes.write('"something  "', at);
-    store.writeCatalogPart(f.id, 'get_live_streams@earlier', 0, { ...part, generation: 'earlier' }, bytes); store.writeCatalogList(f.id, 'get_live_streams', { ...list, generation: 'earlier' });
-  };
-  before(); await f.restart(); f.world.actions.length = 0;
+  storedBefore(f); await f.restart(); f.world.actions.length = 0;
   const shown = await list(f); assert.equal(shown.items.length, 4); assert.equal(shown.catchup, undefined);
   await until(async () => (await list(f)).catchup, 'renewed behind the list');
   assert.deepEqual(names(await list(f, '&catchup=1')), ['News', 'Sport']); assert.equal(f.world.actions.filter((action) => action === 'get_live_streams').length, 1);
+});
+
+test('a category that is empty or fails holds up neither the others nor the provider after an update', async (t) => {
+  // Also where lists are not refreshed by themselves.
+  process.env.CATALOG_REFRESH_HOURS = '0'; t.after(() => { delete process.env.CATALOG_REFRESH_HOURS; });
+  const f = await fixture(t), real = Date.now; t.after(() => { Date.now = real; });
+  f.world.channels = [...channels, { ...channels[0], stream_id: 5, name: 'Films', category_id: 7 }];
+  const id = await f.add({ loadedCategories: ['live:5', 'live:6', 'live:7'] }); assert.equal((await list(f, '', f.owner, id)).items.length, 5);
+  for (const category of [5, 6, 7]) storedBefore(f, id, `get_live_streams:live:${category}`);
+  await f.restart(); f.world.lists.length = 0; f.world.lost = '5'; f.world.channels = f.world.channels.filter((x) => x.category_id !== 6);
+  assert.equal((await list(f, '', f.owner, id)).catchup, undefined);
+  await until(async () => (await list(f, '', f.owner, id)).catchup, 'the list that did arrive is in use');
+  assert.deepEqual(names(await list(f, '&catchup=1', f.owner, id)), ['Films']); assert.equal((await list(f, '', f.owner, id)).items.length, 5, 'what was stored of the others stays');
+  assert.deepEqual(f.world.lists, ['5', '6', '7']);
+  const look = async (minutes) => { Date.now = () => real() + minutes * 60_000; await list(f, '', f.owner, id); await delay(100); };
+  for (const minutes of [11, 22, 11 * 60]) await look(minutes);
+  assert.equal(f.world.lists.length, 3, 'not asked for again');
+  // Half a day later only those that are still missing are.
+  f.world.lost = null; f.world.channels = [...channels]; await look(13 * 60);
+  await until(async () => names(await list(f, '&catchup=1', f.owner, id)).length === 3, 'the others too'); assert.deepEqual(f.world.lists.slice(3), ['5', '6']);
+});
+
+test('a guide that gives its times as text means the clock of the provider', async (t) => {
+  const f = await fixture(t); await list(f); f.world.actions.length = 0;
+  const live = async () => (await f.owner.ask(`/api/epg/guide?connectionId=${f.id}&ids=1`)).data.guides[1];
+  assert.ok((await live()).length); assert.ok(!f.world.actions.includes(null), 'its clock is not asked for without need');
+  await f.owner.raw(`/api/connections/${f.id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}' });
+  f.world.texts = true; f.id = await f.add();
+  for (const programs of [await live(), (await f.owner.ask(`/api/epg/past?connectionId=${f.id}&itemId=3`)).data.programs]) {
+    assert.ok(programs.length > 100);
+    for (const { title, start, end } of programs) { assert.equal(Number(title.split(' ').at(-1)), Date.parse(start) / 1000); assert.equal(Date.parse(end) - Date.parse(start), 600_000); }
+  }
 });
 
 test('what was on: from as far back as the channel keeps it, up to what is on now', async (t) => {
@@ -190,7 +234,10 @@ test('what was on: from as far back as the channel keeps it, up to what is on no
   assert.deepEqual(await past(2), { days: 0, programs: [] }); assert.equal(f.world.actions.filter((action) => action === 'get_simple_data_table').length, 2, 'a channel that keeps nothing is not asked for');
   assert.equal((await f.owner.ask(`/api/epg/past?connectionId=${f.id}&itemId=x`)).status, 400);
   // Without a guide it can still be played by its times.
-  f.world.noGuide = true; assert.deepEqual(await past(1, f.owner, await f.add()), { days: 7, programs: [] });
+  const other = await f.add(); f.world.back = -Infinity; assert.deepEqual(await past(1, f.owner, other), { days: 7, programs: [] }); f.world.back = undefined;
+  // That is not what a provider in trouble says. It is asked again the next time.
+  f.world.noGuide = true; assert.deepEqual(await past(3, f.owner, other), { days: 2, programs: [], failed: true });
+  f.world.noGuide = false; const again = await past(3, f.owner, other); assert.equal(again.programs.length, programs.length); assert.equal(again.failed, undefined);
   // A phone that is a remote only sees the same.
   const phone = f.browser(), pairing = (await f.owner.ask('/api/remote/pair', {})).data;
   assert.equal((await phone.ask('/api/auth/remote/redeem', { code: pairing.code, token: pairing.token })).data.scope, 'remote');
@@ -215,7 +262,7 @@ test('a guide that forgets sooner than the channel is remembered, also over a re
   f.app().store.writeGuides(f.id, [{ guide: '=news:12', at: now, programs: [] }], now); assert.equal(kept(), 1);
   assert.equal((await f.owner.raw(`/api/connections/${f.id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'TV' }) })).status, 200);
   assert.deepEqual([kept(), f.app().store.guideTimes(f.id, '=').size], [1, 0]);
-  f.app().store.writeGuides(f.id, [{ guide: name, at: now - 25 * HOUR * 1000, programs: told }]); f.world.noGuide = true; assert.equal((await past())[0].title, programs[0].title);
+  f.app().store.writeGuides(f.id, [{ guide: name, at: now - 25 * HOUR * 1000, programs: told }]); f.world.noGuide = true; assert.equal((await past())[0].title, programs[0].title); assert.equal((await f.owner.ask(`/api/epg/past?connectionId=${f.id}&itemId=3`)).data.failed, undefined);
   assert.equal((await f.owner.raw(`/api/connections/${f.id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 200); assert.equal(kept(), 0);
 });
 
@@ -297,6 +344,8 @@ test('what cannot be played says why, and the provider is asked only when it may
   assert.deepEqual(await refused(0, { channel: 3, start: -3 * 86400, end: 600 - 3 * 86400 }), [404, 'This program is not kept any more. The channel keeps what it has shown for 2 days.']);
   assert.deepEqual(await refused(0, { start: 2 * HOUR, end: 3 * HOUR }), [404, 'This program has not begun yet.']);
   assert.deepEqual(await refused(0, { start: Math.floor(Date.now() / 1000) - BASE - 60, end: 3 * HOUR }), [404, 'This program has only just begun. It can be watched from the start in a few minutes.']);
+  // The page of an earlier version does not say where to begin.
+  const old = await f.owner.ask(`/api/playback?connectionId=${f.id}&kind=video&itemId=catchup:1:${BASE}:${BASE + 200}`); assert.deepEqual([old.status, old.data.error], [400, 'TesPlay has been updated. Reload this page to watch past programs.']);
   assert.deepEqual(f.world.archive, []);
   f.world.refuses = 404; assert.deepEqual(await refused(0), [404, 'The provider has no recording of this program.']); f.world.refuses = 0;
   // Kept for seven days: a programme that ended an hour less ago is asked for.
@@ -318,5 +367,10 @@ test('a recording is kept in the library until its channel does not have it any 
   for (const begins of [0, -47 * HOUR, -49 * HOUR]) assert.equal((await f.owner.ask('/api/library/progress', { item: item(begins), seconds: 100, duration: 600 })).status, 200);
   const { progress } = (await f.owner.ask('/api/library/state')).data;
   assert.deepEqual(progress.map((entry) => [entry.item.id, entry.seconds, entry.item.catchupDays]), [[item(-47 * HOUR).id, 100, 2], [item(0).id, 100, 2]]);
+  // The list that comes back after a title was added or removed leaves the same out. One saved without the days goes when nobody can have it.
+  const star = async (what) => (await f.owner.ask('/api/library/favorites', { item: what })).data.favorites.map((one) => one.id), last = item(-47 * HOUR), other = { ...item(0), id: '1', type: 'live', title: 'News', category: 'live:5', catchupDays: undefined };
+  assert.deepEqual(await star(item(-49 * HOUR)), []); assert.deepEqual(await star(last), [last.id]);
+  assert.deepEqual(await star(item(-31 * 24 * HOUR, { catchupDays: undefined })), [last.id]); const early = item(-29 * 24 * HOUR, { catchupDays: undefined });
+  assert.deepEqual((await star(early)).sort(), [last.id, early.id].sort()); assert.deepEqual((await star(other)).sort(), ['1', last.id, early.id].sort()); assert.deepEqual((await star(other)).sort(), [last.id, early.id].sort());
   for (const catchupDays of [0, 31, 1.5, '2']) assert.equal((await f.owner.ask('/api/library/progress', { item: item(0, { catchupDays }), seconds: 1, duration: 600 })).status, 400, String(catchupDays));
 });

@@ -172,10 +172,20 @@ export function epgText(value) {
   }
   return cleanText(text);
 }
-/** An Xtream `get_short_epg` answer as programs in time order, with ISO start and end. */
-export function epgPrograms(data) {
+/** Whether a guide gives all its times as stamps; its texts show the provider's own clock. */
+export const epgStamped = (data) => array(data?.epg_listings).every((x) => Number(x?.start_timestamp) > 0 && Number(x?.stop_timestamp) > 0);
+/**
+ * An Xtream `get_short_epg` or `get_simple_data_table` answer as programs in time order, with ISO start and end.
+ * `clock` says how far the provider's clock is ahead of UTC at a time (see catchup.js), for texts that name no zone.
+ */
+export function epgPrograms(data, clock = () => 0) {
+  const read = (value) => {
+    const text = String(value ?? "").trim(), shown = /(?:Z|UTC|GMT|[+-]\d\d:?\d\d)$/i.test(text) ? NaN : Date.parse(`${text}Z`) / 1000;
+    // Twice, because the clock may be put forward or back between the time as it is shown and the one it stands for.
+    return Number.isFinite(shown) ? (shown - clock(shown - clock(shown))) * 1000 : Date.parse(text);
+  };
   const time = (stamp, text) => {
-    const value = stamp != null && stamp !== "" ? Number(stamp) * 1000 : Date.parse(String(text ?? ""));
+    const value = Number(stamp) > 0 ? Number(stamp) * 1000 : read(text);
     return Number.isFinite(value) && value > 0 ? value : null;
   };
   return array(data?.epg_listings)
@@ -388,18 +398,24 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
   /** The prepared list of one kind of title; see catalog-index.js. Made once, then read from memory. */
   async function xtreamIndex(c, kind, force = false) {
     const index = await catalogIndex(c, kind, xtreamLists(c, kind), { selected: Array.isArray(c.config.loadedCategories) ? c.config.loadedCategories : null, force });
-    if (index.outdated && kind === "live") renewChannels(c);
+    if (index.outdated && kind === "live") renewChannels(c, index);
     return index;
   }
   /**
    * Channels stored by an earlier version do not say whether they keep what they have shown. They are fetched again behind
-   * the ones that are shown, rather than when they are old.
+   * the ones that are shown, rather than when they are old, and also where lists are not refreshed by themselves: there
+   * nobody would learn of catch-up. One that fails, or whose answer is not believed, is left to that refresh.
    */
-  const channelsTried = new Map();
-  function renewChannels(c) {
-    if (!refreshHours || Date.now() - (channelsTried.get(c.id) ?? 0) < 10 * 60_000) return;
-    channelsTried.set(c.id, Date.now());
-    (async () => { for (const { name, load } of xtreamLists(c, "live")) await renewList(c, "live", name, load); await renewIndex(c, "live"); })().catch(() => { /* Later, or with the next refresh. */ });
+  const CHANNELS_MS = 12 * 3600_000, channelsTried = new Map();
+  function renewChannels(c, { madeOf }) {
+    const now = Date.now(), key = (name) => `${c.id}\n${name}`;
+    const old = xtreamLists(c, "live").filter(({ name }) => madeOf.lists.get(name)?.parts.some((part) => part.outdated) && now - (channelsTried.get(key(name)) ?? 0) >= CHANNELS_MS);
+    if (!old.length) return;
+    for (const { name } of old) channelsTried.set(key(name), now);
+    (async () => {
+      for (const { name, load } of old) await renewList(c, "live", name, load).catch(() => {});
+      await renewIndex(c, "live");
+    })().catch(() => { /* With the next refresh. */ });
   }
   const categoryActions = { movie: 'get_vod_categories', series: 'get_series_categories', live: 'get_live_categories' };
   async function iptvCategories(c, kinds, force = false, draft = false) {
@@ -482,7 +498,9 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     );
   }
   const guide = createProgramGuide({ store: ctx, ask: async (c, streamId, limit) =>
-    epgPrograms(await xtream(c, "get_short_epg", { stream_id: streamId, limit: String(limit) })) });
+    programsIn(c, await xtream(c, "get_short_epg", { stream_id: streamId, limit: String(limit) })) });
+  /** What a guide says; the provider is asked for its clock only where that is needed to read the times. */
+  const programsIn = async (c, data) => epgPrograms(data, epgStamped(data) ? undefined : await clockOf(c));
 
   /** The clock by which a provider's archive is addressed; asked for once an hour. */
   const CLOCK_MS = 3600_000, clocks = new Map();
@@ -500,15 +518,16 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
    */
   const PAST_MS = 30 * 60_000, pastGuides = (c) => `past:${contentKey(c).slice(-8)}:`;
   async function askPast(c, channel, days, known, signal) {
-    const programs = joinGuides(known?.programs ?? [], epgPrograms(await xtream(c, "get_simple_data_table", { stream_id: channel }, signal)), keptSince(days + 1));
+    const programs = joinGuides(known?.programs ?? [], await programsIn(c, await xtream(c, "get_simple_data_table", { stream_id: channel }, signal)), keptSince(days + 1));
     // Those of channels that are gone, or do not keep anything any more, are dropped after a while.
     ctx.writeGuides?.(c.id, [{ guide: pastGuides(c) + channel, at: Date.now(), programs }], keptSince(8) * 1000);
     return programs;
   }
+  /** The same as `{ programs }`, from what is known when the provider does not answer; it is then `failed`. */
   async function pastPrograms(c, channel, days) {
     const known = ctx.readGuide?.(c.id, pastGuides(c) + channel);
-    if (known && Date.now() - known.at < PAST_MS) return known.programs;
-    return askPast(c, channel, days, known).catch(() => known?.programs ?? []);
+    if (known && Date.now() - known.at < PAST_MS) return { programs: known.programs };
+    return askPast(c, channel, days, known).then((programs) => ({ programs }), () => ({ programs: known?.programs ?? [], failed: true }));
   }
 
   // When a library was last looked at: only libraries in use are kept current, and never while
@@ -782,7 +801,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       if (c.type === "m3u") {
         const entries = (await playlist(c, force)).filter(x=>permitted(req,c,{type:"live",category:x.category || '__ungrouped__'}));
         const paged = paginate(
-          entries.map((x) =>
+          // A playlist does not say whether its channels keep what they have shown.
+          (req.query.catchup === "1" ? [] : entries).map((x) =>
             itemBase(c, {
               id: x.id,
               title: x.title,
@@ -826,6 +846,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
 
   /** A past programme, or the one that is on from its beginning, out of the provider's archive; see recording.js. */
   async function playPast(req, c, { channel, start, end }, chosen) {
+    // A page from before the server was updated does not say where to begin: it would lose the place that is saved.
+    if (req.query.start === undefined) throw providerError("TesPlay has been updated. Reload this page to watch past programs.");
     await ensureXtream(req, c, "live", channel);
     const now = Date.now() / 1000, days = (await xtreamIndex(c, "live")).archiveOf(channel);
     if (!days) throw providerError("This channel does not keep what it has shown.", 404);
@@ -1020,8 +1042,10 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       if (!days) return res.json({ days, programs: [] });
       // Needed when one of them is played.
       Promise.resolve(clockOf(c)).catch(() => {});
-      const since = keptSince(days) * 1000, now = Date.now(), programs = await pastPrograms(c, id, days);
-      res.json({ days, programs: programs.filter(({ start, end }) => Date.parse(end) > since && Date.parse(start) <= now) });
+      const since = keptSince(days) * 1000, now = Date.now(), { programs: known, failed } = await pastPrograms(c, id, days);
+      const programs = known.filter(({ start, end }) => Date.parse(end) > since && Date.parse(start) <= now);
+      // Nothing because the provider did not answer is not the same as a channel without a guide: the app asks again.
+      res.json({ days, programs, ...(failed && !programs.length ? { failed: true } : {}) });
     }),
   );
 

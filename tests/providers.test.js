@@ -780,6 +780,16 @@ test('program guide text is decoded only when it is base64 of readable text',()=
   assert.deepEqual(programs.map(p=>p.title),['Earlier','Later']);
   assert.equal(programs[0].start,new Date(1700000000000).toISOString());
 });
+test('guide times given as text are read by the clock of the provider, unless they name a zone',()=>{
+  // New York, on the day its clocks go back at 06:00 UTC.
+  const back=Date.parse('2026-11-01T06:00:00Z')/1000,clock=seconds=>(seconds<back?-4:-5)*3600;
+  const times=(start,end,more={})=>epgPrograms({epg_listings:[{title:'One',start,end,...more}]},clock).map(p=>[p.start,p.end])[0];
+  assert.deepEqual(times('2026-10-31 20:00:00','2026-10-31 21:30:00'),['2026-11-01T00:00:00.000Z','2026-11-01T01:30:00.000Z']);
+  assert.deepEqual(times('2026-11-01 00:30','2026-11-01T03:00:00',{start_timestamp:0,stop_timestamp:'0'}),['2026-11-01T04:30:00.000Z','2026-11-01T08:00:00.000Z']);
+  assert.deepEqual(times('2026-11-01T00:30:00Z','2026-11-01 03:00:00 +0100'),['2026-11-01T00:30:00.000Z','2026-11-01T02:00:00.000Z']);
+  assert.deepEqual(times('nonsense','2026-11-01 03:00:00',{start_timestamp:String(back)}),['2026-11-01T06:00:00.000Z','2026-11-01T08:00:00.000Z']);
+  assert.equal(times('nonsense','2026-11-01 03:00:00'),undefined);assert.equal(times('',''),undefined);
+});
 test('the guide view gets many channels in one request, cached, with failures kept to their channel',async t=>{
   const asked=[];let active=0,most=0;
   const f=await fixture(t,{remoteData:async input=>{

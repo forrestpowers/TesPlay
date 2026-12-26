@@ -29,7 +29,8 @@ export function createLibraryContext(store, { getProfileId, getConnection, artwo
   // past programme once its channel does not keep it any more.
   const usable = (connectionOf, item) => {
     if (!item?.connectionId) return true;
-    if (item.type === "video" && item.catchupDays && parseCatchupId(item.id)?.end < keptSince(item.catchupDays)) return false;
+    // One saved without its channel's days is hidden when no channel would keep it.
+    if (item.type === "video" && parseCatchupId(item.id)?.end < keptSince(item.catchupDays ?? 30)) return false;
     try { return !isRetiredConnection(connectionOf(item.connectionId)); }
     catch { return true; }
   };
@@ -150,9 +151,8 @@ export function registerLibraryRoutes(
   app.post("/api/library/favorites", (req, res) => {
     verifyProfile(req);
     const item = ownedItem(req);
-    res.json({
-      favorites: store.toggleFavorite(getProfileId(req), item),
-    });
+    store.toggleFavorite(getProfileId(req), item);
+    res.json({ favorites: visibleLibrary(req).favorites });
   });
   app.post("/api/library/progress", async (req, res) => {
     if (
