@@ -1,4 +1,4 @@
-// A conversion on its way to a player.
+// A conversion on its way to a player, or a recording (see recording.js).
 //
 // The rest of a file can be asked for at any time. A conversion only runs forward, and starting
 // another one takes seconds. So what was sent last is kept here, and when the player's connection
@@ -24,7 +24,7 @@ export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES
   let chunks = [], first = 0, last = 0;
   /** The player's response, and up to where it was given the conversion. */
   let res = null, sent = 0;
-  let over = false, broken = false, gone = false, timer = null;
+  let over = false, broken = false, gone = false;
 
   const at = (position) => {
     let start = first;
@@ -37,6 +37,9 @@ export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES
     source.destroy(); open?.destroy();
     closed();
   };
+  // Nobody has asked for it yet.
+  let timer = setTimeout(end, wait);
+  timer.unref?.();
   const send = () => {
     while (res && sent < last && !res.writableNeedDrain) { const chunk = at(sent); sent += chunk.length; res.write(chunk); }
     while (chunks.length && first + chunks[0].length <= sent - keep) first += chunks.shift().length;
@@ -87,6 +90,9 @@ export function relayConversion(source, { keep = KEEP_BYTES, ahead = AHEAD_BYTES
       return true;
     },
     end,
+    /** What can still be had: from this byte up to that one. */
+    get first() { return first; },
+    get last() { return last; },
     /** Whether the conversion is held up on this side: nothing coming is not the transcoder's silence then. */
     get full() { return source.isPaused(); },
     /** Whether a player is reading. */

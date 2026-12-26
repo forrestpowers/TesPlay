@@ -47,6 +47,16 @@ test('a player goes on at the byte where its connection broke, and nothing is mi
   assert.equal((await (await ask(bytes.length)).take()).length, 0);
 });
 
+test('one that nobody comes for is ended, and it says what can still be had', async (t) => {
+  const { source, relay, state } = await fixture(t, { wait: 40, keep: 2 * PIECE });
+  source.write(film(3)); await until(() => relay.last === 3 * PIECE, 'it is read'); assert.deepEqual([relay.first, state.closed], [0, 0]);
+  await until(() => state.closed === 1, 'it is over'); assert.ok(source.destroyed);
+  const other = await fixture(t, { wait: 40, keep: 2 * PIECE }), bytes = film(6); for (let at = 0; at < bytes.length; at += PIECE) other.source.write(bytes.subarray(at, at + PIECE));
+  const player = await other.ask(0); assert.ok((await player.take(6 * PIECE)).equals(bytes));
+  await until(() => other.relay.first > 0, 'what was sent long ago is let go of'); assert.equal(other.relay.last, 6 * PIECE); assert.ok(other.relay.first <= 4 * PIECE);
+  await delay(80); assert.equal(other.state.closed, 0, 'its player is there'); assert.equal(await other.ask(0), null);
+});
+
 test('a player that reads on learns so at once, and takes the place of a connection that has not noticed', async (t) => {
   const { source, state, ask } = await fixture(t), bytes = film(4);
   source.write(bytes.subarray(0, PIECE));

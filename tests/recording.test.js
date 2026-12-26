@@ -1,0 +1,188 @@
+// A past programme out of a provider's archive: found, put together where the provider breaks off, and kept for a while.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Readable, Writable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import { openRecording } from '../server/recording.js';
+import { broadcast, inOrder, read } from './fixtures/broadcast.js';
+
+const TIMES = { begin: 2000, convert: 2000, skip: 400, again: [5, 5, 5, 5], tries: 2, poll: 20, idle: 400 };
+const until = async (condition, what) => { for (let i = 0; i < 400; i++) { if (condition()) return; await delay(5); } assert.fail(what); };
+/** Four minutes of a channel that were recorded long ago, from a whole minute on; and three in which 4 MB last half a minute. */
+const BASE = 1_700_000_040, CAST = broadcast({ seconds: 240 }), HEAVY = broadcast({ seconds: 180, size: 150 });
+
+/** An archive as a provider gives it: from the minute it was asked for, in the middle of a packet, and no further than it had recorded. */
+function archive({ cast = CAST, base = BASE, ranges = true, length = true, type = 'video/mp2t', now = () => Infinity, answer = () => {} } = {}) {
+  const asked = [];
+  return { asked, ask(question) {
+    const from = question.address - base, one = { from, minutes: question.minutes, wanted: question.wanted, ...(question.byte ? { byte: question.byte } : {}), sent: 0, response: null };
+    asked.push(one);
+    const special = answer(one, asked.length) ?? {};
+    if (special.status) return one.response = Object.assign(Readable.from([Buffer.from('no')]), { statusCode: special.status, headers: {} });
+    const all = cast.data.subarray(cast.byteAt(from) + 33, cast.byteAt(Math.min(from + question.minutes * 60, now() - base)) + 99), start = ranges && question.byte || 0;
+    async function* pieces() {
+      if (special.late) await delay(special.late);
+      for (let at = start; at < all.length; at += 20_000) {
+        if (special.breakAt && at - start >= special.breakAt) throw new Error('socket hang up');
+        const piece = Buffer.from(all.subarray(at, at + 20_000));
+        one.sent += piece.length; yield piece;
+        if (special.slow) await delay(special.slow);
+      }
+    }
+    return one.response = Object.assign(Readable.from(pieces(), { objectMode: false, highWaterMark: 1 }), { statusCode: start ? 206 : 200,
+      headers: { 'content-type': type, ...(length ? { 'content-length': String(all.length - start) } : {}), ...(start ? { 'content-range': `bytes ${start}-${all.length - 1}/${all.length}` } : {}), ...special.headers } });
+  } };
+}
+/** Opens the programme from `start` to `end`, both seconds after the beginning of what the archive holds. */
+function open(t, provider, { start = 0, end = 60, base = BASE, ...options } = {}) {
+  const recording = openRecording({ start: base + start, end: base + end, times: TIMES, ...options, ask: async (question) => provider.ask({ ...question, address: base + start + question.second }) });
+  t.after(() => recording.end());
+  return recording;
+}
+/** A player that reads from byte `from` on. `over` is how it ended. */
+function player(recording, from = 0) {
+  const parts = [], { promise, resolve } = Promise.withResolvers();
+  const res = Object.assign(new Writable({ write(chunk, _encoding, done) { parts.push(Buffer.from(chunk)); done(); } }), { flushHeaders() {} });
+  // A connection that is open keeps the process running.
+  const connection = setInterval(() => {}, 1000);
+  res.on('finish', () => resolve('over')).on('close', () => { clearInterval(connection); resolve('broken'); });
+  assert.ok(recording.relay.attach(from, res));
+  return { over: promise, leave: () => res.destroy(), size: () => parts.reduce((n, part) => n + part.length, 0), get: () => read(Buffer.concat(parts)) };
+}
+const seconds = (picture) => picture.number / 5;
+
+test('a programme comes from its beginning to its end', async (t) => {
+  // It began at half past.
+  const provider = archive(), recording = open(t, provider, { start: 30, end: 130 }), { seconds: begins, sounds, picture } = await recording.ready;
+  assert.deepEqual([sounds, picture], [1, 0x1b]); assert.ok(Math.abs(begins) <= 2, `${begins}`);
+  const viewer = player(recording); assert.equal(await viewer.over, 'over');
+  const { pictures, sounds: heard } = viewer.get();
+  assert.ok(inOrder(pictures) && inOrder(heard)); assert.ok(seconds(pictures[0]) >= 28 && seconds(pictures[0]) <= 30); assert.ok(seconds(pictures.at(-1)) >= 128.5 && seconds(pictures.at(-1)) < 133);
+  assert.deepEqual(provider.asked.map(({ from, minutes }) => [from, minutes]), [[0, 4]], 'from the whole minute, and a little more than needed');
+  assert.ok(provider.asked[0].response.destroyed, 'and not read any further');
+});
+
+test('a later place is found by its bytes, and the next one at once', async (t) => {
+  const provider = archive({ cast: HEAVY }), known = {}, first = open(t, provider, { end: 115, from: 50, known });
+  const { seconds: begins } = await first.ready; assert.ok(begins >= 47 && begins <= 50, `${begins}`);
+  assert.equal(provider.asked.length, 2); assert.ok(provider.asked[0].sent < 1e6 && provider.asked[1].byte > 4e6);
+  const viewer = player(first); await until(() => viewer.size() > 2e6, 'it plays'); first.end();
+  const { seconds: next } = await open(t, provider, { end: 115, from: 58, known }).ready;
+  assert.ok(next >= 55 && next <= 58, `${next}`); assert.equal(provider.asked.length, 3); assert.ok(provider.asked[2].byte > provider.asked[1].byte);
+});
+
+test('a provider that sends no parts, or does not say how much there is, is read through', async (t) => {
+  for (const kind of [{ ranges: false }, { length: false }]) {
+    const provider = archive({ cast: HEAVY, ...kind }), known = {}, { seconds: begins } = await open(t, provider, { end: 115, from: 50, known }).ready;
+    assert.ok(begins >= 47 && begins <= 50, `${begins}`); assert.equal(provider.asked.length, kind.ranges === false ? 2 : 1);
+    if (kind.ranges === false) { await open(t, provider, { end: 115, from: 40, known }).ready; assert.equal(provider.asked.length, 3, 'it is not tried again'); }
+  }
+});
+
+test('one that takes too long to get there begins where it is', async (t) => {
+  const provider = archive({ cast: HEAVY, ranges: false, length: false, answer: () => ({ slow: 3 }) }), { seconds: begins } = await open(t, provider, { end: 115, from: 55 }).ready;
+  assert.ok(begins >= 0 && begins < 50, `${begins}`);
+});
+
+test('where the provider breaks off it is asked for the rest', async (t) => {
+  // Each time after a minute and a half, once after so little that it only repeats what is here.
+  const provider = archive({ answer: (_one, nth) => ({ breakAt: nth === 2 ? 20_000 : 560_000 }) }), recording = open(t, provider, { end: 235 });
+  await recording.ready;
+  const viewer = player(recording); assert.equal(await viewer.over, 'over');
+  const { pictures, sounds } = viewer.get();
+  assert.ok(inOrder(pictures) && inOrder(sounds), 'nothing is missing or there twice'); assert.ok(seconds(pictures.at(-1)) >= 233);
+  const { asked } = provider; assert.ok(asked.length >= 4 && asked.length <= 7, `${asked.length}`); assert.ok(asked.every(({ from }) => from % 60 === 0));
+  assert.ok(asked[2].from >= asked[1].from);
+});
+
+test('a provider that has given up on a recording is not asked for ever', async (t) => {
+  const provider = archive({ answer: (_one, nth) => nth === 1 ? { breakAt: 400_000 } : { status: 503 } }), recording = open(t, provider, { end: 200 });
+  await recording.ready;
+  const viewer = player(recording); assert.equal(await viewer.over, 'broken', 'not as if this were the end');
+  assert.equal(provider.asked.length, 1 + TIMES.again.length + 1); assert.ok(inOrder(viewer.get().pictures));
+  // What is here can still be joined, but not where it broke off: there the provider is to be asked anew.
+  const last = seconds(viewer.get().pictures.at(-1));
+  assert.ok(recording.near(last - 20)); assert.equal(recording.near(last - 5), null); assert.equal(recording.near(last + 3), null);
+});
+
+test('there may be no recording, or none for now', async (t) => {
+  const opened = (kind, options) => { const provider = archive(kind); return [open(t, provider, options).ready, provider.asked]; };
+  const [missing, one] = opened({ answer: () => ({ status: 404 }) }); await assert.rejects(missing, { status: 404, message: 'The provider has no recording of this programme.' }); assert.equal(one.length, 1);
+  await assert.rejects(opened({ type: 'text/html; charset=utf-8' })[0], { status: 404 });
+  await assert.rejects(opened({ now: () => BASE })[0], { status: 404 }, 'an answer without anything in it');
+  const [refused, three] = opened({ answer: () => ({ status: 403 }) }); await assert.rejects(refused, { status: 502, message: 'The provider refused this recording (HTTP 403).' }); assert.equal(three.length, 3);
+  const [once, two] = opened({ answer: (_one, nth) => nth === 1 ? { status: 503 } : {} }); assert.ok((await once).seconds < 2.5); assert.equal(two.length, 2);
+  await assert.rejects(opened({ answer: () => ({ late: 500 }) }, { times: { ...TIMES, begin: 60 } })[0], { status: 504 });
+});
+
+test('a programme that is still on air is followed to its end', async (t) => {
+  // A minute of the channel goes by in 100 ms, and the archive is behind.
+  const base = Math.floor(Date.now() / 60_000) * 60 - 60, began = Date.now(), now = () => base + 50 + (Date.now() - began) * 0.6;
+  const provider = archive({ base, now, answer: ({ from }) => now() - base <= from ? { status: 404 } : {} }), recording = open(t, provider, { base, start: 10, end: 190 });
+  await recording.ready;
+  const viewer = player(recording); assert.equal(await viewer.over, 'over');
+  const { pictures, sounds } = viewer.get();
+  assert.ok(inOrder(pictures) && inOrder(sounds)); assert.ok(seconds(pictures.at(-1)) >= 188.5); assert.ok(provider.asked.length > 3);
+  // Nothing more comes of the next one: the provider's recorder has stopped.
+  const stopped = archive({ base, now: () => base + 60 }), short = open(t, stopped, { base, start: 10, end: 190 });
+  await short.ready; assert.equal(await player(short).over, 'over'); assert.ok(stopped.asked.length > 5);
+});
+
+test('a player that goes a little back or ahead joins what is here', async (t) => {
+  const provider = archive(), recording = open(t, provider, { end: 230, keep: 500_000 });
+  await recording.ready;
+  const viewer = player(recording); assert.equal(await viewer.over, 'over');
+  const { pictures } = viewer.get();
+  for (const wanted of [200, 171.5, 227]) {
+    const place = recording.near(wanted); assert.ok(place.seconds <= wanted && place.seconds > wanted - 2.3, `${wanted}: ${place.seconds}`);
+    const again = player(recording, place.byte); assert.equal(await again.over, 'over');
+    const rest = again.get().pictures; assert.ok(rest[0].full && inOrder(rest)); assert.ok(Math.abs(seconds(rest[0]) - place.seconds) < 0.25); assert.equal(rest.at(-1).number, pictures.at(-1).number);
+  }
+  assert.equal(recording.near(100), null, 'let go of'); assert.equal(recording.near(400), null); assert.equal(provider.asked.length, 1);
+  assert.equal(recording.placeOf(100), 100);
+});
+
+test('behind a gap in the recording a player counts other seconds than the programme', async (t) => {
+  const provider = archive(); provider.ask = ((ask) => (question) => { const one = ask(question), cut = CAST.byteAt(100), on = CAST.byteAt(140); one.destroy();
+    return Object.assign(Readable.from([Buffer.concat([CAST.data.subarray(0, cut), CAST.data.subarray(on)])]), { statusCode: 200, headers: {} }); })(provider.ask);
+  const recording = open(t, provider, { end: 230 }); await recording.ready;
+  const viewer = player(recording); assert.equal(await viewer.over, 'over');
+  const place = recording.near(120), again = player(recording, place.byte); await again.over;
+  assert.ok(Math.abs(seconds(again.get().pictures[0]) - recording.placeOf(place.seconds)) < 0.25); assert.ok(Math.abs(recording.placeOf(120) - 160) < 1, `${recording.placeOf(120)}`); assert.equal(recording.placeOf(50), 50);
+});
+
+test('when somebody else has the stream of the account, the provider is not asked again', async (t) => {
+  const provider = archive({ answer: () => ({ breakAt: 300_000 }) }), notes = [];
+  const recording = open(t, provider, { end: 200, opened: () => notes.push('opened'), broken: () => { notes.push('broken'); return 'It plays somewhere else now.'; } });
+  await recording.ready; assert.equal(await player(recording).over, 'broken'); assert.deepEqual(notes, ['opened', 'broken']); assert.equal(provider.asked.length, 1);
+});
+
+test('closing it lets go of the provider, also before it has begun', async (t) => {
+  let closed = 0;
+  const provider = archive({ answer: () => ({ slow: 20 }) }), recording = open(t, provider, { end: 200, closed: () => { closed++; } });
+  await recording.ready; recording.end(); assert.equal(closed, 1); await until(() => provider.asked[0].response.destroyed, 'the connection is closed');
+  const early = open(t, provider, { end: 200, from: 100, closed: () => { closed++; } }); await until(() => provider.asked.length === 2, 'asked');
+  early.end(); await assert.rejects(early.ready, { status: 410 }); assert.equal(closed, 2); await until(() => provider.asked[1].response.destroyed, 'the connection is closed');
+});
+
+test('while the player has enough the provider is not read', async (t) => {
+  const provider = archive({ cast: HEAVY }), recording = open(t, provider, { end: 115 });
+  await recording.ready; await delay(150);
+  const { sent } = provider.asked[0]; assert.ok(sent > 1e6 && sent < 5e6, `${sent}`); await delay(50); assert.equal(provider.asked[0].sent, sent);
+  const viewer = player(recording); assert.equal(await viewer.over, 'over'); assert.ok(inOrder(viewer.get().pictures)); assert.equal(provider.asked.length, 1);
+});
+
+test('one that is converted is told where to begin, and goes on behind what is here', async (t) => {
+  // The converter begins at the second it was asked for, with a clock of its own.
+  const asked = [], ask = async ({ second, minutes, byte, wanted }) => {
+    const skip = Math.max(0, Math.floor(wanted - second)); asked.push({ second, minutes, byte, skip });
+    const { data } = broadcast({ seconds: 60 - skip + (asked.length > 1 ? 60 : 0), first: (second + skip) * 5, clock: 1.4, every: 1 });
+    return Object.assign(Readable.from([data]), { statusCode: 200, headers: { 'content-type': 'video/mp2t', ...(skip ? { 'x-tesplay-skipped': String(skip) } : {}) } });
+  };
+  const recording = openRecording({ start: BASE, end: BASE + 110, from: 41.3, converted: true, times: TIMES, ask }); t.after(() => recording.end());
+  const { seconds: begins } = await recording.ready; assert.ok(begins >= 41 && begins < 41.5, `${begins}`);
+  const viewer = player(recording); assert.equal(await viewer.over, 'over');
+  const { pictures } = viewer.get(), again = pictures.findIndex(({ number }, i) => i && number !== pictures[i - 1].number + 1);
+  assert.equal(seconds(pictures[0]), 41); assert.ok(pictures[again].number >= pictures[again - 1].number - 5 && pictures[again].number <= pictures[again - 1].number + 5, 'at most a second is there twice');
+  assert.ok(seconds(pictures.at(-1)) >= 108.5); assert.deepEqual(asked.map(({ second, byte }) => [second, byte]), [[0, 0], [0, 0]].map((one, i) => i ? [asked[1].second, 0] : one)); assert.ok(asked[1].skip > 0);
+});

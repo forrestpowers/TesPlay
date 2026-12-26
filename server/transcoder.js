@@ -52,16 +52,17 @@ function videoRate(profile) {
     "-g", String((profile.fps || 30) * 2),
   ];
 }
-function audioAndContainer(profile) {
+/** With `skip` the first seconds of the stream are read and left out: a recording can be asked for by the minute only. */
+function audioAndContainer(profile, skip = 0) {
   return [
     // IPTV audio often has small timestamp gaps or jumps; resample against the
     // timestamps so the player gets continuous sound instead of clicks.
     "-af", "aresample=async=1000",
     "-c:a", "aac", "-b:a", `${Math.round(profile.audioKbps)}k`, "-ac", "2", "-ar", "48000",
-    "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", "pipe:1",
+    "-muxdelay", "0", "-muxpreload", "0", ...(skip > 0 ? ["-ss", String(skip)] : []), "-f", "mpegts", "pipe:1",
   ];
 }
-const output = (profile) => [...videoRate(profile), ...audioAndContainer(profile)];
+const output = (profile, skip) => [...videoRate(profile), ...audioAndContainer(profile, skip)];
 
 /**
  * HDR (10-bit PQ or HLG) to ordinary 8-bit colour. Without this an HDR film
@@ -93,7 +94,7 @@ const HEADER_FIRST = "h264_mp4toannexb,filter_units=remove_types=9,dump_extra=fr
  * encoder: "vaapi" (Intel/AMD GPU), "vaapi-lp" (low-power GPU encoder, which
  * some Intel chips such as the N97 offer exclusively) or "software" (libx264).
  */
-export function transcodeArguments({ encoder = "software", device = "/dev/dri/renderD128", profile = DEFAULT_PROFILE, source = null, copyVideo = false, tonemap = null } = {}) {
+export function transcodeArguments({ encoder = "software", device = "/dev/dri/renderD128", profile = DEFAULT_PROFILE, source = null, copyVideo = false, tonemap = null, skip = 0 } = {}) {
   const map = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1"];
   const quiet = ["-nostdin", "-hide_banner", "-loglevel", "error"];
   // A picture that is already light enough (H.264, small, 30 fps or less) is passed
@@ -124,14 +125,14 @@ export function transcodeArguments({ encoder = "software", device = "/dev/dri/re
       "-vf", filters,
       "-c:v", "h264_vaapi", "-profile:v", "high",
       ...(encoder === "vaapi-lp" ? ["-low_power", "1"] : []),
-      ...output(profile),
+      ...output(profile, skip),
     ];
   }
   return [
     ...(source ? [...quiet, ...reading] : [...input, "-i", "pipe:0"]), ...map,
     "-vf", `yadif=mode=send_frame:deint=interlaced,${fps}scale=w=-2:h=${height}${tonemap === "software" ? `,${SOFTWARE_TONEMAP},format=yuv420p` : ""}`,
     "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-pix_fmt", "yuv420p",
-    ...output(profile),
+    ...output(profile, skip),
   ];
 }
 
@@ -179,11 +180,11 @@ export function createTranscoder({
     // Starts FFmpeg on `input` (a readable MPEG-TS stream) and returns its
     // output stream. `stop` ends the conversion; `exit` resolves once the
     // process has finished, with its bounded stderr for logging.
-    start({ input: source, file = null, signal, profile: requested = profile, copyVideo = false, tonemap = null }) {
+    start({ input: source, file = null, signal, profile: requested = profile, copyVideo = false, tonemap = null, skip = 0 }) {
       if (active >= limit)
         throw httpError(503, "Too many channels are in car mode right now. Try again shortly.");
       active++;
-      const child = spawnProcess(ffmpeg, transcodeArguments({ encoder, device, profile: requested, source: file, copyVideo, tonemap }), {
+      const child = spawnProcess(ffmpeg, transcodeArguments({ encoder, device, profile: requested, source: file, copyVideo, tonemap, skip }), {
         stdio: [file ? "ignore" : "pipe", "pipe", "pipe"],
         windowsHide: true,
       });

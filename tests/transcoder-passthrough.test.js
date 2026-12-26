@@ -172,6 +172,29 @@ test("a live channel is inspected first: light pictures pass through, others are
   assert.equal(transcoderConfig({ TRANSCODE_PASSTHROUGH: "off" }).passthrough, false);
 });
 
+test("a recording begins at the second TesPlay asks for, and only one runs for a viewer", async (t) => {
+  // The seconds are left out behind the converter: from a stream, FFmpeg cannot skip any before it.
+  const args = transcodeArguments({ encoder: "vaapi-lp", skip: 41 });
+  assert.ok(args.indexOf("-ss") > args.indexOf("-c:a")); assert.deepEqual(args.slice(args.indexOf("-ss"), args.indexOf("-ss") + 2), ["-ss", "41"]); assert.equal(args.at(-1), "pipe:1");
+  assert.equal(transcodeArguments({ encoder: "vaapi-lp" }).includes("-ss"), false);
+  const started = [], endless = () => { const output = new Readable({ read() {} }); output.push(packet); let over; return { output, exit: new Promise((resolve) => { over = resolve; }), stop() { output.destroy(); over({ code: 255 }); } }; };
+  const transcoder = { encoder: "software", active: 0, limit: 3, start({ copyVideo, skip }) { const one = endless(); started.push({ copyVideo, skip, over: false }); const mine = started.at(-1); void one.exit.then(() => { mine.over = true; }); return one; } };
+  let probe = null;
+  const base = await serve(t, createTranscoderHandler({ token: TOKEN, transcoder, prebufferMs: 5000, liveProbe: async () => probe, request: async () => Object.assign(Readable.from([packet]), { statusCode: 200, headers: { "content-type": "video/mp2t" } }) }));
+  const post = (body) => fetch(`${base}/transcode`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ url: "http://203.0.113.5/timeshift/u/p/60/2026-12-26:20-00/1.ts", ...body }) });
+  const began = performance.now(), first = await post({ recording: true, skip: 41, viewer: "me" });
+  assert.ok(performance.now() - began < 3000, "nothing is held back: more follows at once"); assert.equal(first.headers.get("x-tesplay-skipped"), "41"); assert.equal(first.headers.get("content-type"), "video/mp2t");
+  // The same viewer goes to another place: the first is over before the provider is asked again. Another viewer stays.
+  const other = await post({ recording: true, skip: 900, viewer: "you" }), second = await post({ recording: true, viewer: "me" });
+  assert.equal(other.headers.get("x-tesplay-skipped"), "120", "a minute of the archive's, and one more"); assert.equal(second.headers.get("x-tesplay-skipped"), null);
+  assert.deepEqual(started.map(({ skip, over }) => [skip, over]), [[41, true], [120, false], [0, false]]);
+  // Passed through, a picture begins where the provider's stream does.
+  probe = light;
+  const passed = await post({ recording: true, skip: 41, viewer: "me" }); assert.equal(passed.headers.get("x-tesplay-skipped"), null); assert.equal(started.at(-1).copyVideo, true);
+  for (const { body } of [other, passed]) await body.cancel();
+  await first.arrayBuffer().catch(() => {}); await second.arrayBuffer().catch(() => {});
+});
+
 test("a light picture that no browser can begin with is not passed through", async (t) => {
   // Parts of a picture by their number: 7 the header of a full picture, 5 one that nothing looks past, 1 any other.
   const parts = (...numbers) => Buffer.concat([packet, ...numbers.map((number) => Buffer.from([0, 0, 1, 0x60 | number, 1, 2, 3]))]);

@@ -232,12 +232,13 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
         try { return json(res, 200, await probe(entry.url, Number.isFinite(at) && at > 0 && at < 86400 ? { keyframeBefore: at } : {})); }
         finally { void entry.release(); }
       }
-      const vod = body?.mode === "vod";
+      // A past programme comes like a channel, only faster. TesPlay may want some seconds at its start left out.
+      const vod = body?.mode === "vod", recording = !vod && body?.recording === true, skip = recording ? number(body.skip, 0, 0, 120) : 0;
       if (vod && !relay) return json(res, 404, { error: "This transcoder does not convert movies." });
-      let job, entry = null, sent = 0, changed = false, stuck = false, watchdog;
+      let job, entry = null, sent = 0, skipped = 0, changed = false, stuck = false, watchdog;
       // A conversion that never produces output is stuck on the provider.
       const watch = () => { watchdog = setTimeout(() => { if (sent) return; stuck = true; job?.stop(); }, firstBytesMs); };
-      const viewer = vod && typeof body.viewer === "string" ? body.viewer.slice(0, 100) : null, before = viewers.get(viewer);
+      const viewer = (vod || recording) && typeof body.viewer === "string" ? body.viewer.slice(0, 100) : null, before = viewers.get(viewer);
       if (viewer) {
         const leave = async () => { res.destroy(); controller.abort(); job?.stop(); await job?.exit; await entry?.release(); };
         viewers.set(viewer, leave);
@@ -289,7 +290,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
         }
       } else {
         const upstream = await request(source.toString(), {
-          allowedPrivateHosts, timeout: 45000, signal: controller.signal,
+          allowedPrivateHosts, timeout: 45000, signal: controller.signal, paused: () => recording && !!job?.output.isPaused(),
         });
         if (upstream.statusCode >= 400) {
           upstream.resume();
@@ -314,7 +315,9 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
           if (upstream.readableEnded || upstream.destroyed) input.end(head);
           else { input.write(head); upstream.pipe(input); }
         }
-        job = transcoder.start({ input, signal: controller.signal, profile: sized, copyVideo });
+        job = transcoder.start({ input, signal: controller.signal, profile: sized, copyVideo, skip });
+        // A picture that is passed through begins where the provider's stream does.
+        if (!copyVideo) skipped = skip;
         if (copyVideo) job.exit.then(async () => { if (!sent && !controller.signal.aborted) refuseCopy(source.toString()); });
       }
       // A live conversion arrives in real time, so the player can only stay as
@@ -322,8 +325,8 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       // Many providers send a channel's last seconds as soon as it is opened, so
       // those are there much sooner. That is enough where the rest is known to
       // follow evenly. Where it comes in lumps, only waiting gives a head start.
-      // A file converts faster than real time and needs none.
-      let held = prebufferMs > 0 && !vod ? [] : null;
+      // A file or a recording converts faster than real time and needs none.
+      let held = prebufferMs > 0 && !vod && !recording ? [] : null;
       const clock = held && streamClock(), enough = Math.max(prebufferMs, uneven.get(source.host) + prebufferMs / 2);
       let holdTimer;
       const release = () => {
@@ -334,7 +337,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
       };
       job.output.on("data", (chunk) => {
         sent += chunk.length;
-        if (!res.headersSent) res.writeHead(200, { "content-type": "video/mp2t", "cache-control": "no-store", ...(changed ? { "x-tesplay-replaced": "1" } : {}) });
+        if (!res.headersSent) res.writeHead(200, { "content-type": "video/mp2t", "cache-control": "no-store", ...(changed ? { "x-tesplay-replaced": "1" } : {}), ...(skipped ? { "x-tesplay-skipped": String(skipped) } : {}) });
         const come = clock?.(chunk);
         if (come?.span >= LEARN_MS) uneven.set(source.host, come.behind);
         if (held) {

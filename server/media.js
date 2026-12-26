@@ -13,6 +13,7 @@ import { frame, readFilmOpening } from "./film-opening.js";
 import { unpacked } from "./unpack.js";
 import { sendLiveStart } from "./live-start.js";
 import { relayConversion } from "./conversion-relay.js";
+import { openRecording } from "./recording.js";
 import { accountOf, createAccountStreams, screenOf, STREAM_TAKEN } from "./account-streams.js";
 
 // Pool by origin AND the validated DNS address. A later DNS answer cannot
@@ -547,8 +548,10 @@ export function createMediaService(ctx) {
   const resources = new Map();
   // Films, channels and videos on their way to a viewer, and when one last was.
   let relaying = 0, relayedAt = 0;
-  // The conversions on their way to players, with the browser and the account each is for.
+  // The conversions and recordings on their way to players, with the browser and the account each is for.
   const relays = new Map();
+  // The past programmes that are being watched, by screen, and what was learned of each (see recording.js).
+  const recordings = new Map(), archives = new Map();
   // Who watches on which account, so that two screens do not take the stream from each other.
   const streams = createAccountStreams({ stop: (item) => item.relay?.end() });
   const viewerOf = (req, connection) => ({ account: accountOf(connection), screen: screenOf(req) });
@@ -753,6 +756,19 @@ export function createMediaService(ctx) {
         ...(req.headers.range && item.kind !== "hls" ? { Range: req.headers.range } : {}),
       };
       const retainSocket = socketKeeper(item);
+      // A past programme was opened when it was asked for (see playRecording). Of a film's conversion the player asks for
+      // the rest when its connection broke: the conversion has waited for it.
+      const rest = item.recording || item.remux === "vod" ? /^\d{1,15}$/.exec(req.headers["x-tesplay-from"] || (item.recording ? "0" : ""))?.[0] : undefined;
+      if (rest !== undefined) {
+        res.status(200).setHeader("Content-Type", "video/mp2t");
+        if (req.method === "HEAD") return res.end();
+        res.setHeader("X-TesPlay-From", rest);
+        if (item.relay?.attach(Number(rest), res)) return void controller.signal.addEventListener("abort", () => res.destroy(), { once: true });
+        for (const name of ["X-TesPlay-From", "Content-Type"]) res.removeHeader(name);
+        res.status(410);
+        // A player that has been reading opens the title anew by itself.
+        return req.headers["x-tesplay-from"] ? res.end() : res.json({ error: "This recording is not open any more. Play it again." });
+      }
       // Car mode: the transcoder opens the provider stream itself and returns a
       // lighter MPEG-TS stream (720p30 H.264, stereo AAC) that is relayed here.
       if (item.remux === "video" || item.remux === "vod") {
@@ -760,14 +776,6 @@ export function createMediaService(ctx) {
         if (!transcoder) throw providerError(vod ? "This title needs the transcoder, which is not configured on the server." : "Car mode needs a transcoder configured on the server.", 503);
         res.status(200).setHeader("Content-Type", "video/mp2t");
         if (req.method === "HEAD") return res.end();
-        // The player's connection broke, and the conversion has waited for it.
-        const from = vod ? /^\d{1,15}$/.exec(req.headers["x-tesplay-from"] || "")?.[0] : undefined;
-        if (from !== undefined) {
-          res.setHeader("X-TesPlay-From", from);
-          if (item.relay?.attach(Number(from), res)) return;
-          for (const name of ["X-TesPlay-From", "Content-Type"]) res.removeHeader(name);
-          return res.status(410).end();
-        }
         // A film's conversion outlives this connection for a while (see conversion-relay.js).
         const conversion = vod ? new AbortController() : controller, leave = () => conversion.abort();
         if (vod) {
@@ -792,29 +800,14 @@ export function createMediaService(ctx) {
           if (!body || body.destroyed) { streams.opened(item); converted = body = await convert(item, conversion.signal, paused); }
         } catch (error) {
           if (controller.signal.aborted) throw error;
-          // Pangolin answers a resource that still requires its login with a redirect to the sign-in page.
-          if (/authentication redirect/i.test(error?.message || ""))
-            return unavailable(502, `${transcoder.host} redirected TesPlay to a sign-in page. Turn off the Pangolin login (authentication) for that resource.`);
-          const detail = error?.networkCode || String(error?.message || "").replace(/\.$/, "");
-          transcoderSeen = null;
-          return unavailable(502, `TesPlay cannot reach the transcoder at ${transcoder.host}${transcoder.connectHost ? ` through ${transcoder.connectHost}` : ""}${detail ? ` (${detail})` : ""}. Check TRANSCODER_URL, the Pangolin resource and that the transcoder is running. If Pangolin runs on this same server, set TRANSCODER_CONNECT_HOST.`);
+          return unavailable(502, unreachable(error));
         }
-        if (converted.statusCode >= 400) {
-          let reason = "";
-          try { reason = String(JSON.parse(await readBody(converted, 4096)).error || ""); } catch { converted.destroy(); }
-          if (converted.statusCode === 401 && !reason.includes("token")) reason = "";
+        const refusal = await refusalOf(converted);
+        if (refusal) {
           // Perhaps the provider's file is not the one that was read earlier. Or the provider counted that reading as a
           // connection for longer than the transcoder keeps trying; the next attempt then does without one.
           if (converted.statusCode === 502) item.failed?.({ again: true });
-          return unavailable(converted.statusCode === 503 ? 503 : 502, reason ||
-            (converted.statusCode === 401 || converted.statusCode === 403
-              ? `the transcoder at ${transcoder.host} refused TesPlay (HTTP ${converted.statusCode}). Turn off the Pangolin login for that resource.`
-              : `the transcoder at ${transcoder.host} returned HTTP ${converted.statusCode}.`));
-        }
-        // A login page instead of video: the Pangolin resource still asks for sign-in.
-        if (!/^video\/mp2t\b/i.test(String(converted.headers["content-type"] || ""))) {
-          converted.destroy();
-          return unavailable(502, `${transcoder.host} answered with a web page instead of video. Turn off the Pangolin login for that resource and check that it points at the transcoder.`);
+          return unavailable(converted.statusCode === 503 ? 503 : 502, refusal);
         }
         if (vod) {
           // The provider's file is not the one that was read earlier: next time it is read again.
@@ -1496,6 +1489,7 @@ export function createMediaService(ctx) {
     body: JSON.stringify({
       url: item.url,
       ...(item.transcodeHeight ? { height: item.transcodeHeight } : {}),
+      ...(item.recording ? { recording: true, skip: item.skip, viewer: item.viewer } : {}),
       ...(item.remux === "vod" ? { mode: "vod", start: item.transcodeStart > 0 && item.transcodeCopyVideo ? +(item.transcodeStart + FFMPEG_EARLY + 0.003).toFixed(3) : item.transcodeStart || 0,
         ...(item.transcodeFps ? { fps: item.transcodeFps } : {}),
         ...(item.transcodeCopyVideo ? { copyVideo: true } : {}), ...(item.transcodeHdr ? { hdr: item.transcodeHdr } : {}),
@@ -1504,6 +1498,31 @@ export function createMediaService(ctx) {
     allowedPrivateHosts: transcoder.allowedPrivateHosts, connectHost: transcoder.connectHost,
     timeout: 60000, signal, paused, onSocket: socketKeeper(item),
   });
+  /** Why the transcoder was not reached. */
+  function unreachable(error) {
+    // Pangolin answers a resource that still requires its login with a redirect to the sign-in page.
+    if (/authentication redirect/i.test(error?.message || ""))
+      return `${transcoder.host} redirected TesPlay to a sign-in page. Turn off the Pangolin login (authentication) for that resource.`;
+    const detail = error?.networkCode || String(error?.message || "").replace(/\.$/, "");
+    transcoderSeen = null;
+    return `TesPlay cannot reach the transcoder at ${transcoder.host}${transcoder.connectHost ? ` through ${transcoder.connectHost}` : ""}${detail ? ` (${detail})` : ""}. Check TRANSCODER_URL, the Pangolin resource and that the transcoder is running. If Pangolin runs on this same server, set TRANSCODER_CONNECT_HOST.`;
+  }
+  /** Why the transcoder does not convert, or null when its answer is a converted stream. */
+  async function refusalOf(converted) {
+    const status = converted.statusCode;
+    if (status >= 400) {
+      let reason = "";
+      try { reason = String(JSON.parse(await readBody(converted, 4096)).error || ""); } catch { converted.destroy(); }
+      if (status === 401 && !reason.includes("token")) reason = "";
+      return reason || (status === 401 || status === 403
+        ? `the transcoder at ${transcoder.host} refused TesPlay (HTTP ${status}). Turn off the Pangolin login for that resource.`
+        : `the transcoder at ${transcoder.host} returned HTTP ${status}.`);
+    }
+    // A login page instead of video: the Pangolin resource still asks for sign-in.
+    if (/^video\/mp2t\b/i.test(String(converted.headers["content-type"] || ""))) return null;
+    converted.destroy();
+    return `${transcoder.host} answered with a web page instead of video. Turn off the Pangolin login for that resource and check that it points at the transcoder.`;
+  }
   const FAILS_AT_ONCE_MS = 5000;
   /**
    * A transcoder that knows no excerpts opens a film only once. Where one connection at a time is allowed, the
@@ -1562,7 +1581,8 @@ export function createMediaService(ctx) {
    */
   function endWaiting(req, connection) {
     const here = ({ session, connectionId }) => session === req.session?.id && connectionId === connection.id;
-    for (const [relay, whose] of relays) if (!relay.attached && here(whose)) relay.end();
+    // One whose player is about to leave has no other to wait for.
+    for (const [relay, whose] of relays) if (here(whose)) { if (relay.attached) whose.waits = 0; else relay.end(); }
     for (const [end, whose] of ahead) if (here(whose)) end();
   }
   /** Ends the conversion this viewer watches of this title, as another one follows. */
@@ -1571,6 +1591,58 @@ export function createMediaService(ctx) {
     viewing.delete(viewer);
     for (const controller of running) controller.abort();
     item?.relay?.end();
+  }
+  /** A recording waits so long for its next player: a jump closes one and opens another. */
+  const NEXT_PLAYER_MS = 5000;
+  /**
+   * Plays the past programme `name`, of the time from `start` to `end`, from its second `from`: out of the recording that
+   * this screen has open, when it still has that place, or else out of the provider's archive, which `address` gives for so
+   * many minutes from a time on. With a `height` the picture is converted to that (car mode). Resolves when it has begun,
+   * with the address for the player and the second it begins at.
+   */
+  async function playRecording(req, connection, { name, start, end, from, height = null, address, allowedPrivateHosts, chosen }) {
+    const { account, screen } = viewerOf(req, connection), where = [account, screen, ctx.getProfileId(req)].join("\n"), title = `${account}\n${name}`;
+    const open = recordings.get(where), same = open?.title === title, place = same && open.height === height ? open.recording.near(from) : null;
+    // The seconds of the player that is open are not the programme's when something was missing before.
+    if (!place && same) from = open.recording.placeOf(from);
+    // The provider's connection is given back before it is asked for another.
+    if (!place) { open?.recording.end(); endWaiting(req, connection); }
+    const url = register(req, connection, { kind: "video", recording: true, chosen }), token = url.slice("/api/media/".length), ticket = resources.get(token);
+    /** What this screen has open, the ticket its player reads it with, and how long it waits for another when that is closed. */
+    const own = place ? open : { title, height, recording: null, ticket: null, session: req.session?.id, connectionId: connection.id, waits: NEXT_PLAYER_MS, timer: null };
+    clearTimeout(own.timer); own.timer = null; own.ticket = ticket;
+    const base = place?.byte ?? 0;
+    ticket.relay = {
+      attach: (byte, res) => own.recording.relay.attach(base + byte, res),
+      end() { if (own.ticket === ticket) own.timer ??= setTimeout(own.recording.end, own.waits); },
+    };
+    if (place) return { url, seconds: place.seconds };
+    const known = archives.get(title) ?? {};
+    archives.delete(title); archives.set(title, known);
+    if (archives.size > 200) archives.delete(archives.keys().next().value);
+    async function ask({ second, minutes, byte, wanted, signal, paused }) {
+      // Somebody else has the account's stream by now: asking again would end theirs.
+      const stays = streams.stays(own.ticket), url = address(start + second, minutes);
+      if (stays) throw Object.assign(providerError(stays, 409), { code: STREAM_TAKEN });
+      if (!height) return requestRemote(url, { headers: byte ? { Range: `bytes=${byte}-` } : {}, allowedPrivateHosts, timeout: 45000, signal, paused, onSocket: socketKeeper(own.ticket) });
+      let converted;
+      try { converted = await askForConversion({ url, transcodeHeight: height, recording: true, skip: Math.max(0, Math.floor(wanted - second)), viewer: createHash("sha256").update(where).digest("base64url") }, signal, paused); }
+      catch (error) { signal.throwIfAborted(); throw providerError(`Car mode is unavailable: ${unreachable(error)}`, 502); }
+      const refusal = await refusalOf(converted);
+      if (refusal) throw Object.assign(providerError(`Car mode is unavailable: ${refusal}`, converted.statusCode === 503 ? 503 : 502), { refused: Number(/^Media provider returned HTTP (\d+)/.exec(refusal)?.[1]) });
+      return converted;
+    }
+    const recording = own.recording = openRecording({
+      ask, start, end, from, known, converted: !!height, wait: ctx.conversionWaitMs,
+      opened: () => streams.opened(own.ticket), served: () => streams.served(own.ticket),
+      broken: () => { streams.seen(own.ticket); return streams.ended(own.ticket); },
+      closed: () => { clearTimeout(own.timer); relays.delete(recording.relay); if (recordings.get(where) === own) recordings.delete(where); },
+    });
+    recordings.set(where, own);
+    relays.set(recording.relay, own);
+    req.res?.once("close", () => { if (!req.res.writableFinished) recording.end(); });
+    try { return { url, seconds: (await recording.ready).seconds }; }
+    catch (error) { release(req, token); recording.end(); throw error; }
   }
   /**
    * Whether the transcoder is there, asked at most every half minute: `up` is false when nothing
@@ -1639,5 +1711,5 @@ export function createMediaService(ctx) {
   /** Whether someone is watching: something is being relayed, or was a moment ago (a channel comes in pieces). */
   const watching = (withinMs = 60_000) => relaying > 0 || Date.now() - relayedAt < withinMs;
   const liveStart = (req, res, playback, asStream) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS, asStream);
-  return { register, handler, release, releaseHandler, liveStart, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, looksInto, takenFrom, learnLimit, carModeAvailable: !!transcoder };
+  return { register, handler, release, releaseHandler, liveStart, playRecording, openFilm, endConversion, endWaiting, transcoderState, probeTitle, keyframeBefore, watching, looksInto, takenFrom, learnLimit, carModeAvailable: !!transcoder };
 }
