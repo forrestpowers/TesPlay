@@ -396,6 +396,7 @@ export function carModeTranscoder(url, token, connectHost = "") {
     endpoint: new URL("transcode", base).toString(),
     probeEndpoint: new URL("probe", base).toString(),
     stillEndpoint: new URL("still", base).toString(),
+    homeEndpoint: new URL("home", base).toString(),
     healthEndpoint: new URL("health", base).toString(),
     host: base.host,
     token,
@@ -1695,6 +1696,28 @@ export function createMediaService(ctx) {
     try { reason = String(JSON.parse(await readBody(response, 4096)).error || ""); } catch { response.destroy(); }
     throw providerError(reason || "The transcoder gave no picture.", 502);
   }
+  /** Asks Home Assistant, which only the transcoder can reach (see home-assistant.js). */
+  async function homeAssistant(body, signal) {
+    if (!transcoder) throw providerError("Home Assistant needs the transcoder, which is not configured on the server.", 503);
+    let response;
+    try {
+      response = await requestRemote(transcoder.homeEndpoint, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${transcoder.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        allowedPrivateHosts: transcoder.allowedPrivateHosts, connectHost: transcoder.connectHost, timeout: 20000, signal,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw providerError(body.action ? "The transcoder at home did not answer. Look at the camera before you try again." : "The transcoder at home does not answer.", 502);
+    }
+    let said = null;
+    try { said = JSON.parse(await readBody(response, 4 * 1024 * 1024)); } catch { response.destroy(); }
+    if (response.statusCode === 200 && said) return said;
+    // One from before this only says that it does not know the address.
+    if (response.statusCode === 404 && said?.error === "Not found") throw providerError("The transcoder is from before TesPlay knew Home Assistant. Rebuild it from the newest version.", 503);
+    throw providerError(String(said?.error || "The transcoder gave no answer from Home Assistant."), response.statusCode === 400 ? 400 : 502);
+  }
   /** Asks the transcoder what an IPTV movie or episode contains (codecs, duration). */
   async function probeTitle(url) {
     if (!transcoder) return null;
@@ -1744,5 +1767,5 @@ export function createMediaService(ctx) {
   const liveStart = (req, res, playback, asStream) => sendLiveStart(req, res, playback, handler, LIVE_START_SEGMENTS, asStream);
   /** Ends what goes on without a player: recordings and conversions that wait for theirs, and would ask the provider again. */
   const close = () => { for (const relay of [...relays.keys()]) relay.end(); for (const end of [...ahead.keys()]) end(); };
-  return { register, handler, release, releaseHandler, close, liveStart, playRecording, openFilm, endConversion, endWaiting, transcoderState, cameraStill, probeTitle, keyframeBefore, watching, looksInto, takenFrom, learnLimit, carModeAvailable: !!transcoder };
+  return { register, handler, release, releaseHandler, close, liveStart, playRecording, openFilm, endConversion, endWaiting, transcoderState, cameraStill, homeAssistant, probeTitle, keyframeBefore, watching, looksInto, takenFrom, learnLimit, carModeAvailable: !!transcoder };
 }

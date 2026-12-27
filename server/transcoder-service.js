@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { createOrderWriter } from "./camera-order.js";
+import { createHomeClient } from "./home-assistant.js";
 import { cameraTrouble, createCameraProbe, createCameraStill, openableCamera, planCamera, withoutAddress } from "./camera-input.js";
 import { createInputRelay } from "./input-relay.js";
 import { requestRemote, validateRemoteUrl } from "./media.js";
@@ -14,7 +15,7 @@ import { browserBegins, createTranscoder, describeProbe, detectEncoder, DEFAULT_
 // MPEG-TS back. For IPTV movies and episodes the browser cannot decode (such as
 // H.265), it describes the file (/probe) and converts it from any start
 // position. It also opens security cameras in its own network, which TesPlay
-// cannot reach (see camera-input.js). Only requests carrying TRANSCODER_TOKEN are served, so it is not an
+// cannot reach (see camera-input.js), and asks Home Assistant there (see home-assistant.js). Only requests carrying TRANSCODER_TOKEN are served, so it is not an
 // open relay.
 
 // A conversion's request can carry the header of the film to convert (see film-excerpt.js).
@@ -176,7 +177,7 @@ function readHead(stream, bytes, ms, signal) {
   });
 }
 
-export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_PROFILE, allowedPrivateHosts = [], prebufferMs = 0, relay = null, probe = null, liveProbe = null, cameras = null, passthrough = true, firstBytesMs = FIRST_BYTES_MS, request = requestRemote, log = console, now = Date.now }) {
+export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_PROFILE, allowedPrivateHosts = [], prebufferMs = 0, relay = null, probe = null, liveProbe = null, cameras = null, home = null, passthrough = true, firstBytesMs = FIRST_BYTES_MS, request = requestRemote, log = console, now = Date.now }) {
   const json = (res, status, body) => {
     if (res.headersSent) return res.destroy();
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
@@ -233,7 +234,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
     try {
       if (req.method === "GET" && req.url === "/health")
         return json(res, 200, { ok: true, encoder: transcoder.encoder, active: transcoder.active, limit: transcoder.limit, ...(relay ? { excerpts: true } : {}), ...(cameras ? { cameras: true } : {}) });
-      if (req.method !== "POST" || !["/transcode", "/probe", ...(cameras ? ["/still"] : [])].includes(req.url)) return json(res, 404, { error: "Not found" });
+      if (req.method !== "POST" || !["/transcode", "/probe", ...(cameras ? ["/still"] : []), ...(home ? ["/home"] : [])].includes(req.url)) return json(res, 404, { error: "Not found" });
       if (!authorized(req, token)) return json(res, 401, { error: "A valid transcoder token is required." });
       const body = await readJson(req);
       if (controller.signal.aborted) return;
@@ -241,6 +242,7 @@ export function createTranscoderHandler({ token, transcoder, profile = DEFAULT_P
         const picture = await cameras.still({ url: body?.url, stream: body?.stream }, controller.signal);
         return res.writeHead(200, { "content-type": "image/jpeg", "content-length": picture.length, "cache-control": "no-store" }).end(picture);
       }
+      if (req.url === "/home") return json(res, 200, await home(body ?? {}, controller.signal));
       const camera = body?.camera === true;
       if (camera && !cameras) return json(res, 404, { error: "This transcoder does not show cameras." });
       let source;
@@ -439,7 +441,7 @@ async function main() {
   const probe = createFileProbe({ ffprobe: config.ffprobe });
   const liveProbe = createLiveProbe({ ffprobe: config.ffprobe });
   const server = http.createServer(createTranscoderHandler({ token: config.token, transcoder, profile: config.profile, allowedPrivateHosts: config.allowedPrivateHosts, prebufferMs: config.prebufferMs, relay, probe, liveProbe, passthrough: config.passthrough,
-    cameras: { openable: openableCamera, probe: createCameraProbe({ ffprobe: config.ffprobe }), still: createCameraStill({ ffmpeg: config.ffmpeg }) } }));
+    cameras: { openable: openableCamera, probe: createCameraProbe({ ffprobe: config.ffprobe }), still: createCameraStill({ ffmpeg: config.ffmpeg }) }, home: createHomeClient() }));
   server.listen(config.port, "0.0.0.0", () =>
     console.log(`TesPlay car-mode transcoder on port ${config.port}: ${detected.encoder} encoder, ${config.profile.height}p${config.profile.fps}, up to ${config.limit} channels`));
   const stop = () => { server.close(); server.closeAllConnections(); relay.close(); };

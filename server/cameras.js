@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { cameraStill, cameraStream } from "./camera-input.js";
+import { entityIds } from "./home-assistant.js";
 import { cleanText, httpError } from "./security.js";
 
 // Home security: the cameras of one profile of the server's owner. They are part of no connection, so they can be
@@ -28,7 +29,7 @@ export function createCameras(db, { seal, open }) {
     },
     /**
      * Saves the whole list in its order. For a camera there already is, an address that is left out stays as it was;
-     * `still: null` takes its screenshot address away.
+     * `still: null` takes its screenshot address away. `entities` are what belongs to it in Home Assistant.
      */
     save(profileId, given) {
       if (!Array.isArray(given) || given.length > MAX_CAMERAS) throw httpError(400, `Save up to ${MAX_CAMERAS} cameras.`);
@@ -45,7 +46,8 @@ export function createCameras(db, { seal, open }) {
         const stream = camera.stream ? address(camera.stream, cameraStream, title) : known?.stream;
         if (!stream) throw httpError(400, `${title}: enter the rebroadcast address.`);
         const still = camera.still ? address(camera.still, cameraStill, title) : camera.still === null ? undefined : known?.still;
-        return { id: known?.id ?? randomUUID(), title, addresses: seal({ stream, ...(still ? { still } : {}) }) };
+        const entities = camera.entities === undefined ? known?.entities : entityIds(camera.entities);
+        return { id: known?.id ?? randomUUID(), title, addresses: seal({ stream, ...(still ? { still } : {}), ...(entities?.length ? { entities } : {}) }) };
       });
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -63,7 +65,7 @@ export function registerCameraRoutes(app, { cameras, media, requireOwner, getPro
   const stills = new Map();
   const answer = (req) => ({
     available: media.carModeAvailable,
-    cameras: cameras.list(getProfileId(req)).map(({ id, title, stream, still }) => ({ id, title, host: hostOf(stream), ...(still ? { stillHost: hostOf(still) } : {}) })),
+    cameras: cameras.list(getProfileId(req)).map(({ id, title, stream, still, entities }) => ({ id, title, host: hostOf(stream), ...(still ? { stillHost: hostOf(still) } : {}), ...(entities ? { entities } : {}) })),
   });
   app.use("/api/cameras", requireOwner);
   app.get("/api/cameras", (req, res) => res.json(answer(req)));

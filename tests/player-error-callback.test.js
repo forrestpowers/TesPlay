@@ -53,6 +53,7 @@ async function mount(item = { id: 'fixture', type: 'video', title: 'Playback reg
     './TesPlayer': { default: TesPlayerStub },
     './useProgramNow': { default: () => null },
     './EpisodeSelector': { default: () => null },
+    './CameraEntities': { default: () => null },
     './remote-state': { idleRemotePlayback: {} },
     './device-preferences': { effectiveCarMode: () => null, writeCarModeOverride() {}, clearCarMode() {}, carModePlays() {}, leaveFailedCarMode() {}, carModeChannel: item => `${item.connectionId || ''}:${item.type}:${item.id}` },
   };

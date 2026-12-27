@@ -13,6 +13,7 @@ import { compressJson } from "./api-compression.js";
 import { assertAllowed } from "./access.js";
 import { createAuthContext } from "./auth-context.js";
 import { createCameras, registerCameraRoutes } from "./cameras.js";
+import { createHomeAssistant, registerHomeAssistantRoutes } from "./home-assistant.js";
 import { createGreetings, registerGreetingRoutes } from "./greetings.js";
 import { registerAuthRoutes, registerSessionRoutes } from "./auth-routes.js";
 import { createConnectionContext, registerConnectionRoutes } from "./connection-routes.js";
@@ -215,7 +216,9 @@ export async function createApp(options = {}) {
   registerLibraryRoutes(app, { store, ctx, getProfileId, stars: library.stars, visibleLibrary, ownedItem });
   registerAccountRoutes(app, { store, requireOwner, qrAuth });
   registerGreetingRoutes(app, { greetings, requireOwner });
-  registerCameraRoutes(app, { cameras: createCameras(store.db, { seal: store.sealMedia, open: store.openMedia }), media: ctx.media, requireOwner, getProfileId });
+  const secrets = { seal: store.sealMedia, open: store.openMedia }, cameras = createCameras(store.db, secrets);
+  registerCameraRoutes(app, { cameras, media: ctx.media, requireOwner, getProfileId });
+  registerHomeAssistantRoutes(app, { home: createHomeAssistant(store.db, secrets), cameras, media: ctx.media, requireOwner, getProfileId });
   // Provider authorization/settings belong to each connection's owner. Token refreshes inside
   // authenticated browsing still update the original encrypted connector.
   const requireManagedConnection = (req,_res,next) => {

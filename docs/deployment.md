@@ -194,6 +194,8 @@ Some channels are converted to 720p whatever the setting: those whose picture th
 
 The same transcoder opens the owner's security cameras (see [Home security](usage.md#home-security)), so it has to reach them in its network; nothing needs to be opened to the internet, and there is no setting for it. For cameras alone it connects to private addresses without `TRANSCODER_ALLOWED_PRIVATE_HOSTS`, never to itself, and only for requests that carry the token. Each camera being watched counts towards `TRANSCODE_LIMIT`. An image from before this version does not know cameras: rebuild it.
 
+Home Assistant is asked the same way (`/home`): the transcoder connects to the address the owner entered, reads states and calls a fixed list of services, with the token TesPlay sends along each time and the transcoder does not keep.
+
 ## IPTV movies and series
 
 Most IPTV providers deliver their movies and series as H.265 (HEVC), which the Tesla browser cannot decode without transcoding, so TesPlay offers IPTV live channels only. Movies and series are left out of category setup, Home, the IPTV library and household sharing, and the Series and Movies tabs are hidden. Set `IPTV_ON_DEMAND=1` to offer IPTV movies and series again.

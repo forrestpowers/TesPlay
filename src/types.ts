@@ -20,6 +20,8 @@ export type MediaItem = {
   publishedAt?: string;
   addedAt?: string;
   providerType?: string;
+  /** A camera that something in Home Assistant is assigned to. */
+  homeEntities?: boolean;
   contentKind?: string;
   /** How many watch a YouTube broadcast that is on air, as YouTube writes it ("5.2K"). */
   viewers?: string;

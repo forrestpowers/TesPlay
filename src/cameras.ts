@@ -3,7 +3,7 @@ import { api } from './api';
 import type { MediaItem } from './types';
 
 /** A camera as the server tells of it: never its addresses, only where they lead. */
-export type Camera = { id: string; title: string; host: string; stillHost?: string };
+export type Camera = { id: string; title: string; host: string; stillHost?: string; entities?: string[] };
 export type CameraList = { available: boolean; cameras: Camera[] };
 
 const SAVED = 'tesplay:cameras';
@@ -22,5 +22,5 @@ export function useCameras(identity: string): MediaItem[] {
     return () => { controller.abort(); window.removeEventListener(SAVED, saved); };
   }, [identity]);
   const cameras = found && found.identity === identity ? found.cameras : NONE;
-  return useMemo(() => cameras.map(({ id, title }) => ({ id, title, type: 'live' as const, source: 'Home security', providerType: 'camera' })), [cameras]);
+  return useMemo(() => cameras.map(({ id, title, entities }) => ({ id, title, type: 'live' as const, source: 'Home security', providerType: 'camera', ...(entities ? { homeEntities: true } : {}) })), [cameras]);
 }

@@ -133,7 +133,7 @@
 :is(:fullscreen, .immersive) .controls-visible .playback-stats { max-height: calc(100% - var(--player-controls-height, 170px) - 92px); }
 
 /* Just after a tap on the picture (see `tap` in TesPlayer.tsx). */
-.player-shell[data-tapped] .tesplayer-timeline, .player-shell[data-tapped]:is(:fullscreen, .immersive) :is(.player-header, .tesplayer-controls) { pointer-events: none; }
+.player-shell[data-tapped] .tesplayer-timeline, .player-shell[data-tapped]:is(:fullscreen, .immersive) :is(.player-header, .tesplayer-controls, .camera-entities) { pointer-events: none; }
 
 @media (max-width: 1000px) {
   .tesplayer-toolbar { padding: 7px 14px; }

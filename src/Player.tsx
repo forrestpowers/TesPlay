@@ -14,6 +14,7 @@ import { ApiError, STREAM_TAKEN, errorMessage, reachable, unanswered } from "./a
 import { isRecording, whenShown } from "./catchup";
 import type { MediaItem, Playback, PlaybackSettings } from "./types";
 import EpisodeSelector from "./EpisodeSelector";
+import CameraEntities from "./CameraEntities";
 import useProgramNow from "./useProgramNow";
 import "./player.css";
 import {resolvePlayback} from "./playback-selection";
@@ -319,6 +320,7 @@ export default function Player({
               }}
             />
           }
+          {!remoteOnly && item.homeEntities && <CameraEntities key={`home ${item.id}`} cameraId={item.id} />}
         </div>
         {!remoteOnly&&item.type==='episode'&&<div className="player-episode-picker">{episodesLoading?<p role="status">Loading seasons and episodes…</p>:episodesError?<p className="form-error" role="alert">{episodesError}</p>:episodes.length>0&&onNext?<EpisodeSelector compact items={episodes} current={item} onSelect={onNext}/>:null}</div>}
         {error && (

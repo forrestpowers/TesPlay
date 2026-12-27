@@ -18,6 +18,7 @@ GET /api/library/state -> {favorites:MediaItem[],progress:[{item:MediaItem,secon
 POST /api/library/favorites {item:MediaItem} toggles -> {favorites}.
 POST /api/library/progress {item:MediaItem,seconds,duration} -> {ok:true}.
 GET /api/cameras -> {available,cameras:[{id,title,host,stillHost?}]}, owner only, for the active profile; addresses are never returned. PUT /api/cameras {cameras:[{id?,title,stream?,still?}]} saves the whole list in order: an empty address keeps the saved one, still:null removes it. GET /api/cameras/:id/still -> image/jpeg. GET /api/cameras/:id/playback?carHeight=720|480 -> Playback.
+Cameras also carry entities?:string[] (Home Assistant IDs, at most 12; left out keeps them, [] removes them). GET /api/home-assistant -> {connected,host?}, owner only, for the active profile. PUT /api/home-assistant {url,token} checks and saves (an empty one keeps the saved one); DELETE removes. GET /api/home-assistant/entities -> {entities:[{id,name}]}. GET /api/cameras/:id/entities -> {entities:[{id,name,text,at?,moving?,actions:[{action,label,ask?}]}]}. POST /api/cameras/:id/entities/:entity {action} -> {done:true}.
 GET /api/settings -> {serverName,version,publicUrl,remoteEnabled}. No secrets.
 
 ### Temporary phone remote media

@@ -92,6 +92,14 @@ This needs the transcoder, in the same network as the cameras (see [deployment](
 
 With **Scrypted**, open a camera, choose **Streams** and copy the **RTSP Rebroadcast Url**, with the Scrypted server's own address in place of `localhost`. Most cameras have a smaller H.264 stream too: its address saves both data and conversion. Scrypted can also make one itself, under **Synthetic Streams**, and that has a rebroadcast address as well. For the screenshot, Scrypted's Webhook plugin gives an address for `takePicture`; the ones of its Snapshot plugin need a Scrypted login.
 
+#### Home Assistant
+
+What Home Assistant knows about the place a camera looks at can be on its picture. In **Settings → Home security** enter Home Assistant's address, such as `http://192.168.1.10:8123`, and a long-lived access token, which you make in Home Assistant in your profile, under **Security**. TesPlay tries them at once and says what is wrong. Then give each camera its entities: type an ID such as `cover.garage_door` or choose one from the list, and save the cameras. Up to 12 fit one camera.
+
+While you watch the camera, each entity shows its state, at most five seconds old, and what can be done with it now: covers and valves open, close and stop, locks lock and unlock, lights, switches, fans, sirens and humidifiers go on and off, buttons, scenes and scripts run. Other kinds, such as sensors, are only shown. A garage door, a gate or another door, a valve, a siren, unlocking, buttons and scripts ask for a second tap within five seconds. In full screen the entities come and go with the controls.
+
+The token gives access to all of Home Assistant, so it is stored encrypted, never shown again and sent to no other address than the one it was entered for. TesPlay uses it for the entities you assigned and those actions only. They belong to your profile like the cameras: no other profile or account sees or uses them. A user of its own in Home Assistant, without administrator rights, keeps the token's reach smaller.
+
 ### Subtitles and sponsors on YouTube
 
 **Subtitles** in the player lists a YouTube video's own subtitles and the automatic ones, with the languages you read first. YouTube is asked for a subtitle file only when you choose it, and the video never waits for it. The choice stays on for the next titles, like the subtitle setting in **Settings → Playback**. Live broadcasts have none here, and YouTube's machine translations are not offered: YouTube refuses those to servers.

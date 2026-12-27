@@ -20,5 +20,30 @@
 .camera-form-actions .icon-button:disabled { opacity:.3; }
 .camera-form .form-actions { flex-wrap:wrap; padding-top:18px; border-top:1px solid var(--line); }
 .camera-form .form-actions .button svg { margin-right:6px; }
+.camera-form .home-token { grid-column:span 2; }
+.camera-form-entities { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:end; gap:10px; }
+.camera-form-entities label { flex:0 1 380px; }
+.camera-form-entities ul { display:flex; flex-wrap:wrap; flex-basis:100%; gap:8px; margin:0; padding:0; list-style:none; }
+.camera-form-entities li { display:flex; align-items:center; gap:4px; min-width:0; padding-left:14px; border:1px solid var(--line); border-radius:10px; font-size:14px; }
+.camera-form-entities li > span { min-width:0; overflow-wrap:anywhere; }
+.camera-form-entities small { display:block; color:var(--muted); font-size:12px; }
+.camera-form-entities .icon-button { flex:none; width:44px; height:44px; }
+
+/* Home Assistant on a camera's picture. In full screen it comes and goes with the controls, unless something is under way. */
+.camera-entities { position:absolute; z-index:4; top:14px; right:14px; display:flex; flex-direction:column; gap:8px; min-width:280px; max-width:min(460px,60%); max-height:calc(100% - 28px); overflow-y:auto; scrollbar-width:none; color:#fff; transition:opacity .18s; }
+.camera-entity { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-height:60px; margin:0; padding:6px 6px 6px 18px; border-radius:18px; background:#0f0f12d9; font-size:15px; line-height:1.3; }
+p.camera-entity { padding-right:18px; }
+.camera-entity-words { flex:1; display:flex; flex-direction:column; min-width:90px; margin-right:12px; }
+.camera-entity-words strong { font-size:16px; }
+.camera-entity-words > span { color:#d3d1d6; }
+.camera-entity-words > .camera-entity-failed { color:#ffb59a; }
+.camera-entity button { min-width:84px; min-height:48px; padding:0 18px; border:0; border-radius:13px; background:#ffffff26; color:#fff; font:inherit; font-size:16px; font-weight:700; cursor:pointer; touch-action:manipulation; }
+.camera-entity button.asked { background:#f0a63a; color:#151515; }
+.camera-entity button:disabled { opacity:.55; cursor:default; }
+:is(:fullscreen,.immersive) .camera-entities { top:92px; max-height:calc(100% - 270px); }
+:is(:fullscreen,.immersive) .tesplayer:not(.controls-visible) ~ .camera-entities:not(.under-way) { opacity:0; pointer-events:none; }
+/* On a phone the picture is too small for them: they go below the controls. */
+@media (max-width:680px) { .player-shell:not(:fullscreen,.immersive) .camera-entities { position:static; flex:none; max-width:none; max-height:none; padding:4px 12px 14px; } }
+@media (max-width:900px) { .camera-form .home-token { grid-column:auto; } }
 @media (max-width:900px) { .camera-form fieldset { grid-template-columns:minmax(0,1fr); } }
 @media (max-width:600px) { .camera-row { grid-auto-columns:min(78vw,300px); } }
