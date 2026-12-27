@@ -104,10 +104,7 @@ const SENSES = {
   ...Object.fromEntries(["motion", "occupancy", "sound", "vibration", "smoke", "gas", "presence", "moving"].map((kind) => [kind, ["Detected", "Clear"]])),
   lock: ["Unlocked", "Locked"], battery: ["Low", "Normal"], connectivity: ["Connected", "Disconnected"], moisture: ["Wet", "Dry"], problem: ["Problem", "OK"], tamper: ["Tampering", "Clear"],
 };
-/** These let nobody in and out. */
-const HARMLESS_COVERS = ["awning", "blind", "curtain", "damper", "shade", "shutter", "window"];
-
-/** An entity as the player shows it: its state in words, and what can be done with it now. `ask`: only after a second tap. */
+/** An entity as the player shows it: its state in words, and what can be done with it now. `ask`: only once it is confirmed. */
 export function describeEntity(entity) {
   if (entity.missing) return { id: entity.id, name: entity.id, text: "Not in Home Assistant", actions: [] };
   const { id, state, name, deviceClass, unit, features } = entity, kind = kindOf(id), actions = [];
@@ -119,7 +116,7 @@ export function describeEntity(entity) {
   if (state !== "unavailable") {
     if (kind === "cover" || kind === "valve") {
       // Bits of what it supports: 1 opens, 2 closes, 8 stops.
-      const can = (bit) => features === undefined || !!(features & bit), ask = kind === "valve" || !HARMLESS_COVERS.includes(deviceClass), moving = ["opening", "closing"].includes(state);
+      const can = (bit) => features === undefined || !!(features & bit), ask = kind === "cover", moving = ["opening", "closing"].includes(state);
       if (moving && can(8)) act("stop", "Stop");
       else {
         if (state !== "open" && state !== "opening" && can(1)) act("open", "Open", ask);
@@ -127,11 +124,11 @@ export function describeEntity(entity) {
       }
     } else if (kind === "lock") {
       if (!["unlocked", "unlocking"].includes(state)) act("unlock", "Unlock", true);
-      if (!["locked", "locking"].includes(state)) act("lock", "Lock");
-    } else if (kind === "button" || kind === "input_button") { text = ""; act("press", "Press", true); }
+      if (!["locked", "locking"].includes(state)) act("lock", "Lock", true);
+    } else if (kind === "button" || kind === "input_button") { text = ""; act("press", "Press"); }
     else if (kind === "scene") { text = ""; act("run", "Turn on"); }
-    else if (kind === "script") { text = state === "on" ? "Running" : ""; act("run", "Run", true); }
-    else if (SERVICES[kind]) act(state === "on" ? "off" : "on", state === "on" ? "Turn off" : "Turn on", kind === "siren");
+    else if (kind === "script") { text = state === "on" ? "Running" : ""; act("run", "Run"); }
+    else if (SERVICES[kind]) act(state === "on" ? "off" : "on", state === "on" ? "Turn off" : "Turn on");
   }
   return { id, name, text, ...(deviceClass === "timestamp" ? { at: state } : {}), ...(["opening", "closing", "locking", "unlocking"].includes(state) ? { moving: true } : {}), actions };
 }

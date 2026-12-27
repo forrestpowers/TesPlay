@@ -37,11 +37,17 @@ p.camera-entity { padding-right:18px; }
 .camera-entity-words strong { font-size:16px; }
 .camera-entity-words > span { color:#d3d1d6; }
 .camera-entity-words > .camera-entity-failed { color:#ffb59a; }
-.camera-entity button { min-width:84px; min-height:48px; padding:0 18px; border:0; border-radius:13px; background:#ffffff26; color:#fff; font:inherit; font-size:16px; font-weight:700; cursor:pointer; touch-action:manipulation; }
-.camera-entity button.asked { background:#f0a63a; color:#151515; }
+.camera-entity button, .camera-confirm button { min-width:84px; min-height:48px; padding:0 18px; border:0; border-radius:13px; background:#ffffff26; color:#fff; font:inherit; font-size:16px; font-weight:700; cursor:pointer; touch-action:manipulation; }
 .camera-entity button:disabled { opacity:.55; cursor:default; }
 :is(:fullscreen,.immersive) .camera-entities { top:92px; max-height:calc(100% - 270px); }
 :is(:fullscreen,.immersive) .tesplayer:not(.controls-visible) ~ .camera-entities:not(.under-way) { opacity:0; pointer-events:none; }
+.camera-confirm { position:fixed; z-index:20; inset:0; display:grid; place-items:center; padding:20px; background:#0009; color:#fff; }
+.camera-confirm > div { width:min(400px,100%); padding:26px; border:1px solid #ffffff2b; border-radius:24px; background:#1a1a1f; box-shadow:0 20px 60px #000a; text-align:center; }
+.camera-confirm strong { font-size:22px; line-height:1.3; overflow-wrap:anywhere; }
+.camera-confirm p { margin:8px 0 24px; color:#c9c7cd; font-size:16px; }
+.camera-confirm > div > div { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.camera-confirm button { min-height:60px; font-size:18px; }
+.camera-confirm button.confirm { background:#fff; color:#111; }
 /* On a phone the picture is too small for them: they go below the controls. */
 @media (max-width:680px) { .player-shell:not(:fullscreen,.immersive) .camera-entities { position:static; flex:none; max-width:none; max-height:none; padding:4px 12px 14px; } }
 @media (max-width:900px) { .camera-form .home-token { grid-column:auto; } }

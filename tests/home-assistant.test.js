@@ -30,12 +30,12 @@ test("each kind of entity says in words how it is, and offers only what makes se
   assert.deepEqual(shown("cover.a", "opening", garage), ["Opening", "Stop"]);
   assert.deepEqual(shown("cover.a", "opening", { ...garage, features: 3 }), ["Opening", "Close?"]);
   assert.deepEqual(shown("cover.a", "unknown"), ["Unknown", "Open?", "Close?"]);
-  assert.deepEqual(shown("cover.a", "closed", { deviceClass: "blind" }), ["Closed", "Open"]);
+  assert.deepEqual(shown("cover.a", "closed", { deviceClass: "blind" }), ["Closed", "Open?"]);
   assert.deepEqual(shown("cover.a", "unavailable", garage), ["Unavailable"]);
   assert.deepEqual(shown("lock.a", "locked"), ["Locked", "Unlock?"]);
-  assert.deepEqual(shown("lock.a", "unlocked"), ["Unlocked", "Lock"]);
+  assert.deepEqual(shown("lock.a", "unlocked"), ["Unlocked", "Lock?"]);
   assert.deepEqual(shown("light.a", "off"), ["Off", "Turn on"]);
-  assert.deepEqual(shown("script.a", "off"), ["", "Run?"]);
+  assert.deepEqual(shown("script.a", "off"), ["", "Run"]);
   assert.deepEqual(shown("binary_sensor.a", "on", { deviceClass: "garage_door" }), ["Open"]);
   assert.deepEqual(shown("binary_sensor.a", "off", { deviceClass: "motion" }), ["Clear"]);
   assert.deepEqual(shown("sensor.a", "21.4567", { unit: "°C" }), ["21.46 °C"]);
