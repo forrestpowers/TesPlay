@@ -44,6 +44,7 @@ import { CanvasRenderer, type CanvasSample } from './canvas-renderer.js';
 import { HlsResources } from './hls-resources.js';
 import { detectMpegAudioLayer, Mp2Decoder } from './mp2.js';
 import { BoundedAsyncQueue, waitForDelay } from './queue.js';
+import { SoundJoiner } from './sound-joiner.js';
 import { EmbeddedCaptions, embeddedCaptionChannel } from './cea608.js';
 import {
   activeCuesAt,
@@ -81,6 +82,10 @@ interface Still {
 const RECOVERED_AFTER_SECONDS = 30;
 /** TesPlay patch: how much live sound is collected before it is heard. */
 const LIVE_SOUND_LEAD_SECONDS = 0.2;
+/** TesPlay patch: sound that begins or is cut off in the middle of a wave pops, so it comes and goes this quickly instead. */
+const SOUND_FADE_SECONDS = 0.02;
+/** TesPlay patch: a piece of sound whose time is this little after the end of the last one belongs right behind it. */
+const SOUND_SEAM_SECONDS = 0.005;
 /**
  * TesPlay patch: a film whose sound ran dry goes on once this much is there. When it arrives this many times
  * faster than it plays, less will do, and twice as much each time it runs dry again soon (see playOrGather).
@@ -229,6 +234,8 @@ interface Operation {
   readonly invocations: Map<InvocationDomain, InvocationAuthority>;
   readonly audioNodes: Set<AudioBufferSourceNode>;
   gain: GainNode | null;
+  /** TesPlay patch: makes one run of sound whose rate is not that of the sound device. */
+  soundJoiner: SoundJoiner | null;
   nextAudioTime: number;
   audioEnded: boolean;
   /** TesPlay patch: sound that is collected after it ran dry, since when, and when it last ran dry. */
@@ -353,6 +360,16 @@ function returnSound(context: AudioContext): void {
       if (returningSound.get(context) === returned) returningSound.delete(context);
     });
   returningSound.set(context, returned);
+}
+
+/** TesPlay patch: see SOUND_FADE_SECONDS. */
+function fadeIn(buffer: AudioBuffer): void {
+  const frames = Math.min(buffer.length, Math.round(buffer.sampleRate * SOUND_FADE_SECONDS));
+  for (let index = 0; index < buffer.numberOfChannels; index++) {
+    const channel = buffer.getChannelData(index);
+    for (let frame = 0; frame < frames; frame++)
+      channel[frame] = (channel[frame] as number) * (frame / frames);
+  }
 }
 
 function isAudioContextRunning(context: AudioContext | null): context is AudioContext {
@@ -2612,13 +2629,25 @@ export class CanvasPlayerEngine implements PlayerEngine {
   }
 
   private scheduleAudioBuffer(
-    buffer: AudioBuffer,
-    mediaTimestamp: number,
+    decoded: AudioBuffer,
+    decodedTimestamp: number,
     start: number,
     operation: Operation,
   ): void {
     const context = this.audioContext;
     if (!this.soundRuns(context) || !this.isCurrent(operation)) return;
+    // TesPlay patch: sound goes on right behind the last piece, or begins: at a start, after running dry, after a gap.
+    const silent =
+      !this.clock.isAudioAnchored || operation.nextAudioTime <= context.currentTime;
+    const goesOn =
+      !silent &&
+      this.soundDue(decodedTimestamp, start, operation) - operation.nextAudioTime <=
+        SOUND_SEAM_SECONDS;
+    if (!goesOn) operation.soundJoiner = null;
+    const { buffer, offsetSeconds } = this.joinSound(decoded, context, operation);
+    if (!buffer) return;
+    if (!goesOn) fadeIn(buffer);
+    const mediaTimestamp = decodedTimestamp + offsetSeconds;
     const source = context.createBufferSource();
     this.ensureCurrent(operation);
     operation.audioNodes.add(source);
@@ -2630,14 +2659,15 @@ export class CanvasPlayerEngine implements PlayerEngine {
     // TesPlay patch: live sound that begins, or begins again after running dry, waits a moment for
     // the pieces after it. Played the instant it was decoded, each following piece came a little
     // late, which was heard as a second or two of crackling.
-    const begins =
-      this.state.isLive &&
-      (!this.clock.isAudioAnchored || operation.nextAudioTime <= context.currentTime);
-    const scheduleAt = Math.max(
+    const begins = this.state.isLive && silent;
+    let scheduleAt = Math.max(
       context.currentTime + (begins ? LIVE_SOUND_LEAD_SECONDS : 0.01),
-      ideal,
+      goesOn ? operation.nextAudioTime : ideal,
       operation.nextAudioTime,
     );
+    // TesPlay patch: on a whole sample of the device, so that the pieces meet exactly.
+    if (buffer.sampleRate === context.sampleRate && context.sampleRate > 0)
+      scheduleAt = Math.round(scheduleAt * context.sampleRate) / context.sampleRate;
     if (
       !this.clock.isAudioAnchored ||
       (operation.nextAudioTime <= context.currentTime &&
@@ -2674,6 +2704,64 @@ export class CanvasPlayerEngine implements PlayerEngine {
       0,
       operation.nextAudioTime - context.currentTime,
     );
+  }
+
+  /** TesPlay patch: the piece at the rate of the sound device (see SoundJoiner); no buffer when it is too short to give any sound yet. */
+  private joinSound(
+    piece: AudioBuffer,
+    context: AudioContext,
+    operation: Operation,
+  ): { readonly buffer: AudioBuffer | null; readonly offsetSeconds: number } {
+    const { sampleRate: from, numberOfChannels } = piece;
+    const to = context.sampleRate;
+    // At another speed the browser converts the pieces in any case.
+    if (from === to || this.state.playbackRate !== 1 || !SoundJoiner.canJoin(from, to)) {
+      operation.soundJoiner = null;
+      return { buffer: piece, offsetSeconds: 0 };
+    }
+    let joiner = operation.soundJoiner;
+    if (joiner?.from !== from || joiner.to !== to || joiner.channelCount !== numberOfChannels)
+      joiner = operation.soundJoiner = new SoundJoiner(from, to, numberOfChannels);
+    const { channels, offsetSeconds } = joiner.push(
+      Array.from({ length: numberOfChannels }, (_, index) => piece.getChannelData(index)),
+    );
+    const frames = channels[0]?.length ?? 0;
+    if (frames === 0) return { buffer: null, offsetSeconds };
+    const buffer = context.createBuffer(numberOfChannels, frames, to);
+    channels.forEach((channel, index) => {
+      buffer.copyToChannel(channel, index);
+    });
+    return { buffer, offsetSeconds };
+  }
+
+  /**
+   * TesPlay patch: lets the sound of a playback that ends fade away. False when there is nothing to hear,
+   * or no way to do it, and the sound can simply be cut off.
+   */
+  private fadeAway(operation: Operation): boolean {
+    const { gain } = operation;
+    const context = this.audioContext;
+    if (
+      !gain ||
+      operation.audioNodes.size === 0 ||
+      this.still?.operation === operation ||
+      !isAudioContextRunning(context)
+    )
+      return false;
+    try {
+      const now = context.currentTime;
+      const end = now + SOUND_FADE_SECONDS;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(this.state.muted ? 0 : this.state.volume, now);
+      gain.gain.linearRampToValueAtTime(0, end);
+      for (const node of operation.audioNodes) node.stop(end);
+    } catch {
+      return false;
+    }
+    setTimeout(() => {
+      gain.disconnect();
+    }, SOUND_FADE_SECONDS * 5000);
+    return true;
   }
 
   /**
@@ -3449,6 +3537,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       invocations: new Map(),
       audioNodes: new Set(),
       gain: null,
+      soundJoiner: null,
       nextAudioTime: 0,
       audioEnded: false,
       gathered: null,
@@ -3531,7 +3620,9 @@ export class CanvasPlayerEngine implements PlayerEngine {
     }
     operation.mp2Decoders.clear();
     operation.pipeline = null;
-    for (const node of operation.audioNodes) {
+    const fades = this.fadeAway(operation);
+    if (fades) operation.gain = null;
+    for (const node of fades ? [] : operation.audioNodes) {
       try {
         node.stop();
       } catch {
@@ -3552,6 +3643,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       }
       operation.gain = null;
     }
+    operation.soundJoiner = null;
     operation.nextAudioTime = 0;
     operation.lastVideoTimestamp = null;
     // TesPlay patch: the sound device was only stopped for a pause (see holdStill).

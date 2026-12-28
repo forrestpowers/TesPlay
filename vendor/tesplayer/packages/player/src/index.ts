@@ -21,6 +21,7 @@ export {
 export { computeVideoLayout } from './geometry.js';
 export { MAX_HLS_PLAYLIST_BYTES, selectHlsVariant, validateHlsPlaylist } from './hls.js';
 export { detectMpegAudioLayer, inspectAlignedMpegAudioFrame, Mp2Decoder } from './mp2.js';
+export { SoundJoiner } from './sound-joiner.js';
 export {
   activeCuesAt,
   loadSubtitleCues,

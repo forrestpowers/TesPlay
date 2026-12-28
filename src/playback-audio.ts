@@ -10,4 +10,5 @@ export function getPlaybackAudio() {
 export function beginPlaybackGesture() {
   try { const audio=getPlaybackAudio(); if(audio && audio.state!=='running')void audio.resume().catch(()=>{}); } catch { /* The player offers a sound button when this browser needs another gesture. */ }
 }
-export function closePlaybackAudio() {const previous=context;context=undefined;void previous?.close().catch(()=>{});}
+// Closed at once, the sound would be cut off in the middle of a wave, which pops. The player lets it fade first.
+export function closePlaybackAudio() {const previous=context;context=undefined;if(previous)setTimeout(()=>void previous.close().catch(()=>{}),150);}
