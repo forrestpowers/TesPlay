@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Less empty space at the top on a phone. The bar with the name is slimmer, headings share a line with their buttons, and Movies, Series and Live TV begin with their title and the search, followed by one row of categories to swipe through. In a test at the size of an iPhone the first films stood at 241 instead of 460 points from the top.
+- The circle in the bar at the bottom marks the right page again when buttons such as Movies or Security appear a moment after the page has opened.
 - Easier on an iPhone's battery. Safari converted every picture of a video with the processor before it was drawn; the player now hands it to the graphics chip as it is. In a test with Safari's engine on a Mac, 1080p video took between a third and a fifth of the energy, with every picture shown, and the page held 50 to 90 MB less memory. The glass bars use Safari's own blur there, so scrolling takes less as well. Nothing changes in the car or on other devices.
 - YouTube videos play in VP9 or AV1 where this device decodes them well, which usually takes less data than H.264 for the same picture. When a format does not play, or the screen is too slow for it, the video goes on in H.264 from the same place, and later videos start in H.264. The player's picture quality menu has a Format choice next to the resolution. Live broadcasts stay in H.264.
 - No more faint popping in IPTV channels, films and cameras. When the screen's sound runs at 44.1 kHz and the channel's at 48 kHz, as most do, there was a click about ten times a second. Sound also begins and ends softly now when you start, change or leave something.

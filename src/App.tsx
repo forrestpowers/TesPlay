@@ -50,6 +50,7 @@ import "./live-indicator.css";
 import "./navigation/glass.css";
 import "./remote.css";
 import "./remote-layout.css";
+import "./phone.css";
 import { isTeslaRearScreen } from "./rear-screen";
 import { isPhoneBrowser } from './phone-device';
 import Navigation from './Navigation';

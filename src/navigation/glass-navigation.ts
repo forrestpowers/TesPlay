@@ -27,7 +27,8 @@ class GlassNavigation {
     this.optics = isIPhone(navigator.userAgent) ? null : new GlassOptics(root, this.lens);
     this.resize = new ResizeObserver(() => this.sync()); this.resize.observe(root);
     this.mutation = new MutationObserver(() => this.sync());
-    this.mutation.observe(root, { subtree: true, attributes: true, attributeFilter: ['data-glass-current', 'data-expanded', 'inert', 'aria-current', 'aria-expanded', 'aria-pressed'] });
+    // Buttons that come or go (Movies and Security appear once their lists have loaded) move the others.
+    this.mutation.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-glass-current', 'data-expanded', 'inert', 'aria-current', 'aria-expanded', 'aria-pressed'] });
     root.addEventListener('pointerdown', this.down);
     root.addEventListener('pointermove', this.move);
     root.addEventListener('pointerup', this.up);
