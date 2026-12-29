@@ -264,13 +264,30 @@ export function videoQualities(videos) {
   }
   return [...byHeight].sort((a, b) => b[0] - a[0]).map(([height, rate]) => ({ height, fps: rate > 31 ? 60 : 30 }));
 }
-const describe = video => ({ height: video.height || null, fps: fps(video) > 31 ? 60 : 30 });
+/**
+ * What a track's picture is in: H.264, or VP9 or AV1 in 8-bit standard colour. Null for anything
+ * else; the HDR tracks are 10-bit, and a canvas would show them washed out.
+ */
+export function videoCodec(format) {
+  const mime = format.mime_type || format.mimeType || '';
+  return /avc1/i.test(mime) ? 'h264' : /codecs="?(?:vp9|vp09\.00\.\d\d\.08[.\d]*)"?(?:$|[;,\s])/i.test(mime) ? 'vp9' : /codecs="?av01\.0\.\d\d[MH]\.08\b/i.test(mime) ? 'av1' : null;
+}
+/** The formats besides H.264 that a screen asks for with `codecs=`, the one it likes best first. */
+export function youtubeCodecs(value) {
+  return [...new Set(String(value ?? '').split(','))].filter(codec => codec === 'vp9' || codec === 'av1');
+}
+const describe = video => ({ height: video.height || null, fps: fps(video) > 31 ? 60 : 30, codec: videoCodec(video) || 'h264' });
 
-/** Choose a progressive H.264 video stream (see pickVideo) plus an AAC audio stream. */
-export function chooseStreams(streamingData, { maxHeight = 1080, height } = {}) {
+/**
+ * Choose a progressive video stream plus an AAC audio stream. The size is chosen among the H.264
+ * tracks (see pickVideo), so that every video can go on in H.264. `codecs` lists what else this
+ * screen plays well: the first of those with the same size and frame rate takes its place.
+ */
+export function chooseStreams(streamingData, { maxHeight = 1080, height, codecs = [] } = {}) {
   const formats = [...(streamingData?.adaptive_formats || []), ...(streamingData?.formats || [])].filter(f => f && typeof f.mime_type === 'string' && !f.drm_families?.length && !f.is_type_otf);
-  const h264 = formats.filter(f => f.has_video && !f.has_audio && /avc1/i.test(f.mime_type) && (f.url || f.signature_cipher || f.cipher));
-  const video = pickVideo(h264, { maxHeight, height });
+  const videos = formats.filter(f => f.has_video && !f.has_audio && (f.url || f.signature_cipher || f.cipher));
+  const h264 = videos.filter(f => videoCodec(f) === 'h264'), size = pickVideo(h264, { maxHeight, height });
+  const video = size && (codecs.map(codec => videos.find(f => videoCodec(f) === codec && f.height === size.height && fps(f) > 31 === fps(size) > 31)).find(Boolean) || size);
   // Videos with dubs carry several AAC tracks; the original language comes first, then the
   // track YouTube marks default, never auto-dubbed, described or DRC variants.
   const audios = formats.filter(f => f.has_audio && !f.has_video && /mp4a/i.test(f.mime_type) && (f.url || f.signature_cipher || f.cipher) && !f.is_descriptive && !f.is_auto_dubbed && (f.audio_channels || 2) <= 2)
@@ -879,35 +896,39 @@ export function createInnertubeService({
     const session = await liveSession({ video: first.video, audio: first.audio, targetDurationSec: chosen.video.target_duration_sec || 5, refresh, log });
     return { session, picture: describe(chosen.video), qualities: chosen.qualities };
   }
-  /** Direct H.264 + AAC stream URLs for TesPlayer's dual-input path, or null when InnerTube cannot supply them. */
-  const resolvedKey = (c, videoId, height) => `${c?.id || ''}:${videoId}:${height || 'auto'}`;
+  /** Direct video + AAC stream URLs for TesPlayer's dual-input path, or null when InnerTube cannot supply them. */
+  const resolvedKey = (c, videoId, height, codecs) => `${c?.id || ''}:${videoId}:${height || 'auto'}:${codecs.join()}`;
   /** Reopening or resuming a video reuses its stream URLs instead of asking YouTube again. */
-  function remember(c, videoId, height, result) {
+  function remember(c, videoId, height, codecs, result) {
     const expire = Number(new URL(result.video.url).searchParams.get('expire')) * 1000;
     // Stop handing a URL out well before googlevideo stops honouring it.
     const expires = Math.min(now() + resolvedLifetime, Number.isFinite(expire) && expire > 0 ? expire - 20 * 60000 : Infinity);
     if (expires <= now()) return;
     for (const [key, entry] of resolved) if (entry.expires <= now()) resolved.delete(key);
     if (resolved.size >= 200) resolved.delete(resolved.keys().next().value);
-    resolved.set(resolvedKey(c, videoId, height), { result, expires });
+    resolved.set(resolvedKey(c, videoId, height, codecs), { result, expires });
   }
   /** Drop remembered URLs that googlevideo has started refusing. */
-  function forget(c, videoId) { const prefix = resolvedKey(c, videoId, '').slice(0, -'auto'.length); for (const key of [...resolved.keys()]) if (key.startsWith(prefix)) resolved.delete(key); }
+  function forget(c, videoId) { const prefix = `${c?.id || ''}:${videoId}:`; for (const key of [...resolved.keys()]) if (key.startsWith(prefix)) resolved.delete(key); }
   /** Prepare the player-role client ahead of the first play (it fetches YouTube's player script). */
   function warm(req, c) {
     if (c && innertubeSignedIn(c)) signedClient(req, c, 'player').catch(() => {});
   }
-  /** Stream addresses for a video; `height` asks for one picture size (see pickVideo), otherwise automatic. */
-  async function resolve(req, c, videoId, signal, { height } = {}) {
+  /**
+   * Stream addresses for a video; `height` asks for one picture size (see pickVideo), otherwise
+   * automatic, and `codecs` for other formats than H.264 (see chooseStreams). Live broadcasts and
+   * SABR sessions stay in H.264: what relays them reads that only.
+   */
+  async function resolve(req, c, videoId, signal, { height, codecs = [] } = {}) {
     if (!VIDEO_ID.test(String(videoId))) throw providerError('Enter a valid YouTube video ID.', 400);
     height = youtubeHeight(height);
-    const known = resolved.get(resolvedKey(c, videoId, height));
+    const known = resolved.get(resolvedKey(c, videoId, height, codecs));
     if (known && known.expires > now()) return known.result;
-    const result = await resolveFresh(req, c, videoId, signal, height);
-    if (result?.video?.url && !result.isLive && result.via !== 'innertube-tv-sabr') remember(c, videoId, height, result);
+    const result = await resolveFresh(req, c, videoId, signal, height, codecs);
+    if (result?.video?.url && !result.isLive && result.via !== 'innertube-tv-sabr') remember(c, videoId, height, codecs, result);
     return result;
   }
-  async function resolveFresh(req, c, videoId, signal, height) {
+  async function resolveFresh(req, c, videoId, signal, height, codecs) {
     let sabrCandidate = null;
     const attempts = [];
     if (c && innertubeSignedIn(c)) {
@@ -940,7 +961,7 @@ export function createInnertubeService({
         }
         if (info.basic_info?.is_live || info.basic_info?.is_upcoming) return { isLive: true, info: info.basic_info };
         if (status && status !== 'OK') { lastReason = `${attempt.client}: ${status} ${info.playability_status?.reason || ''}`.trim(); continue; }
-        const chosen = chooseStreams(info.streaming_data, { maxHeight, height });
+        const chosen = chooseStreams(info.streaming_data, { maxHeight, height, codecs });
         if (!chosen) {
           if (attempt.via === 'innertube-tv-sabr' && info.streaming_data?.server_abr_streaming_url) {
             sabrCandidate = { yt, info };
@@ -957,7 +978,7 @@ export function createInnertubeService({
         // Without a proof-of-origin token anonymous clients get URLs that only serve the first
         // megabyte, so read a slice from the middle of each file before handing them out. The
         // signed-in TV client's URLs serve any range; checking them only delays the first frame.
-        const usable = attempt.client === 'TV' || (await Promise.all([video, audio].map(stream => probe(stream.url, chosen.video === stream ? chosen.video.content_length : chosen.audio.content_length)))).every(Boolean);
+        const usable = attempt.client === 'TV' || (await Promise.all([[video, chosen.video], [audio, chosen.audio]].map(([stream, format]) => probe(stream.url, format.content_length)))).every(Boolean);
         if (!usable) { lastReason = `${attempt.client}: videoplayback refused a mid-file range (proof-of-origin token required)`; continue; }
         return { video, audio, isLive: false, via: attempt.via, title: text(info.basic_info?.title), picture: describe(chosen.video), qualities: chosen.qualities, subtitles: subtitlesOf(yt, info, videoId) };
       } catch (error) {

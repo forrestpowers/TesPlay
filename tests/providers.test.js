@@ -714,12 +714,12 @@ test("YouTube playback resolves through InnerTube first and keeps yt-dlp as the 
 });
 
 test("a YouTube size chosen in the player reaches InnerTube and yt-dlp, and the answer lists the sizes on offer", async (t) => {
-  const asked = [];
+  const asked = [], codecs = [];
   const qualities = [{ height: 1080, fps: 60 }, { height: 720, fps: 30 }];
   const innertube = {
     mode: (c) => c.config.authMode === 'innertube',
     resolve: async (_req, _c, id, _signal, options) => {
-      asked.push(['innertube', id, options?.height]);
+      asked.push(['innertube', id, options?.height]); codecs.push(options?.codecs);
       if (id === 'zzzzzzzzzzz') return null;
       return { via: 'innertube-tv', isLive: false, picture: { height: options?.height || 720, fps: options?.height === 1080 ? 60 : 30 }, qualities,
         video: { url: 'https://rr1---sn-test.googlevideo.com/videoplayback?itag=299', headers: {} }, audio: { url: 'https://rr1---sn-test.googlevideo.com/videoplayback?itag=140', headers: {} } };
@@ -730,7 +730,7 @@ test("a YouTube size chosen in the player reaches InnerTube and yt-dlp, and the 
     return { video: { url: 'https://test.googlevideo.com/v.mp4', headers: {} }, audio: null, isLive: false };
   } });
   const id = f.add('youtube', { authMode: 'innertube', tvRefreshToken: 'rt' });
-  const chosen = await (await f.request(`/api/playback?connectionId=${id}&itemId=abcdefghijk&height=1080`)).json();
+  const chosen = await (await f.request(`/api/playback?connectionId=${id}&itemId=abcdefghijk&height=1080&codecs=av1,vp9,hevc`)).json();
   assert.deepEqual(chosen.youtubeQualities, qualities);
   assert.equal(chosen.youtubeHeight, 1080);
   assert.deepEqual(chosen.youtubePicture, { height: 1080, fps: 60 });
@@ -741,6 +741,7 @@ test("a YouTube size chosen in the player reaches InnerTube and yt-dlp, and the 
   assert.equal(fallback.youtubeHeight, 480);
   assert.ok(fallback.youtubeQualities.every((size) => size.upTo), 'yt-dlp cannot list sizes, so the choices are ceilings');
   assert.deepEqual(asked, [['innertube', 'abcdefghijk', 1080], ['innertube', 'abcdefghijk', undefined], ['innertube', 'zzzzzzzzzzz', 480], ['yt-dlp', 'zzzzzzzzzzz', 480]]);
+  assert.deepEqual(codecs, [['av1', 'vp9'], [], []], 'and so do the formats this screen plays');
 });
 
 test('TMDB pictures are asked for at the size they are shown; other addresses are left alone',()=>{

@@ -73,6 +73,15 @@ test('heavy frame dropping calls for a lighter stream; light dropping does not',
   assert.deepEqual(run(createPlaybackHealth(), { until: 30_000, frames: at => ({ rendered: at / 1000 * 28, dropped: at / 1000 * 2 }) }), []);
 });
 
+test('it tells pictures dropped on this screen from a connection that is too slow', () => {
+  const dropped = createPlaybackHealth();
+  assert.equal(dropped.dropping, false);
+  run(dropped, { until: 30_000, frames: at => ({ rendered: at / 1000 * 20, dropped: at / 1000 * 10 }) });
+  assert.equal(dropped.dropping, true);
+  const stalled = createPlaybackHealth(), verdicts = run(stalled, { until: 60_000, moving: at => at < 10_000 });
+  assert.deepEqual(verdicts.map(v => v[1]), ['step-down']); assert.equal(stalled.dropping, false);
+});
+
 test('a long calm stretch allows a step back up, and each stream gives one verdict', () => {
   const calm = run(createPlaybackHealth(), { until: 400_000 });
   assert.deepEqual(calm.map(v => v[1]), ['step-up']);
@@ -119,7 +128,7 @@ test('a size the player reduced on its own is used on Auto only, and reported as
   globalThis.location = { origin: 'https://tesplay.test', href: 'https://tesplay.test/' };
   globalThis.fetch = async (input) => { requests.push(String(input)); const h = new URL(String(input), 'https://tesplay.test').searchParams.get('height'); return Response.json({ url: '/api/media/x', type: 'video', provider: 'youtube', youtubePicture: { height: Number(h || 720), fps: 30 }, ...(h ? { youtubeHeight: Number(h) } : {}) }); };
   t.after(() => { for (const [k, v] of Object.entries(old)) if (v === undefined) delete globalThis[k]; else globalThis[k] = v; });
-  const selection = await import(moduleUrl('../src/playback-selection.ts', { './live-start': moduleUrl('../src/live-start.ts', { './api': moduleUrl('../src/api.ts') }), './api': moduleUrl('../src/api.ts'), './player-preferences': moduleUrl('../src/player-preferences.ts'), mediabunny: import.meta.resolve('mediabunny') }));
+  const selection = await import(moduleUrl('../src/playback-selection.ts', { './youtube-formats': moduleUrl('../src/youtube-formats.ts'), './live-start': moduleUrl('../src/live-start.ts', { './api': moduleUrl('../src/api.ts') }), './api': moduleUrl('../src/api.ts'), './player-preferences': moduleUrl('../src/player-preferences.ts'), mediabunny: import.meta.resolve('mediabunny') }));
   const video = { id: 'abcdefghijk', type: 'video', connectionId: 'yt', providerType: 'youtube' };
   const defaults = { audioLanguage: null, subtitleLanguage: null, subtitlesEnabled: false, qualityId: 'auto' };
   const auto = await selection.resolvePlayback(video, {}, new AbortController().signal, defaults);

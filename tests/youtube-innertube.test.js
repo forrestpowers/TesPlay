@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
 import {
-  createInnertubeService, registerInnertubeRoutes, videoItem, channelItem, playlistItem, chooseStreams, pickVideo, videoQualities, youtubeHeight, audioRank, relativeDate, clockDuration, rawTvPage, TV_SCOPES, TV_PLAYER_CLIENT, SIGN_IN_REQUIRED,
+  createInnertubeService, registerInnertubeRoutes, videoItem, channelItem, playlistItem, chooseStreams, pickVideo, videoCodec, videoQualities, youtubeCodecs, youtubeHeight, audioRank, relativeDate, clockDuration, rawTvPage, TV_SCOPES, TV_PLAYER_CLIENT, SIGN_IN_REQUIRED,
 } from '../server/youtube-innertube.js';
 import { channelPage, lockup as webVideo } from './fixtures/fake-youtube.js';
 
@@ -142,10 +142,10 @@ test('each YouTube size resolves and is remembered on its own', async () => {
   const f = fixture({ config: { tvAccessToken: 'at', tvRefreshToken: 'rt', tvExpiresAt: NOW + 3600000 }, info: () => ({ playability_status: { status: 'OK' }, basic_info: { title: 'Speedrun', is_live: false }, streaming_data: sizes() }) });
   const c = f.connections.get('c1');
   const auto = await f.service.resolve(f.req, c, 'aqz-KE-bpKQ');
-  assert.deepEqual(auto.picture, { height: 480, fps: 30 });
+  assert.deepEqual(auto.picture, { height: 480, fps: 30, codec: 'h264' });
   assert.equal(auto.qualities.length, 4);
   const tall = await f.service.resolve(f.req, c, 'aqz-KE-bpKQ', undefined, { height: 1080 });
-  assert.deepEqual(tall.picture, { height: 1080, fps: 60 });
+  assert.deepEqual(tall.picture, { height: 1080, fps: 60, codec: 'h264' });
   assert.equal(tall.video.url, 'https://rr1---sn-test.googlevideo.com/videoplayback?itag=299&n=ok');
   assert.equal(await f.service.resolve(f.req, c, 'aqz-KE-bpKQ', undefined, { height: 1080 }), tall, 'reopening at the same size reuses its URLs');
   assert.equal(await f.service.resolve(f.req, c, 'aqz-KE-bpKQ'), auto);
@@ -153,6 +153,34 @@ test('each YouTube size resolves and is remembered on its own', async () => {
   f.service.forget(c, 'aqz-KE-bpKQ');
   await f.service.resolve(f.req, c, 'aqz-KE-bpKQ', undefined, { height: 1080 });
   assert.equal(f.created[0].calls.length, 3, 'forgetting a video drops every size of it');
+});
+
+test('VP9 or AV1 takes the place of H.264 at the same size and frame rate, for a screen that asks for it', () => {
+  const data = sizes(), pick = (codecs, more = {}) => chooseStreams(data, { codecs, ...more }).video.itag;
+  data.adaptive_formats.push(
+    format(244, 'video/webm; codecs="vp9"', { height: 480, fps: 30 }), format(333, 'video/webm; codecs="vp9.2"', { height: 480, fps: 60 }),
+    format(397, 'video/mp4; codecs="av01.0.04M.08"', { height: 480, fps: 30 }), format(334, 'video/webm; codecs="vp9.2"', { height: 720, fps: 60 }),
+    format(698, 'video/mp4; codecs="av01.0.08M.10.0.110.09.16.09.0"', { height: 720, fps: 60 }), format(243, 'video/webm; codecs="vp9"', { height: 360, fps: 60 }));
+  assert.equal(pick([]), 135); assert.equal(pick(['vp9']), 244); assert.equal(pick(['av1', 'vp9']), 397, 'the first one asked for');
+  assert.equal(pick(['av1', 'vp9'], { height: 1080 }), 303, 'the next one where a size lacks it');
+  assert.equal(pick(['vp9', 'av1'], { height: 720 }), 298, 'HDR tracks are left alone');
+  assert.equal(pick(['vp9'], { height: 360 }), 134, 'never 60 fps in place of 30');
+  const chosen = chooseStreams(data, { codecs: ['vp9'] });
+  assert.equal(chosen.audio.itag, 140); assert.deepEqual(chosen.qualities, chooseStreams(data).qualities, 'the sizes on offer stay the same');
+  assert.equal(chooseStreams({ adaptive_formats: data.adaptive_formats.filter(f => !/avc1/.test(f.mime_type)) }, { codecs: ['vp9'] }), null, 'there has to be an H.264 to go back to');
+  assert.deepEqual(['h264', 'vp9', 'av1', null, 'vp9'], ['video/mp4; codecs="avc1.4d401f"', 'video/webm; codecs="vp09.00.31.08"', 'video/mp4; codecs="av01.0.05M.08"', 'video/webm; codecs="vp09.02.31.10"', 'video/webm; codecs=vp9'].map(mime_type => videoCodec({ mime_type })));
+  assert.deepEqual(youtubeCodecs('av1,vp9,vp9,hevc,h264'), ['av1', 'vp9']); assert.deepEqual(youtubeCodecs(undefined), []); assert.deepEqual(youtubeCodecs(['vp9', 'av1']), ['vp9', 'av1']);
+});
+
+test('each YouTube format is remembered on its own, and says which it is', async () => {
+  const f = fixture({ config: { tvAccessToken: 'at', tvRefreshToken: 'rt', tvExpiresAt: NOW + 3600000 }, info: () => ({ playability_status: { status: 'OK' }, basic_info: { title: 'Speedrun', is_live: false }, streaming_data: sizes() }) });
+  const c = f.connections.get('c1'), ask = codecs => f.service.resolve(f.req, c, 'aqz-KE-bpKQ', undefined, { height: 1080, ...(codecs ? { codecs } : {}) });
+  const vp9 = await ask(['vp9']);
+  assert.deepEqual(vp9.picture, { height: 1080, fps: 60, codec: 'vp9' }); assert.equal(vp9.video.itag, 303);
+  assert.equal((await ask()).video.itag, 299, 'a screen that goes back to H.264 gets H.264');
+  assert.equal(await ask(['vp9']), vp9); assert.equal(f.created[0].calls.length, 2);
+  f.service.forget(c, 'aqz-KE-bpKQ'); await ask(['vp9']);
+  assert.equal(f.created[0].calls.length, 3, 'forgetting a video drops every format of it');
 });
 
 function fixture({ config = {}, info, fetchResponses = [], probe = async () => true, visitors = ['visitor-1', 'visitor-2'], potProviderUrl = '', sabr = null, sabrMode = 'auto', liveSession } = {}) {

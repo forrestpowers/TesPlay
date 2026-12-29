@@ -44,12 +44,14 @@ export function createPlaybackHealth(options: Partial<HealthOptions> = {}) {
   let stalls: number[] = [];
   let window: { at: number; playedMs: number; rendered: number; dropped: number } | null = null;
   let calmSince: number | null = null;
-  let verdictGiven = false;
+  let verdictGiven = false, dropping = false;
   const open = (sample: HealthSample) => { window = { at: sample.at, playedMs: 0, rendered: sample.renderedFrames, dropped: sample.droppedFrames }; };
   /** Whether this stall is one too many. */
   const stalled = (at: number) => { stalls = [...stalls.filter(earlier => at - earlier < o.stallWindowMs), at]; return stalls.length >= o.stalls; };
   const reset = () => { playingSince = null; movingSince = null; stallCounted = false; longReported = false; window = null; calmSince = null; };
   return {
+    /** Whether the verdict was for dropped pictures: the screen cannot keep up, whatever the connection does. */
+    get dropping() { return dropping; },
     observe(sample: HealthSample): HealthVerdict {
       // One verdict per stream: the player reloads with another stream and a new monitor.
       if (verdictGiven) return null;
@@ -85,7 +87,7 @@ export function createPlaybackHealth(options: Partial<HealthOptions> = {}) {
           calmSince = null;
           if (!stalls.some(stall => stall > at) && stalled(sample.at)) return verdict('step-down');
         }
-        if (warm && rendered + dropped >= o.dropMinFrames && dropped / (rendered + dropped) >= o.dropRatio) return verdict('step-down');
+        if (warm && rendered + dropped >= o.dropMinFrames && dropped / (rendered + dropped) >= o.dropRatio) { dropping = true; return verdict('step-down'); }
         if (dropped / Math.max(1, rendered + dropped) >= o.dropRatio / 2) calmSince = sample.at;
       }
       calmSince ??= sample.at;

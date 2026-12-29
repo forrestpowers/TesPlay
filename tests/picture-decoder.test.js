@@ -108,3 +108,15 @@ test('a title that was left does not open another decoder', async () => {
   await turn();
   assert.equal(made.length, 1); assert.deepEqual(errors, []); assert.equal(decoder.state, 'closed');
 });
+
+test('it says when decoding has stopped, until a picture comes again', async () => {
+  const { open } = machine({ device: 0, browser: 1 }), decoders = pictureDecoders(open), first = viewer(decoders);
+  first.decoder.configure(CONFIG);
+  first.decoder.decode({ timestamp: 0 }); await turn(); await turn();
+  assert.deepEqual(first.seen, ['0 browser']); assert.equal(decoders.failed, false, 'the other decoder shows it');
+  first.decoder.decode({ timestamp: 40 }); await turn(); await turn();
+  assert.equal(first.errors.length, 1); assert.equal(decoders.failed, true);
+  const next = viewer(decoders);
+  next.decoder.configure(CONFIG); next.decoder.decode({ timestamp: 40 }); await turn();
+  assert.deepEqual(next.seen, ['40 browser']); assert.equal(decoders.failed, false);
+});

@@ -14,11 +14,14 @@ const inBrowser = (config: VideoDecoderConfig): VideoDecoderConfig => ({ ...conf
 
 /** Makes the decoders of one title: the engine asks for a new one after every jump. */
 export function pictureDecoders(open: (init: VideoDecoderInit) => VideoDecoderLike = init => new VideoDecoder(init)) {
-  let refused = false;
+  let refused = false, failed = false;
   return {
     /** Whether the device's decoder refused this title and the browser's own shows it. */
     get software() { return refused; },
-    create(init: VideoDecoderInit): VideoDecoderLike {
+    /** Whether decoding stopped with an error, and no picture has come since. */
+    get failed() { return failed; },
+    create(asked: VideoDecoderInit): VideoDecoderLike {
+      const init: VideoDecoderInit = { output: frame => { failed = false; asked.output(frame); }, error: error => { failed = true; asked.error(error); } };
       let config: VideoDecoderConfig, reason: DOMException | undefined;
       /** What was handed over so far; null once a picture came back, or when there is no other decoder left. */
       let given: EncodedVideoChunk[] | null = refused ? null : [];
@@ -47,12 +50,12 @@ export function pictureDecoders(open: (init: VideoDecoderInit) => VideoDecoderLi
         decode(chunk) { given?.push(chunk); return decoder.decode(chunk); },
         async flush() {
           for (;;) {
-            const asked = decoder;
-            try { return await asked.flush(); }
+            const flushing = decoder;
+            try { return await flushing.flush(); }
             catch (error) {
               // Refused before the end of a short stream: the other one takes over in this same moment.
               await new Promise(resolve => setTimeout(resolve));
-              if (asked === decoder) throw error;
+              if (flushing === decoder) throw error;
             }
           }
         },

@@ -1,4 +1,5 @@
 import type { LiveStart } from "./live-start";
+import type { YouTubeFormat } from "./youtube-formats";
 export type MediaItem = {
   id: string;
   connectionId?: string;
@@ -119,8 +120,8 @@ export type Playback = {
   youtubeHeight?: number;
   /** YouTube on Auto: the smaller size the player switched to after stalls. */
   youtubeAutoHeight?: number;
-  /** YouTube: the size and frame rate playing. */
-  youtubePicture?: { height: number | null; fps: number };
+  /** YouTube: the size, frame rate and format playing. */
+  youtubePicture?: { height: number | null; fps: number; codec?: YouTubeFormat };
 };
 export type YouTubeQuality = { height: number; fps: number; upTo?: boolean };
 export const itemKey = (item: MediaItem) =>

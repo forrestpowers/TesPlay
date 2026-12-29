@@ -2,7 +2,7 @@ import { plainText, mediaDate } from "./text.js";
 import { createYouTubeResolver, validateYouTubeId } from "./youtube.js";
 import { createSponsorBlock } from "./sponsorblock.js";
 import { readSubtitles } from "./youtube-subtitles.js";
-import { createInnertubeService, registerInnertubeRoutes, youtubeHeight, YOUTUBE_HEIGHTS } from "./youtube-innertube.js";
+import { createInnertubeService, registerInnertubeRoutes, youtubeCodecs, youtubeHeight, YOUTUBE_HEIGHTS } from "./youtube-innertube.js";
 import { createSabrBridge } from "./youtube-sabr.js";
 import { createProviderCache, pacer, plausible } from "./provider-cache.js";
 import { createCatalogRefresh } from "./catalog-refresh.js";
@@ -608,6 +608,8 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
     req.res.once("close", () => { if (!req.res.writableEnded) controller.abort(); });
     // A picture size chosen in the player, straight from YouTube; absent means automatic.
     const height = youtubeHeight(req.query.height);
+    // What this screen's browser plays well besides H.264 (see src/youtube-formats.ts).
+    const codecs = youtubeCodecs(req.query.codecs);
     // The sizes offered for the player's choice, and the one playing.
     const sizes = (found) => ({
       youtubeQualities: found?.qualities?.length ? found.qualities : YOUTUBE_HEIGHTS.filter((h) => h >= 360).map((h) => ({ height: h, fps: 30, upTo: true })),
@@ -615,7 +617,7 @@ export function registerProviderRoutes(app, ctx, dependencies = {}) {
       ...(found?.picture?.height ? { youtubePicture: found.picture } : {}),
     });
     // InnerTube first (signed-in TV client, then anonymous iOS); yt-dlp remains the fallback and the live path.
-    let resolved = innertube ? await innertube.resolve(req, c, videoId, controller.signal, { height }).catch(error => { if (error?.status === 400) throw error; return null; }) : null;
+    let resolved = innertube ? await innertube.resolve(req, c, videoId, controller.signal, { height, codecs }).catch(error => { if (error?.status === 400) throw error; return null; }) : null;
     if (resolved?.live) {
       // A live broadcast relayed segment by segment: two growing fragmented-MP4 tracks.
       const track = (name) => media.register(req, c, { kind: "video", live: { session: resolved.live, track: name }, contentType: name === "audio" ? "audio/mp4" : "video/mp4" });

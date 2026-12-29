@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import PlaybackStats from './PlaybackStats';
 import { carModeChannel, carModeChosenByViewer, HALF_FRAME_RATE_KEY, needsCarMode, PLAYBACK_STATS_KEY, readDevicePreference, writeCarModeOverride, writeDevicePreference, type CarModeHeight } from './device-preferences';
 import { readYouTubeHeight, writeYouTubeAutoHeight, writeYouTubeHeight, youtubeAutoDefault } from './playback-selection';
+import { FORMAT_NAMES, readYouTubeFormat, refuseYouTubeFormat, writeYouTubeFormat, youtubeFormats, type YouTubeFormat } from './youtube-formats';
 import { playerViewChanged } from './player-view';
 import { createPlaybackHealth, cutOff, largerSize, smallerSize, type HealthVerdict } from './playback-health';
 import { conversionEnd, mayFollow } from './conversion-end';
@@ -108,6 +109,18 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
   // later videos, and this one reopens at the same place (a live broadcast at its live edge).
   const youtubeSizes = playback.provider === 'youtube' ? playback.youtubeQualities || [] : [];
   const chooseYouTubeHeight = (height: number | null) => { if (height === (playback.youtubeHeight ?? null) && !(height === null && playback.youtubeAutoHeight)) return; writeYouTubeAutoHeight(null); writeYouTubeHeight(height); setQualityMenu(false); freshRetry.current(); };
+  // What YouTube sends the picture in: H.264, or what else this browser decodes (see youtube-formats.ts).
+  const youtubeFormat = playback.provider === 'youtube' && !playback.isLive ? playback.youtubePicture?.codec : undefined;
+  const [formats, setFormats] = useState<YouTubeFormat[]>([]);
+  useEffect(() => { if (!youtubeFormat) return; let current = true; void youtubeFormats().then(({ plays }) => { if (current) setFormats(plays); }); return () => { current = false; }; }, [youtubeFormat]);
+  const chooseYouTubeFormat = (format: YouTubeFormat | null) => { if (format && format === readYouTubeFormat() && format === youtubeFormat) return; writeYouTubeFormat(format); setQualityMenu(false); freshRetry.current(); };
+  /** A video that does not play well in VP9 or AV1 goes on in H.264 where it is, and so do the next ones. */
+  const withoutFormat = (why: string) => {
+    if (!youtubeFormat || youtubeFormat === 'h264') return false;
+    refuseYouTubeFormat(youtubeFormat);
+    reopen(`Switched to H.264: ${why} ${FORMAT_NAMES[youtubeFormat]}`);
+    return true;
+  };
   // The engine takes the frame rate when it is made, and a media link belongs to one engine: this title opens again as well.
   const chooseHalfFrameRate = () => { const value = !halfFrameRate; writeDevicePreference(HALF_FRAME_RATE_KEY, value); setHalfFrameRate(value); setSettings(false); if (isLive) freshRetry.current(); else vodSeek.current?.(range(now()).position); };
   // A stream that keeps stalling or dropping frames moves to a lighter one on its own: a smaller
@@ -116,10 +129,12 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
   useEffect(() => { if (!notice || notice.until === Infinity) return; const timer = setTimeout(() => setNotice(null), Math.max(1000, notice.until - Date.now())); return () => clearTimeout(timer); }, [notice]);
   /** Opens this title again, a film at `seconds`, and says there why. */
   const reopen = (text: string, seconds?: number) => { adaptNotice = { item: itemKey(item), text, until: Date.now() + 6000 }; if (seconds === undefined) freshRetry.current(true); else vodSeek.current?.(seconds, true); };
-  const adapt = useRef<(verdict: HealthVerdict) => void>(() => undefined);
-  adapt.current = (verdict) => {
+  const adapt = useRef<(verdict: HealthVerdict, dropping: boolean) => void>(() => undefined);
+  adapt.current = (verdict, dropping) => {
     if (!verdict) return;
     if (playback.provider === 'youtube') {
+      // Pictures dropped for want of time: the format is the first thing to change, at the same size.
+      if (verdict === 'step-down' && dropping && !readYouTubeFormat() && withoutFormat('this screen was too slow for')) return;
       if (readYouTubeHeight() !== null || !youtubeSizes.length) return;
       const current = playback.youtubePicture?.height ?? null;
       if (verdict === 'step-down') {
@@ -274,6 +289,7 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
     const said = recentMediaError(), told = said?.taken || ['DEMUX_FAILED','NETWORK_TIMEOUT','NETWORK_FAILED','RECOVERY_EXHAUSTED'].includes(typed?.code || '') ? said : null;
     const text = told ? `${told.message.replace(/\.?$/, '.')}${told.taken ? '' : playback.compatibility === 'video' ? ' Try again, or play the native stream.' : ' Reopen this title or try another stream.'}`
       : reason instanceof TesPlaySourceError ? reason.message : unavailable ? 'This browser does not support TesPlayer canvas playback. Use an updated browser with WebCodecs enabled.' : unsupported && ['RECOVERY_EXHAUSTED','DEMUX_FAILED','DECODE_FAILED'].includes(typed?.code || '') ? `${unsupported} Try another ${item.type === 'live' ? 'channel' : 'title'}.` : typed?.code ? `Playback could not continue (${typed.code}${reason instanceof Error && reason.message ? `: ${reason.message}` : ''}). Reopen this title or try another stream.` : 'This source could not play. Check its connection and browser codec support, then try again.';
+    if (!told && (typed?.code === 'DECODE_FAILED' || pictures.current?.failed) && withoutFormat('this browser could not play')) return;
     // The connection broke in the first moments of a channel: what came of it cannot be continued, and the page opens it again.
     const broke = reason instanceof TesPlaySourceError ? reason.broke : !said && !unsupported && typed?.code === 'DEMUX_FAILED' && !latest.current?.diagnostics.renderedFrames;
     if (reportError.current(text, told?.taken, broke)) return;
@@ -341,6 +357,7 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
     const cannotShow = (kind: string, seconds = asked) => {
       const { item } = options.current, channel = carModeChannel(item), none = kind === NO_BEGINNING;
       if (controller.signal.aborted) return true;
+      if (!none && withoutFormat('this browser cannot play')) return true;
       if (item.type !== 'live' && !recorded) return none && cannotBeginHere(seconds);
       if (playback.carMode && !carModeHeight && !carModeChosenByViewer(channel)) {
         needsCarMode(channel);
@@ -452,7 +469,7 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
       setStarved(performance.now() - still.at >= STARVED_MS);
       const gap = cutOff({ at: performance.now(), began, arrivedAt: arrival.at, movedAt: still.at });
       const verdict = health.observe({ at: performance.now(), phase: gap ? 'waiting' : state.phase, positionSeconds: state.positionSeconds, renderedFrames: state.diagnostics.renderedFrames, droppedFrames: state.diagnostics.droppedFrames });
-      if (verdict) adapt.current(verdict);
+      if (verdict) adapt.current(verdict, health.dropping);
     }, 500);
     // A page that is closed for good lets go of its stream: a conversion would wait for it to come back.
     const beforeLeaving = (event: PageTransitionEvent) => { save(false,true); if (!event.persisted) controller.abort(); };
@@ -606,6 +623,7 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
       {qualityMenu&&<div className="tesplayer-settings" role="dialog" aria-label="Picture quality">
           <div className="player-settings-heading"><strong>Picture quality</strong><button className="text-button" aria-label="Close picture quality" onClick={()=>setQualityMenu(false)}>Close</button></div>
           {youtubeSizes.length>0 && <div className="player-setting-row" title="Sizes YouTube offers for this video. Taller looks sharper and uses more data; 60 fps sizes take more work to show."><span>Resolution</span><div className="player-track-choices" role="group" aria-label="YouTube resolution"><button className="player-choice" aria-pressed={!playback.youtubeHeight} disabled={busy} onClick={()=>chooseYouTubeHeight(null)}>{!playback.youtubeHeight&&playback.youtubePicture?.height?`Auto · ${sizeLabel(playback.youtubePicture)}`:'Auto'}</button>{youtubeSizes.map(size=><button key={size.height} className="player-choice" aria-pressed={playback.youtubeHeight===size.height} aria-label={`${size.upTo?'Up to ':''}${sizeLabel(size)}`} disabled={busy} onClick={()=>chooseYouTubeHeight(size.height)}>{sizeLabel(size)}</button>)}</div></div>}
+          {youtubeFormat && formats.length>0 && <div className="player-setting-row" title="How YouTube sends the picture. VP9 and AV1 usually need less data than H.264 for the same picture; Auto uses them where this device decodes them well."><span>Format</span><div className="player-track-choices" role="group" aria-label="YouTube format">{([null,'h264',...formats] as (YouTubeFormat|null)[]).map(format=><button key={format??'auto'} className="player-choice" aria-pressed={readYouTubeFormat()===format} disabled={busy} onClick={()=>chooseYouTubeFormat(format)}>{format?FORMAT_NAMES[format]:readYouTubeFormat()?'Auto':`Auto · ${FORMAT_NAMES[youtubeFormat]}`}</button>)}</div></div>}
           {(playback.carMode || carModeHeight)&&<div className="player-setting-row" title="The server converts this channel or title to a smaller size at 30 fps or less: smoother on a car screen and lighter on mobile data (720p about 3 Mbps, 480p about 1.3 Mbps)."><span>Car mode</span><div className="player-track-choices" role="group" aria-label="Car mode">{([[null,'Native'],[720,'720p'],[480,'480p']] as [CarModeHeight|null,string][]).map(([height,label])=><button key={label} className="player-choice" aria-pressed={carModeHeight===height} aria-label={height?`Car mode ${label}`:'Native stream, no car mode'} disabled={busy} onClick={()=>chooseCarMode(height)}>{label}</button>)}</div></div>}
         </div>}
       {audioMenu&&<div className="tesplayer-settings subtitle-choices" role="dialog" aria-label="Audio tracks"><strong>Audio</strong>{snapshot?.audioTracks.length?snapshot.audioTracks.map(track=><button className="player-choice" key={track.id} disabled={busy} aria-pressed={snapshot.selectedAudioTrackId===track.id} onClick={()=>{setAudioMenu(false);void dispatch({type:'select-audio-track',trackId:track.id});}}>{track.label||track.language||'Audio'}</button>):<p>This source supplies its default audio track only.</p>}<button className="text-button" onClick={()=>setAudioMenu(false)}>Close</button></div>}

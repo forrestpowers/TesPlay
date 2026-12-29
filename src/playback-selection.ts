@@ -4,6 +4,7 @@ import { AccessSessionExpiredError, api, tesPlayFetch, youtubeId } from './api';
 import type { MediaItem, Playback, PlaybackSettings, PlayerPreferences } from './types';
 import { defaultPlayerPreferences } from './player-preferences';
 import { playbackPath, requestLive, sendsStart } from './live-start';
+import { askedFormats } from './youtube-formats';
 export { playbackPath };
 
 /** The YouTube picture size chosen in the player, kept for later videos on this screen; null is automatic. */
@@ -31,9 +32,11 @@ export async function resolvePlayback(item: MediaItem, settings: PlaybackSetting
   const chosenHeight = isYouTube ? readYouTubeHeight() : null;
   const reducedHeight = isYouTube && !chosenHeight ? youtubeAuto.height : null;
   const youtubeHeight = chosenHeight ?? reducedHeight;
-  const sized = (path: string) => youtubeHeight ? `${path}${path.includes('?') ? '&' : '?'}height=${youtubeHeight}` : path;
+  const formats = isYouTube ? await askedFormats() : [];
+  signal.throwIfAborted();
+  const sized = (path: string) => [youtubeHeight && `height=${youtubeHeight}`, formats.length && `codecs=${formats.join()}`].filter(Boolean).reduce<string>((path, part) => `${path}${path.includes('?') ? '&' : '?'}${part}`, path);
   if (sendsStart(item)) playback = await requestLive(playbackPath(item,settings),signal);
-  else if (!item.playbackUrl) playback = await api<Playback>(playbackPath(item,{...settings,youtubeHeight}),undefined,undefined,signal);
+  else if (!item.playbackUrl) playback = await api<Playback>(playbackPath(item,{...settings,youtubeHeight,youtubeFormats:formats}),undefined,undefined,signal);
   else {
     const id = youtubeId(item.playbackUrl);
     const resolver = id ? sized(`/youtube/resolve/${id}`) : item.playbackUrl.startsWith('/api/youtube/resolve/') ? sized(item.playbackUrl.slice(4)) : null;

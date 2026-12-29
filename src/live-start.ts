@@ -24,7 +24,7 @@ export type LiveStart = {
   cancel(): void;
 };
 
-export function playbackPath(item: MediaItem, settings: PlaybackSettings & { youtubeHeight?: number | null } = {}) {
+export function playbackPath(item: MediaItem, settings: PlaybackSettings & { youtubeHeight?: number | null; youtubeFormats?: string[] } = {}) {
   // A camera at home is part of no connection (see cameras.ts).
   if (item.providerType === 'camera') return `/cameras/${encodeURIComponent(item.id)}/playback${settings.carMode ? `?carHeight=${settings.carMode}` : ''}`;
   const params = new URLSearchParams({connectionId:item.connectionId || '',itemId:item.id,kind:item.type});
@@ -40,6 +40,8 @@ export function playbackPath(item: MediaItem, settings: PlaybackSettings & { you
   if (settings.again) params.set('again','1');
   // A YouTube picture size chosen on this screen, served straight from YouTube.
   if (settings.youtubeHeight) params.set('height', String(settings.youtubeHeight));
+  // What this browser plays well besides H.264 (see youtube-formats.ts).
+  if (settings.youtubeFormats?.length) params.set('codecs', settings.youtubeFormats.join());
   return `/playback?${params}`;
 }
 /** An Xtream channel; car mode and audio conversion are among them, and answered without a start. */

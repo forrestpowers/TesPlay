@@ -19,7 +19,7 @@ const apiUrl = moduleUrl('../src/api.ts');
 const preferencesUrl = moduleUrl('../src/player-preferences.ts');
 const startUrl = moduleUrl('../src/live-start.ts', { './api': apiUrl });
 const selectionUrl = moduleUrl('../src/playback-selection.ts', {
-  './live-start': startUrl,
+  './youtube-formats': moduleUrl('../src/youtube-formats.ts'), './live-start': startUrl,
   './api': apiUrl, './player-preferences': preferencesUrl, mediabunny: import.meta.resolve('mediabunny'),
 });
 const { discoverAudioTracks } = await import(selectionUrl);
