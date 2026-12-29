@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 const source=readFileSync(new URL('../src/playback-buffer-limits.ts',import.meta.url),'utf8');
-const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText;
-const {playbackBufferLimits}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const compiled=text=>ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText,asModule=code=>'data:text/javascript;base64,'+Buffer.from(code).toString('base64');
+const phoneDevice=asModule(compiled(readFileSync(new URL('../src/phone-device.ts',import.meta.url),'utf8')));
+const {playbackBufferLimits}=await import(asModule(compiled(source).replace("'./phone-device'",`'${phoneDevice}'`)));
 test('Tesla decoder budgets limit retained frame memory while keeping ordinary browser buffering intact',()=>{
   const car=playbackBufferLimits('Mozilla/5.0 (X11; Linux x86_64) Tesla/2026.32 Chrome/130'),desktop=playbackBufferLimits('Mozilla/5.0 Macintosh Chrome/130 Safari/537.36');
   // A single 1080p RGBA frame consumes about 8 MB before decoder overhead.
@@ -18,6 +19,10 @@ test('Tesla decoder budgets limit retained frame memory while keeping ordinary b
   const needs=limits=>(limits.maxAudioSeconds+limits.decodeLookaheadMs/1000)*40e6/8,held=limits=>limits.maxBufferedBytes??67_108_864,agent='Mozilla/5.0 Macintosh Chrome/130 Safari/537.36';
   assert.ok(needs(desktop)>held(desktop));assert.ok(needs(playbackBufferLimits(agent,true))<held(playbackBufferLimits(agent,true)));
   assert.ok(needs(car)<held(car));assert.deepEqual(playbackBufferLimits('QtCarBrowser/5.0',true),car);
+});
+test('an iPhone holds half as many decoded pictures as a computer and reads as far ahead',()=>{
+  const phone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',computer='Mozilla/5.0 Macintosh Chrome/130 Safari/537.36';
+  for(const continuous of [false,true])assert.deepEqual(playbackBufferLimits(phone,continuous),{...playbackBufferLimits(computer,continuous),maxVideoFrames:12});
 });
 
 const dialogCode=ts.transpileModule(readFileSync(new URL('../src/retain-player-dialog.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText;

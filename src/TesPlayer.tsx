@@ -25,6 +25,8 @@ import { createTesPlayAdapter, TesPlaySourceError } from './tesplayer-adapter';
 import { captionChannel, captionRows, captionsToSwitchOn, readCaptionChannel, subtitleLabel, writeCaptionChannel } from './closed-captions';
 import { registerAacMainRelabelDecoder } from './aac-main-decoder';
 import { pictureDecoders } from './picture-decoder';
+import { isIPhone } from './phone-device';
+import { createWebGlPicture } from './webgl-picture';
 import { cannotBegin } from './film-beginnings';
 import { ENGINE_READS, NO_BEGINNING } from './ts-picture';
 import { decodesDolby, loadDolbyDecoder, playDolby, refuseDolby, registerDolbyDecoder } from './dolby-decoder';
@@ -395,7 +397,7 @@ export default function TesPlayer({ playback, item, resume, kept, skipSponsors =
           gone = true; error(new Error('Somebody else has the stream.'));
         };
         const read: typeof fetch = async (input, init) => { const response = await adapter.fetch(input, init); if (response.status === 409) taken(); return response; };
-        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: read, createVideoDecoder: decoders.create, createInput: adapter.createInput, createPacketSink: adapter.createPacketSink, readsAtOnce: adapter.readsAtOnce, decodesAudio: async config => ['ac-3', 'ec-3'].includes(config.codec) && decodesDolby(options.current.item) && loadDolbyDecoder() },
+        active = createTesPlayerEngine({ canvas: canvas.current, capabilities, services: adapter.services, audioContext, dependencies: { fetch: read, createVideoDecoder: decoders.create, ...(isIPhone(navigator.userAgent) ? { createRenderer: createWebGlPicture } : {}), createInput: adapter.createInput, createPacketSink: adapter.createPacketSink, readsAtOnce: adapter.readsAtOnce, decodesAudio: async config => ['ac-3', 'ec-3'].includes(config.codec) && decodesDolby(options.current.item) && loadDolbyDecoder() },
           policy: { ...DEFAULT_PLAYER_POLICY, ...playbackBufferLimits(navigator.userAgent, adapter.session.streamKind === 'continuous-ts'), halfFrameRate, directProbeTimeoutMs: 10000, progressTimeoutMs: 30000, softStallMs: 30000, hardStallMs: 90000, startupTimeoutMs: { direct: 30000, provider: 60000, compatibility: 120000 } },
         });
         engine.current = active;

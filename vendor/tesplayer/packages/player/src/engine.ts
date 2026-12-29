@@ -40,7 +40,7 @@ import {
   safePublicText,
   timeoutError,
 } from './errors.js';
-import { CanvasRenderer, type CanvasSample } from './canvas-renderer.js';
+import { CanvasRenderer, type CanvasSample, type PictureRenderer } from './canvas-renderer.js';
 import { HlsResources } from './hls-resources.js';
 import { detectMpegAudioLayer, Mp2Decoder } from './mp2.js';
 import { BoundedAsyncQueue, waitForDelay } from './queue.js';
@@ -179,6 +179,8 @@ export interface PlayerEngineDependencies {
    */
   decodesAudio?: (config: AudioDecoderConfig) => Promise<boolean>;
   createVideoDecoder?: (init: VideoDecoderInit) => VideoDecoderLike;
+  /** TesPlay patch: another way to put pictures on the canvas; Canvas 2D when it answers undefined. */
+  createRenderer?: (canvas: HTMLCanvasElement) => PictureRenderer | undefined;
   createAudioSink?: (track: InputAudioTrack) => AudioBufferSink;
   createPacketSink?: (track: InputAudioTrack | InputVideoTrack) => EncodedPacketSink;
   createMp2Decoder?: () => Mp2Decoder;
@@ -385,7 +387,7 @@ function audioContextState(
 
 export class CanvasPlayerEngine implements PlayerEngine {
   readonly capabilities;
-  private readonly renderer: CanvasRenderer;
+  private readonly renderer: PictureRenderer;
   private readonly services: PlayerEngineServices;
   private readonly policy: PlayerPolicy;
   private readonly dependencies: ResolvedPlayerEngineDependencies;
@@ -417,7 +419,8 @@ export class CanvasPlayerEngine implements PlayerEngine {
   private state: PlayerSnapshot;
 
   constructor(options: PlayerEngineOptions) {
-    this.renderer = new CanvasRenderer(options.canvas);
+    this.renderer =
+      options.dependencies?.createRenderer?.(options.canvas) ?? new CanvasRenderer(options.canvas);
     this.services = options.services;
     this.policy = {
       ...DEFAULT_PLAYER_POLICY,
@@ -2806,6 +2809,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       timestamp: frame.timestamp / 1_000_000,
       displayWidth: frame.displayWidth,
       displayHeight: frame.displayHeight,
+      frame,
       draw: (context, x, y, width, height) => {
         if (closed) throw new EngineFault('DECODE_FAILED', 'Video frame is closed');
         context.drawImage(frame, x, y, width, height);
@@ -2832,6 +2836,7 @@ export class CanvasPlayerEngine implements PlayerEngine {
       timestamp: owned.timestamp / 1_000_000,
       displayWidth: owned.displayWidth,
       displayHeight: owned.displayHeight,
+      frame: owned.frame,
       draw: (context, x, y, width, height) => {
         if (closed) throw new EngineFault('DECODE_FAILED', 'Video frame is closed');
         context.drawImage(owned.frame, x, y, width, height);

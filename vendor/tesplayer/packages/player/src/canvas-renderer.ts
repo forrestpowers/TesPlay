@@ -5,11 +5,13 @@ import { computeVideoLayout } from './geometry.js';
 
 const MAX_CANVAS_PIXELS = 8_294_400;
 
-type CanvasView = Pick<PlayerSnapshot, 'rotationDegrees' | 'aspectMode'>;
+export type CanvasView = Pick<PlayerSnapshot, 'rotationDegrees' | 'aspectMode'>;
 
 export interface CanvasSample {
   readonly displayWidth: number;
   readonly displayHeight: number;
+  /** TesPlay patch: the decoded picture itself, for a renderer that does not draw with Canvas 2D. */
+  readonly frame?: VideoFrame;
   draw(
     context: CanvasRenderingContext2D,
     x: number,
@@ -19,12 +21,20 @@ export interface CanvasSample {
   ): void;
 }
 
+/** TesPlay patch: what the engine needs of whatever puts pictures on the canvas (see createRenderer). */
+export interface PictureRenderer {
+  drawSample(sample: CanvasSample, view: CanvasView): void;
+  /** Draws the last picture again, for another rotation or aspect mode. */
+  redrawPicture(view: CanvasView): void;
+  clearPicture(): void;
+}
+
 function clamp(value: number, low: number, high: number): number {
   return Math.min(high, Math.max(low, value));
 }
 
 /** Owns one raster copy for paused redraws, never the decoded frame itself. */
-export class CanvasRenderer {
+export class CanvasRenderer implements PictureRenderer {
   private readonly context: CanvasRenderingContext2D;
   private picture: {
     canvas: HTMLCanvasElement;

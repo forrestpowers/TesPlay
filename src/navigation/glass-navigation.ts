@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import { advanceGlassMotion } from './glass-motion';
 import type { GlassMotion } from './glass-motion';
 import { GlassOptics } from './glass-optics';
+import { isIPhone } from '../phone-device';
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
@@ -16,13 +17,14 @@ class GlassNavigation {
   private reduced = matchMedia('(prefers-reduced-motion: reduce)');
   private resize: ResizeObserver;
   private mutation: MutationObserver;
-  private optics: GlassOptics;
+  /** Null on an iPhone, which keeps the blur of glass.css. It looks nearly the same there, and scrolling past posters that are already decoded took less than half the energy in a test. */
+  private optics: GlassOptics | null;
   private state: GlassMotion = { x: 0, y: 0, targetX: 0, targetY: 0, velocityX: 0, velocityY: 0, lift: 0, liftVelocity: 0, pressed: false, dragging: false, holdUntil: 0 };
 
   constructor(private root: HTMLElement, private dock: boolean) {
     this.lens.className = 'glass-selection'; this.lens.setAttribute('aria-hidden', 'true');
     this.root.prepend(this.lens);
-    this.optics = new GlassOptics(root, this.lens);
+    this.optics = isIPhone(navigator.userAgent) ? null : new GlassOptics(root, this.lens);
     this.resize = new ResizeObserver(() => this.sync()); this.resize.observe(root);
     this.mutation = new MutationObserver(() => this.sync());
     this.mutation.observe(root, { subtree: true, attributes: true, attributeFilter: ['data-glass-current', 'data-expanded', 'inert', 'aria-current', 'aria-expanded', 'aria-pressed'] });
@@ -54,7 +56,7 @@ class GlassNavigation {
     const selected = this.buttons().find(button => button.dataset.navigationKey === key);
     if (!selected) {
       this.active = null; this.lens.hidden = true;
-      this.clearPreview(); this.optics.invalidate(); return;
+      this.clearPreview(); this.optics?.invalidate(); return;
     }
     this.target(selected, false);
   };
@@ -82,7 +84,7 @@ class GlassNavigation {
     this.lens.dataset.lensState = lift > .015 ? 'moving' : 'settled';
     const stretch = Math.min(Math.abs(this.state.velocityX) / 16000, .035);
     this.lens.style.transform = `translate3d(${this.state.x - width / 2}px,${this.state.y - height / 2}px,0) scale(${1 + lift * .035 + stretch},${1 + lift * .025})`;
-    this.optics.paint();
+    this.optics?.paint();
   }
 
   private run() {
@@ -172,7 +174,7 @@ class GlassNavigation {
     this.root.removeEventListener('pointerup', this.up); this.root.removeEventListener('pointercancel', this.cancel);
     this.root.removeEventListener('lostpointercapture', this.lostCapture); this.root.removeEventListener('click', this.click, true);
     this.root.removeEventListener('keydown', this.key); window.removeEventListener('blur', this.cancel);
-    this.reduced.removeEventListener('change', this.preference); this.optics.destroy(); this.clearPreview(); this.lens.remove();
+    this.reduced.removeEventListener('change', this.preference); this.optics?.destroy(); this.clearPreview(); this.lens.remove();
   }
 }
 

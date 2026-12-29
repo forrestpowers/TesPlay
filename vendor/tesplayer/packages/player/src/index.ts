@@ -37,6 +37,7 @@ export type {
   PlayerEngineOptions,
   VideoDecoderLike,
 } from './engine.js';
+export type { CanvasSample, CanvasView, PictureRenderer } from './canvas-renderer.js';
 export type { CapabilityProbeOptions } from './capabilities.js';
 export type { CaptionChannel, CaptionDecoderConfig, CaptionPacketFormat } from './cea608.js';
 export type { HlsPlaylistSummary, HlsResourceKind, HlsResourceReference } from './hls.js';
