@@ -17,8 +17,6 @@ import {
   X,
   ArrowRight,
   Smartphone,
-  Settings,
-  Cable,
   RefreshCw,
   Clock,
   Info,
@@ -51,6 +49,7 @@ import "./navigation/glass.css";
 import "./remote.css";
 import "./remote-layout.css";
 import "./phone.css";
+import "./title-row.css";
 import { isTeslaRearScreen } from "./rear-screen";
 import { isPhoneBrowser } from './phone-device';
 import Navigation from './Navigation';
@@ -195,9 +194,6 @@ export default function App() {
   const [browseParent,setBrowseParent] = useState<MediaItem|undefined>();
   const [youtubeChannel,setYouTubeChannel] = useState<{id:string;title:string}|undefined>();
   const [youtubeLive,setYouTubeLive] = useState(false);
-  const activeProfile = auth?.profiles?.find(
-    (p) => p.id === auth.activeProfileId,
-  );
   const showToast = useCallback((text: string) => setToast(text), []);
   const onPreferencesError = useCallback((reason: unknown) => showToast(errorMessage(reason)), [showToast]);
   const { preferences, ready: preferencesReady, busy: preferencesBusy, reloadPreferences, updatePreferences } = useAccountPreferences({
@@ -681,7 +677,7 @@ export default function App() {
     );
   if(remoteMode)return <><Suspense fallback={opening}><Remote hideYouTubeShorts={hideYouTubeShorts} key={auth.activeProfileId} auth={auth} onAuth={setAuth} onExit={exitRemote} onSessionLost={reloadAuth} room={activeRemoteRoom} setRoom={setControllerRoom} connections={connections} library={rawLibrary} onOpen={openItem} onFavorite={favorite} onStar={star} onAddQueue={item=>updateQueue('add',item)} onClearQueue={()=>updateQueue('clear')} onRemoveQueue={item=>updateQueue('remove',item)} onReloadLibrary={loadLibrary}/></Suspense>{toast&&<div className="toast" role="status">{toast}</div>}</>;
   return (
-    <MediaDetailsContext.Provider value={cardActions}><div className="app-shell" data-navigation-overlay={view === "home" && !searchOpen && !controllerRoom}>
+    <MediaDetailsContext.Provider value={cardActions}><div className="app-shell" data-title-row={!searchOpen}>
       {controllerRoom&&<div className="remote-casting-bar" role="status"><Smartphone size={16}/><span>Select a video to play on your paired screen</span><button className="text-button" onClick={()=>navigate('remote')}>Controls</button><button className="text-button" onClick={()=>setControllerRoom('')}>Disconnect</button></div>}
       <Navigation view={view} phone={phone} signedIn={signedIn} searchOpen={searchOpen} profileOpen={profileOpen} hidden={hiddenDestinations} onNavigate={navigate}
         onSearch={()=>{setSearchOpen(value=>!value);if(searchOpen){setSearch('');setQuery('');}}}
@@ -718,7 +714,7 @@ export default function App() {
               onBrowse={(c, parent, nextKind, channel, category) => { browse(c); if (parent) open(parent); else if (nextKind) setKind(nextKind); if(channel) setYouTubeChannel(channel);if(c.type === 'youtube' && nextKind === 'live')setYouTubeLive(true);if(category)setBrowseCategory(category); }} />
           </Suspense>
         )}
-        {view === "connections" && !(auth.user.canManageConnections ?? auth.user.role === "owner") && <section className="page-section"><div className="page-heading"><div><span className="eyebrow">Shared with you</span><h1>Your connections</h1><p>Your server owner manages these libraries and their settings.</p></div></div><div className="shared-connections">{connections.map(c=><button className="button ghost" key={c.id} onClick={()=>browse(c)}>{c.type==="youtube"?"YouTube":c.name}<ArrowRight size={17}/></button>)}</div>{!connections.length&&<Empty title="No libraries shared yet">Your server owner can give your account access in Accounts & access.</Empty>}</section>}
+        {view === "connections" && !(auth.user.canManageConnections ?? auth.user.role === "owner") && <section className="page-section"><div className="page-heading"><h1>Connections</h1></div><div className="shared-connections">{connections.map(c=><button className="button ghost" key={c.id} onClick={()=>browse(c)}>{c.type==="youtube"?"YouTube":c.name}<ArrowRight size={17}/></button>)}</div>{!connections.length&&<Empty title="No libraries shared yet">Your server owner can give your account access in Accounts & access.</Empty>}</section>}
         {view === "connections" && (auth.user.canManageConnections ?? auth.user.role === "owner") && (
           <Suspense fallback={<Busy label="Loading your connections…" />}>
           <Connections
@@ -740,13 +736,9 @@ export default function App() {
         {view === "list" && (
           <section className="page-section">
             <div className="page-heading">
-              <div>
-                <span className="eyebrow">Save it for later</span>
-                <h1>My list</h1>
-                <p>A few things to look forward to.</p>
-              </div>
+              <h1>My list</h1>
               <span className="count-pill">
-                {library.favorites.length} titles
+                {library.favorites.length} {library.favorites.length === 1 ? "title" : "titles"}
               </span>
             </div>
             {library.favorites.length ? (
@@ -777,14 +769,7 @@ export default function App() {
         {view === "history" && (
           <section className="page-section">
             <div className="page-heading">
-              <div>
-                <span className="eyebrow">Your recent watches</span>
-                <h1>Watch history</h1>
-                <p>
-                  {activeProfile?.name || "Your profile"}’s playback history and
-                  saved progress.
-                </p>
-              </div>
+              <h1>Watch history</h1>
               <span className="count-pill" aria-live="polite">
                 {historyShown < historyTotal ? `${historyShown} of ` : ""}
                 {historyTotal} {historyTotal === 1 ? "title" : "titles"}
@@ -860,7 +845,7 @@ export default function App() {
           </Suspense>
         )}
         {view === "cameras" && <section className="page-section">
-          <div className="page-heading"><div><span className="eyebrow">Your cameras</span><h1>Home security</h1></div>{auth.user.role === "owner" && <button className="button ghost small" onClick={editCameras}>Edit cameras</button>}</div>
+          <div className="page-heading"><h1>Home security</h1>{auth.user.role === "owner" && <button className="button ghost small" onClick={editCameras}>Edit cameras</button>}</div>
           {cameras.length ? <CameraGrid cameras={cameras} paused={!!player} onOpen={openItem} /> : <Empty title="No cameras here">Cameras belong to the server owner's profile they were added in.</Empty>}
         </section>}
         {view === "settings" && <Suspense fallback={<Busy label="Loading settings…"/>}><SettingsDashboard preferencesReady={preferencesReady} onHideYouTubeShorts={updateYouTubeShorts} onSkipSponsors={updateSkipSponsors} onReloadPreferences={reloadPreferences} auth={auth} connections={allConnections} preferences={preferences} preferencesBusy={preferencesBusy} profileBusy={profileBusy} onAutoplay={updateAutoplay} onCarMode={updateCarMode} onRemovedCurrent={reloadAuth} onReloadConnections={refreshManagedConnections} onBrowse={browse} onManageProfiles={()=>setProfileOpen(true)} onSwitchProfile={async id=>{
@@ -868,29 +853,6 @@ export default function App() {
         }} phone={phone} onFullscreen={openFullscreen} onRemote={()=>navigate('remote')} onPairPhone={pairPhone} onHistory={()=>navigate('history')} onSignOut={async()=>{await api('/auth/logout',{});forgetKeptPages();setPlayer(null);setRoomId('');setControllerRoom('');closePlaybackAudio();await reloadAuth();setView('home');}} onToast={showToast} initialConnection={initialConnection} onInitialUsed={()=>setInitialConnection(undefined)}/></Suspense>}
         </div>
       </main>
-      <footer className="app-footer">
-        <div>
-          <Brand />
-          <span>Your screen. Your stories.</span>
-        </div>
-        <nav aria-label="Additional navigation">
-          <button onClick={() => navigate("connections")}>
-            <Cable size={16} />
-            Connections
-          </button>
-          <button onClick={() => navigate("history")}>
-            <Clock size={16} />
-            History
-          </button>
-          <button onClick={() => navigate("settings")}>
-            <Settings size={16} />
-            Settings
-          </button>
-        </nav>
-        <span className="footer-note">
-          Personal cinema
-        </span>
-      </footer>
       {toast && (
         <div className="toast" role="status">
           <Info size={18} />

@@ -211,7 +211,7 @@ export const Card = memo(function Card({
           </span>
         )}
         <span className="card-shade" />
-        {!youtube && <span className="source-badge">{item.source}</span>}
+        {!youtube && item.source !== "IPTV" && <span className="source-badge">{item.source}</span>}
         {watched && <span className="watched-badge" aria-label="Watched"><Check size={14}/></span>}
         {!hasDetails&&<span className="card-play">
           {item.type === "folder" ? (

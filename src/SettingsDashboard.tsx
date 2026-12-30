@@ -12,15 +12,15 @@ import { isRetiredService } from './catalog';
 const CameraSettings=lazy(()=>import('./CameraSettings'));
 const Accounts=lazy(()=>import('./Accounts'));
 type Section='account'|'connections'|'browsers'|'profiles'|'playback'|'content'|'cameras'|'accounts';
-const sections: {id:Section;label:string;description:string}[]=[
-  {id:'account',label:'Account',description:'Your account details and screen shortcuts.'},
-  {id:'playback',label:'Playback',description:'Choose your autoplay, language, subtitle and quality preferences.'},
-  {id:'content',label:'Content',description:'Choose which videos appear across TesPlay.'},
-  {id:'browsers',label:'Browsers',description:'Review which browsers can access your account or control a screen.'},
-  {id:'connections',label:'Connections',description:'Manage your connected services and libraries.'},
-  {id:'profiles',label:'Profiles',description:'Switch profiles or manage your personal spaces.'},
-  {id:'cameras',label:'Home security',description:'Watch the cameras at your home. Only this profile sees them.'},
-  {id:'accounts',label:'Household accounts',description:'Manage accounts and shared library access.'},
+const sections: {id:Section;label:string}[]=[
+  {id:'account',label:'Account'},
+  {id:'playback',label:'Playback'},
+  {id:'content',label:'Content'},
+  {id:'browsers',label:'Browsers'},
+  {id:'connections',label:'Connections'},
+  {id:'profiles',label:'Profiles'},
+  {id:'cameras',label:'Home security'},
+  {id:'accounts',label:'Household accounts'},
 ];
 const ownerOnly:Section[]=['accounts','cameras'];
 function sectionFromUrl(owner:boolean):Section {
@@ -79,7 +79,6 @@ export default function SettingsDashboard({auth,connections,preferences,preferen
   }
   if(!auth.user)return null;
   const user=auth.user,canManage=user.canManageConnections??owner;
-  const currentSection=sections.find(item=>item.id===section)!;
   const profile=auth.profiles.find(p=>p.id===auth.activeProfileId);
   const readySubtitle=subtitleReady&&subtitleIdentity===identity;
   const languageValue=normalizeLanguage(subtitle.subtitleLanguage);
@@ -105,7 +104,7 @@ export default function SettingsDashboard({auth,connections,preferences,preferen
     {usableConnections.map(c=><div className="dashboard-connection" key={c.id}><ConnectorLogo type={c.type}/><div><strong>{c.name}</strong><small>{c.configured?'Connected':'Setup needed'}</small></div><button className="button ghost small" onClick={()=>onBrowse(c)}>Browse</button></div>)}
     {!usableConnections.length&&<p className="form-help">{canManage?'Connect a library to make this space yours.':'Your server owner can share libraries with you.'}</p>}
   </article>;
-  return <section className="page-section settings-dashboard"><div className="page-heading"><div><span className="eyebrow">Settings</span><h1>{currentSection.label}</h1><p>{currentSection.description}</p></div>{section==='account'&&<button className="button ghost small" onClick={()=>void onSignOut().catch(e=>onToast(errorMessage(e)))}><LogOut size={16}/>Sign out</button>}{section==='connections'&&canManage&&<span className="count-pill"><Cable size={16}/>{connections.length} connected</span>}</div>
+  return <section className="page-section settings-dashboard"><div className="page-heading"><h1>Settings</h1>{section==='account'&&<button className="button ghost small" onClick={()=>void onSignOut().catch(e=>onToast(errorMessage(e)))}><LogOut size={16}/>Sign out</button>}{section==='connections'&&canManage&&<span className="count-pill"><Cable size={16}/>{connections.length} connected</span>}</div>
     <nav className="dashboard-section-nav" aria-label="Settings sections">{sections.filter(item=>!ownerOnly.includes(item.id)||owner).map(({id,label})=><button type="button" key={id} aria-current={section===id?'page':undefined} onClick={()=>selectSection(id)}>{label}</button>)}</nav>
     {section==='account'&&<article className="settings-card dashboard-panel"><div className="dashboard-panel-heading"><ShieldCheck size={21}/><div><h2>Your account</h2><p>Your sign-in and screen controls.</p></div></div><div className="dashboard-account"><span className="avatar">{user.name.slice(0,1).toUpperCase()}</span><div><strong>{user.name}</strong><small>{user.username}{user.email?` · ${user.email}`:''}</small><span className="dashboard-account-role">{owner?'Server owner':canManage?'Personal account':'Household member'}</span></div></div><ChangePassword onToast={onToast}/>{phone&&<div className="dashboard-setting"><span><strong>Phone remote</strong><small>Open the controls on your phone and reconnect to an authorized screen.</small></span><button className="button ghost small" onClick={onRemote}>Open remote</button></div>}<div className="dashboard-setting"><span><strong>Pair a phone with this screen</strong><small>Show a QR code on the device that will play your videos.</small></span><button className="button ghost small" onClick={onPairPhone}>Show pairing QR</button></div><div className="dashboard-setting"><span><strong>Fill the Tesla screen</strong><small>Reopens TesPlay through a YouTube link, which puts the Tesla browser in full screen without its address bar.</small></span><button className="button ghost small" onClick={onFullscreen}>Go full screen</button></div></article>}
     {section==='playback'&&playbackPanel}
@@ -115,6 +114,5 @@ export default function SettingsDashboard({auth,connections,preferences,preferen
     {section==='accounts'&&owner&&<Suspense fallback={<Busy label="Loading household accounts…"/>}><Accounts connections={usableConnections} onToast={onToast}/></Suspense>}
     {section==='connections'&&(canManage?<div className="dashboard-full-connections"><Connections embedded connections={connections} onRefresh={onReloadConnections} onBrowse={onBrowse} initialType={initialConnection} onInitialUsed={onInitialUsed} preview={false} onSignIn={()=>{}}/></div>:connectionsPanel)}
     {section==='browsers'&&<AuthorizedBrowsers onRemovedCurrent={onRemovedCurrent}/>}
-    <div className="settings-foot"><span>TesPlay · Your screen. Your stories.</span></div>
   </section>;
 }

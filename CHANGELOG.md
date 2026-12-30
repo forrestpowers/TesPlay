@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- One row at the top on car screens and desktops. The name, the title of the page, its search and its buttons share it, and the page starts right below: on a screen of 1180 by 760 the first films stand at 81 instead of 333 points from the top, the first YouTube videos at 143 instead of 465. Two full rows of films fit where one did.
+- The bar at the bottom of every page is gone. Connections, History and Settings are in the menu at the top right, which now opens below its button.
+- Tidier pages: no filler lines above and below the titles, one size for section titles, the search in the shape of the navigation, buttons of a title in line with its picture, and no "IPTV" on every poster. A playlist with a name of its own still shows it.
+- Customize home fits on a phone; the buttons to hide a section ran off its edge.
 - Less empty space at the top on a phone. The bar with the name is slimmer, headings share a line with their buttons, and Movies, Series and Live TV begin with their title and the search, followed by one row of categories to swipe through. In a test at the size of an iPhone the first films stood at 241 instead of 460 points from the top.
 - The circle in the bar at the bottom marks the right page again when buttons such as Movies or Security appear a moment after the page has opened.
 - Easier on an iPhone's battery. Safari converted every picture of a video with the processor before it was drawn; the player now hands it to the graphics chip as it is. In a test with Safari's engine on a Mac, 1080p video took between a third and a fifth of the energy, with every picture shown, and the page held 50 to 90 MB less memory. The glass bars use Safari's own blur there, so scrolling takes less as well. Nothing changes in the car or on other devices.

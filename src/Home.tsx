@@ -112,13 +112,13 @@ export default function Home({ cameras = NO_CAMERAS, camerasPaused = false, cach
   const hidden = new Set((arrangement?.hidden || []).filter(id => byId.has(id)));
   // Edits keep sections that are absent right now (and their hidden state) in the saved arrangement.
   const edit = (present: string[], hiddenIds: string[]) => setEditing({ order: persistHomeOrder(arrangement?.order, present), hidden: hiddenIds });
-  if (signedIn && (!connectionsReady || (connectionsError && !connections.length))) return <section className="page-section home-loading">
-    <span className="eyebrow">Your library</span><h1>Your collection, together</h1>
+  if (signedIn && (!connectionsReady || (connectionsError && !connections.length))) return <div className="home-content">
+    <div className="home-toolbar"><h1>Home</h1></div>
     {connectionsError ? <div className="home-source-status" role="alert"><div><strong>Your connections could not load</strong><p>{connectionsError}</p></div><button className="button ghost" onClick={() => void onReloadConnections().catch(() => {})}>Try again</button></div> : <Busy label="Loading your connections…" />}
-  </section>;
+  </div>;
   return <>
     {query ? <section className="page-section">
-      <div className="page-heading"><div><span className="eyebrow">Your library</span><h1>Results for “{query}”</h1><p>Search within a connected library for its complete collection</p></div></div>
+      <div className="page-heading"><h1>Results for “{query}”</h1></div>
       {pending.length > 0 && <Busy label="Loading your connected libraries…" />}
       {searchItems.length ? <div className="catalog-grid">{searchItems.map(item => <Card key={itemKey(item)} item={item} onOpen={onOpen} onFavorite={onFavorite} saved={favorites.has(itemKey(item))} progress={progress.get(itemKey(item))} />)}</div> : !pending.length && <Empty title="No matches in your home collection">Browse a connected library to search all its titles.</Empty>}
     </section> : <>

@@ -86,18 +86,19 @@ export default function IptvBundleBrowser({ connections: allConnections, library
   });
   if (parent) return renderParent(parent, () => setParent(null));
   return <div className="library-layout">
+    <div className="library-top"><div className="library-heading"><div>{onBack && <button className="text-button iptv-library-back" onClick={onBack}><ArrowLeft size={17}/>All sources</button>}<h1>{kinds.find(k => k[0] === kind)?.[1] || 'IPTV'}</h1></div><RefreshButton label="Refresh IPTV library" onRefresh={() => setRefresh(value => value + 1)}/></div>
+      <div className="library-search"><div className="inline-search"><Search size={18}/><input aria-label="Search this library" value={draft} placeholder="Search IPTV…" onChange={e => setDraft(e.target.value)}/></div>
+        {kind === 'live' && <div className="view-switch" role="group" aria-label="Show channels as">
+          <button type="button" aria-pressed={!guide} onClick={() => chooseGuide(false)} title="Cards"><LayoutGrid size={16} aria-hidden="true"/><span>Cards</span></button>
+          <button type="button" aria-pressed={guide} onClick={() => chooseGuide(true)} title="Guide"><CalendarClock size={16} aria-hidden="true"/><span>Guide</span></button>
+        </div>}</div></div>
     <aside className="library-sidebar" aria-label="IPTV bundle categories">{!lockKind && <><div className="sidebar-label">IPTV · {connections.length} {connections.length === 1 ? 'connection' : 'connections'}</div>
       {kinds.filter(([id]) => connections.some(c => c.type === 'xtream' && (id === 'live' || c.onDemand) && (!c.access || c.access.kinds.includes(id)) || c.type === 'm3u' && id === 'live' && (!c.access || c.access.kinds.includes(id)))).map(([id,title,Icon]) => <button key={id} className={`sidebar-link ${kind === id ? 'selected' : ''}`} onClick={() => changeKind(id)}><Icon size={18}/>{title}</button>)}</>}
       <div className="sidebar-label">Categories</div><button className={`sidebar-link ${!category && !catchup ? 'selected' : ''}`} onClick={() => choose(null)}>All {kind === 'live' ? 'channels' : kind === 'series' ? 'shows' : 'movies'}</button>
       {kind === 'live' && (keeps || catchup) && <button className={`sidebar-link ${catchup ? 'selected' : ''}`} onClick={() => choose(null,true)}><History size={17}/>Catch-up</button>}
       <Categories categories={categories} chosen={category?.name} stars={library.stars} onChoose={chooseCategory} onStar={starCategory}/>
     </aside>
-    <div className="library-main"><div className="library-heading"><div>{onBack && <button className="text-button iptv-library-back" onClick={onBack}><ArrowLeft size={17}/>All sources</button>}<h1>{kinds.find(k => k[0] === kind)?.[1] || 'IPTV'}</h1>{catchup && <p>These channels keep what they have shown for some days. Choose one to see its past programs.</p>}</div><RefreshButton label="Refresh IPTV library" onRefresh={() => setRefresh(value => value + 1)}/></div>
-      <div className="library-search"><div className="inline-search"><Search size={18}/><input aria-label="Search this library" value={draft} placeholder="Search IPTV…" onChange={e => setDraft(e.target.value)}/></div>
-        {kind === 'live' && <div className="view-switch" role="group" aria-label="Show channels as">
-          <button type="button" aria-pressed={!guide} onClick={() => chooseGuide(false)} title="Cards"><LayoutGrid size={16} aria-hidden="true"/><span>Cards</span></button>
-          <button type="button" aria-pressed={guide} onClick={() => chooseGuide(true)} title="Guide"><CalendarClock size={16} aria-hidden="true"/><span>Guide</span></button>
-        </div>}</div>
+    <div className="library-main">{catchup && <p className="library-note">These channels keep what they have shown for some days. Choose one to see its past programs.</p>}
       {errors.map(error => <div className="form-error" role="alert" key={error}>{error}</div>)}
       {items.length > 0 && (kind === 'live' && guide ? <LiveGuide items={items} onOpen={onOpen} onGuide={onGuide}/> : renderItems(items,open,catchup))}{busy && <Busy label="Loading your IPTV bundle…"/>}
       {!busy && !items.length && !errors.length && <Empty title="No titles in this selection" action={<button className="button ghost" onClick={onConnect}>IPTV settings<ArrowRight size={16}/></button>}>Choose categories using the filter icon next to your IPTV connection’s edit button.</Empty>}

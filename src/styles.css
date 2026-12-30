@@ -480,59 +480,8 @@ form {
   height: 36px;
   border: 1px solid var(--line);
 }
-.app-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 18px var(--pad) 0;
-  padding: 29px 0 31px;
-  border-top: 1px solid #ffffff0b;
-  gap: 30px;
-  flex-wrap: wrap;
-}
-.app-footer > div {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-}
-.app-footer .brand {
-  font-size: 21px;
-  gap: 7px;
-}
-.app-footer .brand > svg {
-  width: 23px;
-  color: #8e7e77;
-}
-.app-footer .brand-dot {
-  color: #8e7e77;
-}
-.app-footer > div > span {
-  color: #74707a;
-  font-size: 12px;
-}
-.app-footer nav {
-  display: flex;
-  gap: 22px;
-}
-.footer-note {
-  text-align: right;
-  font-size: 12px;
-  letter-spacing: 0;
-  color: var(--secondary);
-}
-.footer-note > span {
-  display: block;
-  font-size: 12px;
-  letter-spacing: 0;
-  color: #68646d;
-  margin-top: 7px;
-}
-.footer-note a:hover {
-  color: #bbb;
-}
 .page-section {
   padding: 40px var(--pad) 48px;
-  min-height: calc(100vh - 220px);
 }
 .page-heading {
   display: flex;
@@ -1019,17 +968,6 @@ form {
   font-size: 13px;
   margin-bottom: 0;
 }
-.settings-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 25px;
-  margin-top: 30px;
-}
-.settings-foot > span {
-  color: #8e8192;
-  font-size: 13px;
-}
 .toast {
   position: fixed;
   bottom: 28px;
@@ -1120,9 +1058,6 @@ form {
   .type-label {
     font-size: 12px;
   }
-  .app-footer > div > span {
-    display: none;
-  }
 }
 @media (max-width: 900px) {
   :root {
@@ -1151,19 +1086,6 @@ form {
   }
   .connection-card p {
     min-height: 65px;
-  }
-  .app-footer {
-    gap: 20px;
-  }
-  .footer-note {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    text-align: left;
-  }
-  .footer-note > span {
-    margin: 0;
   }
   .page-heading h1 {
     font-size: 31px;
@@ -1206,27 +1128,6 @@ form {
   }
   .row-actions .text-button {
     display: none;
-  }
-  .app-footer {
-    padding: 23px 0;
-    gap: 24px;
-  }
-  .app-footer .brand {
-    font-size: 22px;
-  }
-  .app-footer nav {
-    gap: 14px;
-  }
-  .footer-note {
-    font-size: 12px;
-    gap: 12px;
-    align-items: start;
-  }
-  .footer-note > span {
-    text-align: right;
-    max-width: 190px;
-    font-size: 12px;
-    line-height: 1.65;
   }
   .page-heading {
     align-items: start;
@@ -1366,9 +1267,6 @@ form {
   }
   .settings-card {
     padding: 25px;
-  }
-  .settings-foot {
-    flex-wrap: wrap;
   }
   .player-modal {
     border-radius: 0;
@@ -1533,7 +1431,7 @@ form {
 .row-title { display:flex; align-items:center; gap:8px; padding:0; text-align:left; font:inherit; color:inherit; background:transparent; }
 .row-title svg { color:#928b92; }
 .row-title:hover { color:var(--accent,#c77858); }
-.library-layout { display:grid; grid-template-columns:210px minmax(0,1fr); gap:32px; align-items:start; }
+.library-layout { display:grid; grid-template-columns:210px minmax(0,1fr); gap:0 32px; align-items:start; }
 .sidebar-category { display:flex; align-items:center; gap:3px; }
 .sidebar-category .sidebar-link { flex:1; min-width:0; }
 .category-star { flex-shrink:0; width:30px; height:32px; color:#807a84; }
@@ -1542,7 +1440,8 @@ form {
 .library-main { min-width:0; }
 .library-heading { display:flex; align-items:center; justify-content:space-between; gap:18px; margin:8px 0 24px; }
 .library-heading h1 { font-size:clamp(26px,3vw,40px); margin:8px 0; letter-spacing:-1px; font-weight: 500; }
-.library-heading p { color:#9c939f; font-size:13px; margin:8px 0; }
+.library-note { color:#9c939f; font-size:13px; line-height:1.6; margin:0 0 16px; }
+.library-top { grid-column:1 / -1; min-width:0; }
 .library-heading .eyebrow { font-size:12px; }
 .library-heading .text-button { margin-bottom:18px; }
 .library-breadcrumbs { display:flex; flex-wrap:wrap; gap:10px; margin:0 0 18px; }
@@ -1741,18 +1640,6 @@ form {
 .search-bar input:focus-visible {
   outline: none;
 }
-.app-footer nav button {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: #8e8892;
-  background: none;
-  font-size: 12px;
-  padding: 5px 0;
-}
-.app-footer nav button:hover {
-  color: #fff;
-}
 @media (max-width: 900px) {
   .brand {
     font-size: 24px;
@@ -1761,16 +1648,6 @@ form {
 @media (max-width: 680px) {
   .brand {
     font-size: 25px;
-  }
-}
-@media (max-width: 680px) {
-  .app-footer nav button {
-    font-size: 12px;
-  }
-}
-@media (max-width: 680px) {
-  .app-footer nav button > svg {
-    display: none;
   }
 }
 .youtube-tabs { scroll-margin-top:96px; display:flex; gap:9px; overflow:auto; padding-bottom:12px; margin-bottom:26px; }

@@ -1,0 +1,120 @@
+/* On a car screen or a desktop every page begins in the bar at the top: the name, the title of the page,
+   its search and its buttons share one row, and the page itself starts right below. */
+@media (min-width: 801px) {
+  .app-shell { --bar: 72px; --pad: clamp(24px, 2.7vw, 48px); }
+  .app-shell .pill-navigation { --navigation-edge: var(--pad); min-height: var(--bar); padding-block: 9px; }
+  .app-shell .pill-navigation .navigation-brand { min-height: 54px; }
+  .app-shell .navigation-profile-pill { top: 9px; }
+
+  /* The page is pulled up beside the name. The bar lets clicks through everywhere but on its own buttons. */
+  .app-shell[data-title-row=true] > .pill-navigation { margin-bottom: calc(-1 * var(--bar)); pointer-events: none; }
+  .app-shell[data-title-row=true] > .pill-navigation > * { pointer-events: auto; }
+  .app-shell[data-title-row=true] > main { padding-top: var(--bar); }
+  .app-shell :is(.page-section, .home-content) { padding-top: 8px; }
+
+  .app-shell :is(.page-heading, .library-top, .home-toolbar) {
+    position: relative; display: flex; flex-flow: row nowrap; align-items: center; justify-content: flex-start; gap: 12px;
+    min-height: 54px; margin: 0 0 18px;
+  }
+  .app-shell[data-title-row=true] :is(.page-heading, .library-top, .home-toolbar) { margin: calc(1px - var(--bar)) 122px 18px 144px; }
+  .app-shell[data-title-row=true] :is(.page-heading, .library-top, .home-toolbar)::before {
+    content: ''; position: absolute; left: -14px; top: 50%; width: 1px; height: 22px; margin-top: -10px; background: #ffffff2e;
+  }
+  .app-shell :is(.page-heading, .library-top, .home-toolbar) h1 {
+    margin: 0; overflow: hidden; color: var(--text);
+    font: 500 21px/1.4 "Manrope", sans-serif; letter-spacing: -.4px; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .app-shell .page-heading .count-pill { min-height: 0; padding: 3px 0 0; font-size: 13px; }
+  .app-shell :is(.page-heading, .home-toolbar) > :is(.button, .youtube-account, .home-toolbar-actions) { margin-left: auto; }
+  .app-shell :is(.page-heading, .home-toolbar) .button.ghost { border-radius: 999px; border-color: #ffffff1f; background: #ffffff08; }
+  .app-shell :is(.page-heading, .home-toolbar) .button.ghost:hover { border-color: #ffffff38; background: #ffffff14; }
+  .app-shell .home-toolbar-actions .button { border-radius: 999px; }
+
+  .app-shell :is(.library-top, .page-heading) .inline-search {
+    order: 1; flex: 0 1 540px; width: auto; max-width: none; min-width: 0; min-height: 44px; margin: 0 auto 0 0; padding: 0 16px;
+    border-color: #ffffff1a; border-radius: 999px; background: #ffffff08;
+  }
+  /* The search begins where the titles do, beside the categories. */
+  .app-shell :is(.library-top, .youtube-hub .page-heading) h1 { min-width: 92px; }
+  .app-shell :is(.library-top, .page-heading) .inline-search:focus-within { border-color: #ffffff4d; background: #ffffff0d; }
+  .app-shell :is(.library-top, .page-heading) .inline-search > svg { width: 18px; height: 18px; }
+  .app-shell .page-heading .youtube-hub-search { padding-right: 4px; }
+  .app-shell .page-heading .youtube-hub-search .button { min-height: 36px; border-radius: 999px; }
+  .app-shell .page-heading .youtube-account { order: 2; gap: 8px; }
+
+  .app-shell .library-top > :is(.library-heading, .library-search) { display: contents; }
+  .app-shell .library-heading > div { display: flex; flex: none; align-items: center; gap: 16px; max-width: 46%; }
+  .app-shell .library-heading .eyebrow { display: none; }
+  .app-shell .library-heading .text-button { flex: none; margin: 0; }
+  .app-shell .library-top .view-switch { order: 2; border-radius: 999px; }
+  .app-shell .library-top .view-switch button { border-radius: 999px; }
+  .app-shell .library-heading > .icon-button { order: 3; }
+
+  /* The categories begin level with the first titles and reach down to the edge of the screen. */
+  .app-shell .library-layout { grid-template-columns: 220px minmax(0, 1fr); gap: 0 28px; }
+  .app-shell .library-sidebar { top: 20px; max-height: calc(100dvh - var(--bar) - 122px); padding: 0 12px 0 0; }
+  .app-shell .library-sidebar:not(:has(> .sidebar-label ~ .sidebar-label)) > .sidebar-label { display: none; }
+
+  .app-shell .catalog-grid { grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 24px 18px; }
+  .app-shell .catalog-grid:has(.format-thumbnail):not(:has(.format-poster)) { grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); }
+  .app-shell .card-info { gap: 2px 0; margin-top: 10px; }
+  .app-shell .card-info p { margin-top: 0; padding-right: 8px; }
+  .app-shell .history-meta { margin: 2px 0 0; }
+  .app-shell .live-guide { max-height: calc(100dvh - var(--bar) - 122px); }
+
+  .app-shell .youtube-bar { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+  .app-shell .youtube-tabs { flex: 1 1 auto; min-width: 0; gap: 8px; margin: 0; padding: 0; scrollbar-width: none; }
+  .app-shell .youtube-tabs button { padding: 0 15px; }
+  .app-shell .youtube-live-line { flex: none; width: auto; min-height: 44px; margin: 0; border-radius: 999px; }
+  .app-shell .youtube-live-line span { display: none; }
+  .app-shell .youtube-feed-heading { margin: 0 0 12px; }
+  .app-shell .youtube-feed-heading > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
+  .app-shell :is(.youtube-feed-heading, .youtube-collection-heading) h2 { margin: 0; font: 500 19px/1.4 "Manrope", sans-serif; letter-spacing: -.3px; }
+  .app-shell .youtube-feed-heading p { font-size: 13px; }
+
+  .app-shell .section-heading { margin-bottom: 12px; }
+  .app-shell .section-heading h2 { font-size: 19px; letter-spacing: -.3px; }
+  .app-shell :is(.media-section, .worlds) { margin-bottom: 26px; }
+  .app-shell .media-rail { padding-bottom: 6px; }
+  .app-shell .service-rail { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+  .app-shell .service-tile { min-height: 64px; padding: 10px 16px; border-radius: 12px; background: #ffffff05; }
+  .app-shell .service-tile:hover { background: #ffffff0d; }
+  .app-shell .service-copy { gap: 1px; }
+  .app-shell .my-list-group { margin-bottom: 28px; }
+  .app-shell .my-list-group > h2 { font: 500 19px/1.4 "Manrope", sans-serif; letter-spacing: -.3px; margin-bottom: 12px; }
+
+  .app-shell .dashboard-section-nav { margin-bottom: 18px; padding-bottom: 12px; }
+  .app-shell .dashboard-section-nav button { border-radius: 999px; }
+  .settings-dashboard .dashboard-panel { margin-bottom: 18px; padding: 24px 28px; }
+  .app-shell .dashboard-panel-heading { margin-bottom: 14px; }
+  .settings-dashboard .dashboard-panel-heading h2 { margin-bottom: 4px; }
+  .settings-dashboard .dashboard-setting { min-height: 68px; padding: 14px 0; }
+  .app-shell :is(.dashboard-setting, .dashboard-account, .dashboard-connection, .dashboard-profile) small { margin-top: 4px; }
+
+  .app-shell .phone-setup-notice { margin: 0 0 16px; padding: 14px 20px; }
+  .app-shell .iptv-bundle-notice { margin-bottom: 12px; }
+  .app-shell .saved-connections { gap: 10px; margin-bottom: 20px; }
+  .app-shell .saved-connection { padding: 12px 18px; }
+  .app-shell .connection-card { padding: 18px 20px; }
+  .app-shell .connection-card-top { margin-bottom: 14px; }
+  .app-shell .connection-card h2 { margin-bottom: 6px; font-size: 19px; }
+  .app-shell .connection-card p { min-height: 0; margin-bottom: 16px; }
+}
+/* Little room beside the title: the arrow alone says search. */
+@media (min-width: 801px) and (max-width: 1000px) {
+  .app-shell .page-heading .youtube-hub-search .button { gap: 0; padding: 0 12px; font-size: 0; }
+}
+/* Where the bar at the bottom stands clear of the categories, they may use the height beside it. */
+@media (min-width: 1020px) {
+  .app-shell .library-sidebar { max-height: calc(100dvh - var(--bar) - 28px); }
+}
+/* The buttons of a card end in line with its picture. A finger gets a larger button than the eye sees,
+   so its unseen edge may reach into the space around it instead of pushing the lines apart. */
+@media (min-width: 801px) {
+  .app-shell .card-info > .icon-button:last-child { margin-right: -7px; }
+}
+@media (min-width: 801px) and (pointer: coarse) {
+  .app-shell .card-info > .icon-button { margin-block: -7px; }
+  .app-shell .card-info > .icon-button:last-child { margin-right: -15px; }
+  .app-shell .program-button { margin-block: -6px; }
+}

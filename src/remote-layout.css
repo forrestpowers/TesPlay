@@ -52,7 +52,7 @@
 .remote-paired .library-heading h1 { margin: 0; font-size: 19px; letter-spacing: -.5px; }
 .remote-paired .library-heading .eyebrow { display: none; }
 /* The remote's global search already covers every connected library. */
-.remote-paired .library-main > .library-search { display: none; }
+.remote-paired .library-top > .library-search { display: none; }
 .remote-paired .catalog-grid { grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr)); gap: 18px 14px; }
 .remote-paired .catalog-grid:has(.format-thumbnail):not(:has(.format-poster)) { grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); }
 .remote-paired .catalog-grid:has(.format-logo):not(:has(.format-thumbnail)):not(:has(.format-poster)) { grid-template-columns: repeat(auto-fill, minmax(min(124px, 100%), 1fr)); }

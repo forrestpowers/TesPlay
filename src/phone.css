@@ -1,6 +1,7 @@
-/* A phone shows a page in one narrow column: whatever stands above the first title pushes it down by
-   its full height. Headings share a line with their buttons here, and the gaps between them are small. */
-@media (max-width: 680px) {
+/* A phone or a narrow window shows a page in one column: whatever stands above the first title pushes it
+   down by its full height. Headings share a line with their buttons here, and the gaps between them are
+   small. Wider screens have title-row.css. */
+@media (max-width: 800px) {
   .app-shell .page-section { padding-top: 12px; }
   .app-shell .page-heading { flex-flow: row wrap; align-items: center; gap: 8px 12px; margin-bottom: 16px; }
   .app-shell .page-heading h1 { margin: 0; font-size: 26px; }
@@ -14,21 +15,19 @@
   .app-shell .youtube-account { width: auto; margin-left: auto; gap: 4px; }
   /* The turning circle says it alone: with the word the buttons would jump to a line of their own and back. */
   .app-shell .page-heading .youtube-updating { gap: 0; font-size: 0; }
-  .app-shell .youtube-hub-search { margin-bottom: 12px; padding-block: 5px; }
+  .app-shell .page-heading .youtube-hub-search { order: 1; flex: 1 0 100%; max-width: none; margin: 0; padding-block: 5px; }
   .app-shell .youtube-tabs { margin-bottom: 12px; padding-bottom: 4px; }
   .app-shell .youtube-live-line { margin-bottom: 14px; }
   .app-shell .youtube-feed-heading { margin: 10px 0 14px; }
 
-  /* Title, search, categories, titles: the categories stand first in the page, as the column on the left of a wide screen. */
-  .app-shell .library-layout { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
-  .app-shell .library-main { display: contents; }
-  .app-shell .library-heading { order: -4; margin: 0 0 12px; }
+  .app-shell .library-layout { display: block; }
+  .app-shell .library-heading { margin: 0 0 12px; }
   .app-shell .library-heading h1 { margin: 0; }
   .app-shell .library-heading .text-button { margin-bottom: 8px; }
-  .app-shell .library-breadcrumbs { order: -3; margin-bottom: 12px; }
-  .app-shell .library-search { order: -2; margin-bottom: 10px; flex-wrap: nowrap; }
+  .app-shell .library-breadcrumbs { margin-bottom: 12px; }
+  .app-shell .library-search { margin-bottom: 10px; flex-wrap: nowrap; }
   .app-shell .library-search .inline-search { flex: 1 1 0; margin-bottom: 0; padding-block: 4px; }
-  .app-shell .library-sidebar { order: -1; position: static; border: 0; padding: 0 0 14px; }
+  .app-shell .library-sidebar { position: static; border: 0; padding: 0 0 14px; }
   /* Categories alone are one row to swipe through. Together with the kinds of a library they keep their lines. */
   .app-shell .library-sidebar:not(:has(> .sidebar-label ~ .sidebar-label)) { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; }
   .app-shell .library-sidebar:not(:has(> .sidebar-label ~ .sidebar-label)) > .sidebar-label { display: none; }

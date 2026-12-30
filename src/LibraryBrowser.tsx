@@ -53,6 +53,9 @@ export function SourceBrowser({connection:c,initialParent,initialKind='all',init
   const visibleItems=filterYouTubeItems(result.items,props.hideYouTubeShorts||false,props.connections,props.library.progress);
   const ordered=[...categories].sort((a,b)=>Number(starred(props.library,{connectionId:c.id,kind:'category',id:b.id,title:b.name}))-Number(starred(props.library,{connectionId:c.id,kind:'category',id:a.id,title:a.name}))||a.name.localeCompare(b.name));
   return <div className="library-layout">
+    <div className="library-top"><div className="library-heading"><div>{onBack&&<button className="text-button" onClick={onBack}><ArrowLeft size={17}/> All sources</button>}<span className="eyebrow">{c.name}</span><h1>{parent?.title||kinds.find(k=>k[0]===kind)?.[1]||c.name}</h1></div><RefreshButton label="Refresh library" onRefresh={()=>setRefresh(n=>n+1)}/></div>
+      <SearchBox query={draft} onChange={setDraft}/>
+    </div>
     <aside className="library-sidebar" aria-label={`${c.name} categories`}>
       <div className="sidebar-label">{c.name}</div>
       {c.type==='xtream'&&c.onDemand&&!parent&&kinds.filter(([id])=>!c.access||c.access.kinds.includes(id)).map(([id,title,Icon])=><button key={id} className={`sidebar-link ${kind===id?'selected':''}`} onClick={()=>{setKind(id);setCategories([]);choose('');setDraft('');}}><Icon size={18}/>{title}</button>)}
@@ -61,9 +64,7 @@ export function SourceBrowser({connection:c,initialParent,initialKind='all',init
       <div className="sidebar-categories">{ordered.map(value=><div key={value.id} className="sidebar-category"><button className={`sidebar-link ${category===value.id?'selected':''}`} onClick={()=>choose(value.id)}>{value.name}</button>{!parent&&<StarsButton value={{connectionId:c.id,kind:'category',id:value.id,title:value.name}} props={props}/>}</div>)}</div>
     </aside>
     <div className="library-main">
-      <div className="library-heading"><div>{onBack&&<button className="text-button" onClick={onBack}><ArrowLeft size={17}/> All sources</button>}<span className="eyebrow">{c.name}</span><h1>{parent?.title||kinds.find(k=>k[0]===kind)?.[1]||c.name}</h1></div><RefreshButton label="Refresh library" onRefresh={()=>setRefresh(n=>n+1)}/></div>
       {folders.length>0&&<div className="library-breadcrumbs"><button className="text-button" onClick={()=>{setFolders([]);choose('');}}>Library</button>{folders.map((f,index)=><button className="text-button" key={`${f.id}:${index}`} onClick={()=>{setFolders(a=>a.slice(0,index+1));choose('');}}><ArrowRight size={14}/>{f.title}</button>)}</div>}
-      <SearchBox query={draft} onChange={setDraft}/>
       {error&&<div className="form-error" role="alert">{error}</div>}
       {busy?<Busy/>:visibleItems.length?<Grid items={visibleItems} props={props} onOpen={open}/>:!error&&<Empty title="No titles here">{props.hideYouTubeShorts&&result.items.length?'Short videos are hidden. Change this in Settings or choose another category.':'Choose another category or search.'}</Empty>}
       {(page>1||result.hasMore||result.nextPageToken)&&<div className="pagination"><button className="button ghost" disabled={page===1||busy} onClick={()=>setPage(p=>p-1)}><ChevronLeft size={16}/>Previous</button><span>Page {page}</span><button className="button ghost" disabled={busy||!result.hasMore&&!result.nextPageToken} onClick={()=>{if(result.nextPageToken)setTokens(t=>{const a=[...t];a[page]=result.nextPageToken!;return a;});setPage(p=>p+1);}}>Next<ArrowRight size={16}/></button></div>}

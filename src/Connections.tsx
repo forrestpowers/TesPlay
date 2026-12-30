@@ -157,14 +157,7 @@ export default function Connections({
   return (
     <section className="page-section">
       {!embedded && <div className="page-heading">
-        <div>
-          <span className="eyebrow">ALL YOUR WORLDS, TOGETHER</span>
-          <h1>Your connections</h1>
-          <p>
-            Your API keys and provider accounts, saved securely with your
-            TesPlay account.
-          </p>
-        </div>
+        <h1>Connections</h1>
         <span className="count-pill">
           <Cable size={16} />
           {connections.length} connected
