@@ -12,7 +12,7 @@
 .channel-guide-head .modal-head { margin: 0; }
 .channel-guide-head h2 { overflow-wrap: anywhere; }
 .channel-guide-days { display: flex; gap: 8px; margin: 12px -24px 0; padding: 2px 24px 4px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: #4d464d transparent; }
-.channel-guide-days button { flex: 0 0 auto; min-height: 44px; padding: 0 16px; border: 1px solid #ffffff14; border-radius: 22px; background: #ffffff08; color: #bcb6c0; font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.channel-guide-days button { flex: 0 0 auto; min-height: 44px; padding: 0 16px; border: 1px solid #ffffff14; border-radius: 22px; background: #ffffff08; color: var(--text); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
 .channel-guide-days button:hover { background: #ffffff12; color: #fff; }
 .channel-guide-days button[aria-pressed=true] { border-color: #f5654560; background: #f5654520; color: var(--accent-text); }
 .channel-guide-list { list-style: none; margin: 0; padding: 0; }

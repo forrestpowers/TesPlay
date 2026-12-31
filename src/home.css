@@ -1,7 +1,7 @@
 .home-content { padding: 24px var(--pad) 0; }
 .worlds { margin-bottom: 40px; }
 .worlds .section-heading { margin-bottom: 16px; }
-.worlds .section-heading .text-button { color: var(--muted); font-size: 13px; }
+.worlds .section-heading .text-button { color: var(--secondary); font-size: 13px; }
 .service-rail { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
 .service-tile {
   min-width: 0; min-height: 88px; display: flex; align-items: center; gap: 12px;

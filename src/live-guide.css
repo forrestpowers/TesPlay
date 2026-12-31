@@ -68,7 +68,7 @@
 
 /* Cards or guide, beside the search box. */
 .view-switch { display: inline-flex; flex-shrink: 0; padding: 4px; gap: 2px; border-radius: 10px; background: #101013; border: 1px solid var(--line); }
-.view-switch button { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+.view-switch button { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--secondary); font: inherit; font-size: 13px; cursor: pointer; }
 .view-switch button[aria-pressed=true] { background: #ffffff10; color: var(--text); }
 
 @media (max-width: 680px) {
