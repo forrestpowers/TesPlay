@@ -125,7 +125,7 @@ export default function LiveGuide({ items, onOpen, onGuide }: { items: MediaItem
           {kept && <div className="guide-past">{item.catchupDays && <button className="icon-button" aria-label={`Past programs on ${item.title}`} title="Catch-up" onClick={() => onGuide(item)}><History size={18}/></button>}</div>}
           <div className="guide-track">
             {placed.map(program => <button key={`${program.start}:${program.title}`} className={`guide-program ${program.live ? 'live' : ''}`}
-              style={{ '--at': program.offset, '--length': program.length, '--progress': program.progress } as React.CSSProperties}
+              style={{ '--at': program.offset, '--length': program.length } as React.CSSProperties}
               aria-label={`${program.title}, ${clockTime(program.start)} to ${clockTime(program.end)}${program.live ? ', on now. Watch' : ''}`}
               onClick={() => program.live ? onOpen(item) : setChosen({ item, program })}>
               <strong>{program.clippedStart && <span aria-hidden="true">‹ </span>}{program.title}</strong>

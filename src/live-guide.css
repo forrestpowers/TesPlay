@@ -1,6 +1,8 @@
 /* Live TV program guide: channels down the left, a four-hour timeline across. */
 .live-guide {
   --guide-minute: 5px; --guide-channel: 208px; --guide-past: 0px; --guide-row: 64px; --guide-surface: #141416;
+  /* Solid, as the line for "now" runs behind the programs. What is on now stands out from what comes later. */
+  --guide-live: #34343b; --guide-later: #222226; --guide-bar: #d3d2da;
   position: relative; overflow: auto;
   max-height: calc(100dvh - 240px); min-height: 320px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--guide-surface);
@@ -25,36 +27,37 @@
   color: var(--text); text-align: left; font: inherit; cursor: pointer;
 }
 .guide-channel:hover, .guide-channel:focus-visible { background: #1d1d20; }
-.guide-corner { z-index: 4; cursor: default; font-size: 12px; color: var(--muted); }
+.guide-corner { z-index: 4; cursor: default; font-size: 13px; color: var(--secondary); }
 .guide-corner:hover { background: var(--guide-surface); }
 .guide-logo { position: relative; flex: 0 0 40px; height: 40px; display: grid; place-items: center; border-radius: 8px; background: #202025; color: var(--muted); overflow: hidden; }
 .guide-logo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: 4px; background: #202025; }
-.guide-name { min-width: 0; font-size: 13px; line-height: 1.25; font-weight: 550; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.guide-name { min-width: 0; font-size: 14px; line-height: 1.25; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .guide-track { position: relative; min-width: 0; }
 .guide-mark {
   position: absolute; top: 0; bottom: 0; left: calc(var(--at) * var(--guide-minute));
   display: flex; align-items: center; padding: 0 8px; border-left: 1px solid var(--line);
-  font-size: 12px; color: var(--muted); white-space: nowrap;
+  font-size: 13px; color: var(--secondary); white-space: nowrap;
 }
 .guide-program {
   position: absolute; top: 5px; bottom: 5px; overflow: hidden;
-  left: calc(var(--at) * var(--guide-minute) + 2px); width: calc(var(--length) * var(--guide-minute) - 4px);
-  display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 6px 10px;
-  border: 1px solid #ffffff10; border-radius: 8px; background: #ffffff09;
+  left: calc(var(--at) * var(--guide-minute) + 3px); width: calc(var(--length) * var(--guide-minute) - 6px);
+  display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 6px 11px;
+  border: 0; border-radius: 9px; background: var(--guide-later);
   color: var(--text); text-align: left; font: inherit; cursor: pointer;
 }
-.guide-program:hover, .guide-program:focus-visible { background: #ffffff14; }
-.guide-program strong { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.guide-program small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.guide-program.live { background: #f5654516; border-color: #f565453d; }
-.guide-program.live:hover, .guide-program.live:focus-visible { background: #f5654526; }
-.guide-program.live::after { content: ''; position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--progress) * 100%); background: var(--accent); }
+.guide-program:hover, .guide-program:focus-visible { background: #2c2c31; }
+.guide-program strong { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.guide-program small { font-size: 12px; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.guide-program.live { background: var(--guide-live); box-shadow: inset 0 0 0 1px #ffffff24; }
+.guide-program.live:hover, .guide-program.live:focus-visible { background: #404048; }
+/* How far it is: from the left of the block to the line for "now", 3px being where the block begins. */
+.guide-program.live::after { content: ''; position: absolute; left: 0; bottom: 0; height: 3px; width: calc((var(--guide-now) - var(--at)) * var(--guide-minute) - 3px); background: var(--guide-bar); }
 .guide-now {
-  position: absolute; top: 0; bottom: 0; z-index: 1; width: 2px; pointer-events: none;
-  left: calc(var(--guide-channel) + var(--guide-past) + var(--guide-now) * var(--guide-minute) - 1px); background: var(--accent); opacity: .85;
+  position: absolute; top: 0; bottom: 0; width: 2px; pointer-events: none;
+  left: calc(var(--guide-channel) + var(--guide-past) + var(--guide-now) * var(--guide-minute) - 1px); background: var(--accent);
 }
-.guide-empty { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--muted); white-space: nowrap; }
-.guide-empty.loading { left: 2px; right: auto; width: min(420px, calc(100% - 4px)); height: calc(var(--guide-row) - 10px); border-radius: 8px;
+.guide-empty { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); padding: 0 6px; font-size: 13px; color: var(--muted); background: var(--guide-surface); white-space: nowrap; }
+.guide-empty.loading { left: 3px; right: auto; width: min(420px, calc(100% - 4px)); height: calc(var(--guide-row) - 10px); border-radius: 9px;
   background: linear-gradient(90deg, #ffffff06, #ffffff0d, #ffffff06) 0 0 / 200% 100%; }
 /* Only rows that have come near the screen move; the guide marks them and sets a delay that keeps them in step. */
 .guide-empty.loading[data-near] { animation: guide-loading 1.4s linear infinite; }
@@ -72,9 +75,9 @@
   .live-guide { --guide-minute: 3.4px; --guide-channel: 112px; --guide-row: 58px; max-height: calc(100dvh - 190px); margin: 0 -4px; }
   .guide-channel { gap: 7px; padding: 0 8px; }
   .guide-logo { flex-basis: 30px; height: 30px; border-radius: 6px; }
-  .guide-name { font-size: 11px; }
-  .guide-program { padding: 5px 8px; }
-  .guide-program strong { font-size: 12px; }
+  .guide-name { font-size: 12px; }
+  .guide-program { padding: 5px 9px; }
+  .guide-program strong { font-size: 13px; }
   .view-switch button span { display: none; }
   .view-switch button { padding: 0 10px; }
 }

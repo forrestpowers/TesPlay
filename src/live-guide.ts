@@ -7,8 +7,6 @@ export type PlacedProgram = GuideProgram & {
   /** Minutes of the block inside the window. */
   length: number;
   live: boolean;
-  /** Share of a live program already shown, 0 to 1. */
-  progress: number;
   /** It began before the window: its start time is not on screen. */
   clippedStart: boolean;
 };
@@ -49,7 +47,6 @@ export function placePrograms(programs: GuideProgram[], window: GuideWindow, now
       offset: (from - window.start) / 60_000,
       length: (to - from) / 60_000,
       live: start <= now && now < end,
-      progress: Math.min(1, Math.max(0, (now - start) / (end - start))),
       clippedStart: start < from,
     });
   }
