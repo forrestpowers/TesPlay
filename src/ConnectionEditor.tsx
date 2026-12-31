@@ -121,7 +121,7 @@ export default function ConnectionEditor({ adding, editing, editConfig, configur
           )}
           {youtubeDevice && (
             <p className="form-help">
-              Browses YouTube the way the YouTube TV app does: your real Home feed, subscriptions, playlists and watch history. You get a short code to enter at google.com/device on your phone.
+              Browses YouTube the way the YouTube TV app does: your real recommendations, subscriptions, playlists and watch history. You get a short code to enter at google.com/device on your phone.
               {!editing && ' Save first; the sign-in code appears next.'}
             </p>
           )}

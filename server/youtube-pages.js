@@ -102,3 +102,38 @@ export function newestFirst(sources, { count = 40, budget = 30, now = Date.now, 
     return { items, partial, errors, waiting: open.filter(source => source.bound === Infinity).length, more: pool.length || open.length ? page : null };
   };
 }
+
+/** What people come to a list for: no broadcast, no Short, and nothing so short that hiding Shorts hides it too. */
+const ordinary = item => !item.contentKind && !(item.duration <= 180);
+/**
+ * One page out of the short ones YouTube sends, eight to ten videos each: goes on until it holds
+ * `enough` ordinary videos nobody was shown before, or `asks` more pages were read. `ordered` puts
+ * it newest first: YouTube begins a feed with a few picks that are older than what follows them,
+ * and those wait for the page on which the feed has come that far. What it holds back is kept
+ * with the way on (`next`), so any number of visitors can go on from the same page.
+ */
+export async function fullPage(page, { enough = 18, asks = 4, ordered = false, patience = 5000, now = Date.now, held = [], sent = new Set() } = {}, ...context) {
+  const pool = new Map(held.map(entry => [entry.item.id, entry]));
+  let ready = [], reached = Infinity, next = null, timer;
+  const enoughWaiting = new Promise(resolve => { timer = setTimeout(resolve, patience); });
+  for (let asked = 0; ; asked++) {
+    const list = dated(page.items, now());
+    for (const entry of list) if (!pool.has(entry.item.id) && !sent.has(entry.item.id)) pool.set(entry.item.id, entry);
+    next = page.next;
+    reached = !ordered || !next ? -Infinity : list.at(-1)?.at ?? reached;
+    ready = [...pool.values()].filter(entry => entry.at >= reached);
+    if (!next || asked >= asks || ready.filter(entry => ordinary(entry.item)).length >= enough) break;
+    // A page that fails or is slow is asked for again by "Load more"; the videos there are do not wait for it.
+    const asking = next(...context);
+    const more = await (ready.length ? Promise.race([asking.catch(() => undefined), enoughWaiting]) : asking).catch(error => { clearTimeout(timer); throw error; });
+    if (!more) break;
+    page = more;
+  }
+  clearTimeout(timer);
+  if (ordered) ready.sort((a, b) => b.at - a.at);
+  const shown = new Set([...sent, ...ready.map(entry => entry.item.id)]), rest = [...pool.values()].filter(entry => !shown.has(entry.item.id));
+  return {
+    items: ready.map(entry => entry.item),
+    next: next ? async (...current) => fullPage(await next(...current), { enough, asks, ordered, patience, now, held: rest, sent: shown }, ...current) : null,
+  };
+}

@@ -491,3 +491,6 @@ html:has(.cinema-remote),body:has(.cinema-remote){height:100%;min-width:0;overfl
 /* YouTube: the title and its buttons, then the search in a row of its own. */
 .cinema-remote .youtube-hub .page-heading { flex-wrap: wrap; }
 .cinema-remote .youtube-hub .page-heading > .youtube-hub-search { order: 1; flex: 1 0 100%; width: 100%; margin: 0; }
+/* Two narrow columns: how old a video is needs the whole width, so its button stands beside the channel only. */
+.remote-library .card-info.with-facts .favorite { grid-area: 2 / 3; margin-block: -8px; }
+.remote-library .card-info .card-facts { grid-column: 1 / -1; }

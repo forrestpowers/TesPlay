@@ -44,7 +44,7 @@ Connect **Xtream Codes · M3U · YouTube**. You supply your own accounts and any
 | --- | --- | --- |
 | Xtream Codes IPTV | Live TV, program guide, catch-up of past programs where the provider keeps them, and selectable categories (movies and series are off by default because most are H.265; `IPTV_ON_DEMAND=1` turns them on, and with the GPU transcoder configured H.265 titles are converted to H.264) | Your legally authorized provider URL and credentials |
 | M3U IPTV | Playlist import and grouped channels | Your own authorized playlist; XMLTV guide import is not implemented |
-| YouTube | Home feed, subscriptions, watch history, search, channels, playlists and TesPlayer playback (720p30 by default) with subtitles; paid sponsor parts marked in SponsorBlock are skipped | A Google account, signed in with a code on your phone (no Google Cloud setup); optional yt-dlp resolver as playback fallback |
+| YouTube | Recommendations, subscriptions, watch history, search, channels, playlists and TesPlayer playback (720p30 by default) with subtitles; paid sponsor parts marked in SponsorBlock are skipped | A Google account, signed in with a code on your phone (no Google Cloud setup); optional yt-dlp resolver as playback fallback |
 
 Service availability, codecs, provider quotas and simultaneous-stream limits still apply. Native Crunchyroll, Jellyfin/Emby adapters, DRM playback and general screen mirroring are not implemented. Plex, Stremio, Google Drive and server-folder connections have been removed; a connection of one of those types saved earlier still lists in Settings so it can be removed, but no longer browses or plays.
 
@@ -256,7 +256,7 @@ The provider (`brainicism/bgutil-ytdlp-pot-provider`) stays on the internal Comp
 <a name="youtube-sign-in-on-this-screen"></a>
 
 <details>
-<summary><strong>YouTube: sign in on this screen (real Home feed, no API quota)</strong></summary>
+<summary><strong>YouTube: sign in on this screen (real recommendations, no API quota)</strong></summary>
 
 This mode browses YouTube the way the YouTube TV app does, signed in to your Google account, so the YouTube hub shows your real **Home** feed, the newest uploads from every subscription, your account **watch history**, quota-free search, channel pages and playlists. Signing in works like a TV: TesPlay shows a short code and `google.com/device`; you enter the code on your phone. Nothing is typed on the car screen, no Google Cloud project and no redirect URL are needed.
 

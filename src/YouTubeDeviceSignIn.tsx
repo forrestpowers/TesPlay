@@ -57,7 +57,7 @@ export default function YouTubeDeviceSignIn({ connectionId, signedIn, onChanged 
     <div className="signin-panel youtube-device-signin" aria-live="polite">
       {state.status === 'authorized' ? (
         <>
-          <p className="youtube-device-done"><Check size={18} /> Signed in with Google. Your Home feed, subscriptions and history are available in YouTube.</p>
+          <p className="youtube-device-done"><Check size={18} /> Signed in with Google. Your recommendations, subscriptions and history are available in YouTube.</p>
           <button type="button" className="button ghost full" disabled={busy} onClick={() => void signOut()}><LogOut size={17} /> Sign out of Google</button>
         </>
       ) : state.status === 'pending' && state.userCode ? (
@@ -71,7 +71,7 @@ export default function YouTubeDeviceSignIn({ connectionId, signedIn, onChanged 
         </>
       ) : (
         <>
-          <p>{state.status === 'denied' ? 'Google reported that access was denied. Start again to retry.' : state.status === 'expired' ? 'The code expired before it was entered. Start again for a new code.' : 'Sign in with your Google account to see your real Home feed, subscriptions, playlists and watch history. You enter a short code on your phone; nothing is typed on this screen.'}</p>
+          <p>{state.status === 'denied' ? 'Google reported that access was denied. Start again to retry.' : state.status === 'expired' ? 'The code expired before it was entered. Start again for a new code.' : 'Sign in with your Google account to see your real recommendations, subscriptions, playlists and watch history. You enter a short code on your phone; nothing is typed on this screen.'}</p>
           <button type="button" className="button primary full" disabled={busy} onClick={() => void start()}>
             {busy ? <LoaderCircle className="spin" size={18} /> : state.status === 'none' ? <ArrowUpRight size={17} /> : <RefreshCw size={17} />} Sign in with Google on this screen
           </button>

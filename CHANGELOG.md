@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- YouTube opens on **Recommended**: what YouTube suggests to your account. It is the former Home tab under a name that says so, and a page of it now holds at least 18 videos; it used to be the eight to ten YouTube sends at a time.
+- YouTube videos say how often they were watched and how old they are, on a line below the channel: in Recommended, Latest, Favorites, search, channels and on Home. Broadcasts say how many are watching there. Saved videos show their age only, as a saved number of views would soon be wrong.
+- Latest runs newest first throughout. YouTube puts a few picks of its own at the front, some of them ten days old; they now stand where their date puts them.
 - One row at the top on car screens and desktops. The name, the title of the page, its search and its buttons share it, and the page starts right below: on a screen of 1180 by 760 the first films stand at 81 instead of 333 points from the top, the first YouTube videos at 143 instead of 465. Two full rows of films fit where one did.
 - The bar at the bottom of every page is gone. Connections, History and Settings are in the menu at the top right, which now opens below its button.
 - Tidier pages: no filler lines above and below the titles, one size for section titles, the search in the shape of the navigation, buttons of a title in line with its picture, and no "IPTV" on every poster. A playlist with a name of its own still shows it.

@@ -1601,6 +1601,8 @@ form {
 .card-direct-play:hover { background:var(--accent); }
 .card-info .card-details { flex-shrink:0; padding:6px; }
 .card-info .favorite { flex-shrink:0; }
+/* A YouTube video has two lines below its title; its button stands beside both. */
+.card-info.with-facts .favorite { grid-area:2 / 3 / span 2; }
 @media (hover:none) { .card-direct-play { opacity:1; } }
 @media (max-width:680px) {
   .card-info { gap:3px; }

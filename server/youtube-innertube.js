@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { providerError, validateRemoteUrl } from './media.js';
 import { plainText } from './text.js';
 import { createLiveSession } from './youtube-live.js';
-import { createAnswerCache, gather, interleave, newestFirst } from './youtube-pages.js';
+import { createAnswerCache, fullPage, gather, interleave, newestFirst } from './youtube-pages.js';
 import { needsToken, subtitleTracks } from './youtube-subtitles.js';
 import { allowLargeResponseHeaders } from './fetch-limits.js';
 
@@ -45,7 +45,7 @@ const text = value => plainText(value == null ? '' : typeof value === 'string' ?
 /** Every YouTube connection signs in with the phone (InnerTube); the Data API key and web sign-in are gone. */
 export function isInnertubeMode(c) { return c?.type === 'youtube' || c?.config?.authMode === 'innertube'; }
 export function innertubeSignedIn(c) { return isInnertubeMode(c) && typeof c.config.tvRefreshToken === 'string' && c.config.tvRefreshToken.length > 0; }
-export const SIGN_IN_REQUIRED = 'Sign in with Google on this screen from YouTube settings to see your Home feed, subscriptions and history.';
+export const SIGN_IN_REQUIRED = 'Sign in with Google on this screen from YouTube settings to see your recommendations, subscriptions and history.';
 export const RECONNECT_REQUIRED = 'Google authorization for YouTube has expired or was revoked. Open Connections and sign in on this screen again.';
 
 /** "3 days ago" style text to an ISO date, so feeds sort newest first. */
@@ -54,6 +54,14 @@ export function relativeDate(value, now = Date.now()) {
   if (!match) return undefined;
   const units = { second: 1000, minute: 60000, hour: 3600000, day: 86400000, week: 7 * 86400000, month: 30 * 86400000, year: 365 * 86400000 };
   return new Date(now - Number(match[1]) * units[match[2].toLowerCase()]).toISOString();
+}
+const roughly = new Intl.NumberFormat('en', { notation: 'compact', roundingMode: 'trunc' });
+/** "9.7K views" to "9.7K"; a count written out ("1,234,567 views") is cut down the way YouTube does it. */
+export function viewCount(value) {
+  const match = /^([\d.,]+)\s?([KMB])?\s+views?\b/i.exec(String(value || ''));
+  if (!match) return undefined;
+  const count = match[2] ? 0 : Number(match[1].replace(/[.,]/g, ''));
+  return match[2] ? match[1] + match[2].toUpperCase() : count ? roughly.format(count) : undefined;
 }
 /** "1:02:03" / "12:34" to seconds. */
 export function clockDuration(value) {
@@ -105,13 +113,14 @@ export function videoItem(node, { connectionId, channel } = {}, now = Date.now()
   if (!title || ['Private video', 'Deleted video', '[Private video]', '[Deleted video]'].includes(title)) return null;
   const parts = lockupParts(node);
   const lines = type === 'Tile' ? tileLines(node) : [];
-  const author = node.author?.name ? text(node.author.name) : text(parts.find(t => runEndpointId(t, 'browseId'))) || (lines.length && !/\b(?:views|watching|waiting|ago)\b|^(?:Scheduled for|Premieres)\b/i.test(lines[0]) ? lines[0] : '') || channel?.title || '';
+  const author = node.author?.name ? text(node.author.name) : text(parts.find(t => runEndpointId(t, 'browseId'))) || (lines.length && !/\b(?:views?|watching|waiting|ago)\b|^(?:Scheduled for|Premieres)\b/i.test(lines[0]) ? lines[0] : '') || channel?.title || '';
   const channelId = [node.author?.id, node.channel_id, ...parts.map(t => runEndpointId(t, 'browseId')), channel?.id].find(v => CHANNEL_ID.test(String(v || '')));
   const durationValue = node.duration?.seconds ?? (typeof node.duration === 'object' && node.duration ? clockDuration(text(node.duration)) : typeof node.duration === 'number' ? node.duration : undefined) ?? clockDuration(text(node.length_text)) ?? overlayBadges(node).map(clockDuration).find(Boolean);
   const publishedText = text(node.published) || [...parts.map(text), ...lines].find(t => /\bago\b/i.test(t)) || '';
   const words = [...parts.map(text), ...lines, publishedText, text(node.short_view_count), text(node.view_count)];
   const air = airState(node, words);
   const viewers = air === 'live' && words.map(t => /^([\d.,]+\s?[KMB]?)\s+watching\b/i.exec(t)?.[1]).find(Boolean);
+  const views = air ? undefined : words.map(viewCount).find(Boolean);
   const short = SHORT_TYPES.has(type) || node.content_type === 'SHORT' || tileType(node) === 'SHORTS';
   const thumbnails = node.thumbnails || node.content_image?.image || node.content_image?.primary_thumbnail?.image || node.thumbnail?.image || node.header?.thumbnail || [];
   return {
@@ -124,6 +133,7 @@ export function videoItem(node, { connectionId, channel } = {}, now = Date.now()
     ...(relativeDate(publishedText, now) ? { publishedAt: relativeDate(publishedText, now) } : {}),
     ...(air === 'live' ? { contentKind: 'live' } : short ? { contentKind: 'short' } : air ? { contentKind: air } : {}),
     ...(viewers ? { viewers } : {}),
+    ...(views ? { views } : {}),
   };
 }
 export function channelItem(node) {
@@ -349,6 +359,8 @@ export function createInnertubeService({
   potProviderUrl = env.YOUTUBE_POT_PROVIDER_URL || '', potLifetime = 5 * 3600000,
   sabr = null, sabrMode = env.YOUTUBE_SABR || 'auto', liveSession = createLiveSession,
   resolvedLifetime = 30 * 60000,
+  /** How many ordinary videos a page of Recommended or Latest holds at least, as long as YouTube has more. */
+  videosPerPage = 18,
 } = {}) {
   // youtube.com answers with more headers than Node's fetch accepts by default.
   if (fetchImpl === globalThis.fetch) allowLargeResponseHeaders();
@@ -356,7 +368,7 @@ export function createInnertubeService({
   const clients = new Map(); // `${connectionId}:${role}` -> { key, promise }; roles: see signedClient
   const pages = new Map(); // continuation token -> { feed, userId, connectionId, expires, map }
   const resolved = new Map(); // `${connectionId}:${videoId}` -> { result, expires }: stream URLs stay valid for hours
-  // The first page of Home, Latest and Subscriptions, per account and visitor, so that opening them again is instant.
+  // The first page of Recommended, Latest and Subscriptions, per account and visitor, so that opening them again is instant.
   const firstPages = createAnswerCache({ lifetime: 5 * 60000, max: 300, now });
   const channelLists = createAnswerCache({ lifetime: 10 * 60000, max: 600, now }); // uploads per channel, first page
   const onAir = createAnswerCache({ lifetime: 2 * 60000, max: 1000, now }); // what is on air, per channel
@@ -618,15 +630,19 @@ export function createInnertubeService({
     return { ...result, next: page.continuation ? (r, own) => tvPage(r, own, { continuation: page.continuation }, kind) : null };
   }
   /** The first page of a tab, asked again after five minutes or for the Refresh button (`fresh`). */
-  function firstPage(req, c, browseId, kind, options) {
+  function firstPage(req, c, browseId, kind, options) { return keptPage(req, c, browseId, () => tvPage(req, c, { browseId }, kind), options); }
+  function keptPage(req, c, name, work, options) {
     const account = createHash('sha256').update(String(getConnection(req, c.id).config.tvRefreshToken)).digest('hex').slice(0, 16);
-    return firstPages.load(`${c.id}:${req.user.id}:${account}:${browseId}`, () => tvPage(req, c, { browseId }, kind), options);
+    return firstPages.load(`${c.id}:${req.user.id}:${account}:${name}`, work, options);
   }
+  /** Recommended and Latest: several of YouTube's short pages in one. Other tabs share its first page (see `live`). */
+  const filled = ordered => (req, c, browseId, kind, options) => keptPage(req, c, `${browseId}:filled`, async () => fullPage(await firstPage(req, c, browseId, kind, options), { enough: videosPerPage, ordered, now }, req, c), options);
   // Every copy of a kept page goes out with a page token of its own (`hand`), so "Load more" works on each.
   const browse = (browseId, kind, read = firstPage) => async (req, c, token, options) => token ? continuation(req, c, token) : hand(req, c, await read(req, c, browseId, kind, options));
   const askAlways = (req, c, browseId, kind) => tvPage(req, c, { browseId }, kind);
-  const home = browse('FEwhat_to_watch', 'items');
-  const subscriptionsFeed = browse('FEsubscriptions', 'items');
+  // YouTube's own Home page: what it recommends to this account.
+  const home = browse('FEwhat_to_watch', 'items', filled(false));
+  const subscriptionsFeed = browse('FEsubscriptions', 'items', filled(true));
   const channels = browse('FEchannels', 'channels');
   // History changes with every video watched here, and playlists are short and seldom opened.
   const history = browse('FEhistory', 'items', askAlways);

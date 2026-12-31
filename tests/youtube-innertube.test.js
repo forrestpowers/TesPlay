@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
 import {
-  createInnertubeService, registerInnertubeRoutes, videoItem, channelItem, playlistItem, chooseStreams, pickVideo, videoCodec, videoQualities, youtubeCodecs, youtubeHeight, audioRank, relativeDate, clockDuration, rawTvPage, TV_SCOPES, TV_PLAYER_CLIENT, SIGN_IN_REQUIRED,
+  createInnertubeService, registerInnertubeRoutes, videoItem, channelItem, playlistItem, chooseStreams, pickVideo, videoCodec, videoQualities, youtubeCodecs, youtubeHeight, audioRank, relativeDate, viewCount, clockDuration, rawTvPage, TV_SCOPES, TV_PLAYER_CLIENT, SIGN_IN_REQUIRED,
 } from '../server/youtube-innertube.js';
 import { channelPage, lockup as webVideo } from './fixtures/fake-youtube.js';
 
@@ -32,7 +32,7 @@ test('item mappers read youtubei.js nodes into MediaItem shapes and reject malfo
   assert.deepEqual(classic, { id: 'aqz-KE-bpKQ', connectionId: 'c1', source: 'YouTube', providerType: 'youtube', type: 'video', title: 'Big Buck Bunny', description: 'An open movie', poster: 'https://i.ytimg.com/vi/aqz-KE-bpKQ/hq720.jpg', subtitle: 'Blender', categoryLabel: 'Blender', channelId: 'UCSMOQeBJ2RAnuFungnQOxLg', duration: 635, publishedAt: '2026-11-10T12:00:00.000Z' });
   const channelPage = videoItem(lockup('pvUy69I_Xuk', "What's New", ['322K views', '2 weeks ago'], { badge: '28:01' }), { connectionId: 'c1', channel: { id: 'UCSMOQeBJ2RAnuFungnQOxLg', title: 'Blender' } }, NOW);
   assert.equal(channelPage.subtitle, 'Blender'); assert.equal(channelPage.channelId, 'UCSMOQeBJ2RAnuFungnQOxLg'); assert.equal(channelPage.duration, 1681); assert.equal(channelPage.publishedAt, '2026-11-09T12:00:00.000Z');
-  assert.equal(channelPage.poster, 'https://i.ytimg.com/vi/x/hq720.jpg');
+  assert.equal(channelPage.poster, 'https://i.ytimg.com/vi/x/hq720.jpg'); assert.equal(channelPage.views, '322K');
   const author = { ...run('Blender'), runs: [{ text: 'Blender', endpoint: { payload: { browseId: 'UCSMOQeBJ2RAnuFungnQOxLg' } } }] };
   const playlistVideo = videoItem(lockup('MF1qEhBSfq4', 'First Steps', [author, '4.4M views']), {}, NOW);
   assert.equal(playlistVideo.subtitle, 'Blender'); assert.equal(playlistVideo.channelId, 'UCSMOQeBJ2RAnuFungnQOxLg'); assert.equal(playlistVideo.duration, 754);
@@ -46,7 +46,7 @@ test('item mappers read youtubei.js nodes into MediaItem shapes and reject malfo
   assert.equal(videoItem(lockup('MF1qEhBSfq4', 'Premiere', ['Premieres 12/28/26, 11:00 AM'], { badge: '' }), {}, NOW).contentKind, 'upcoming');
   assert.equal(videoItem({ type: 'Video', video_id: 'MF1qEhBSfq4', title: run('No length given'), is_live: true, thumbnail_overlays: [], published: run('2 days ago') }, {}, NOW).contentKind, undefined, 'youtubei.js calls every video without a length live');
   const onAir = videoItem(lockup('MF1qEhBSfq4', 'On air', ['5.2K watching'], { badge: 'LIVE' }), {}, NOW);
-  assert.equal(onAir.contentKind, 'live'); assert.equal(onAir.viewers, '5.2K'); assert.equal(onAir.duration, undefined);
+  assert.equal(onAir.contentKind, 'live'); assert.equal(onAir.viewers, '5.2K'); assert.equal(onAir.views, undefined); assert.equal(onAir.duration, undefined);
   assert.equal(videoItem(lockup('MF1qEhBSfq4', 'Upright broadcast', ['12 watching'], { type: 'SHORT', badge: 'LIVE' }), {}, NOW).contentKind, 'live', 'a broadcast is never a Short');
   assert.equal(videoItem({ type: 'Video', video_id: 'short', title: run('bad') }, {}, NOW), null);
   assert.equal(videoItem({ type: 'Video', video_id: 'MF1qEhBSfq4', title: run('[Private video]') }, {}, NOW), null);
@@ -60,6 +60,7 @@ test('item mappers read youtubei.js nodes into MediaItem shapes and reject malfo
   assert.equal(playlistItem({ type: 'GridPlaylist', id: 'aqz-KE-bpKQ', title: run('looks like a video id') }), null);
   assert.equal(relativeDate('Streamed 3 hours ago', NOW), '2026-11-23T09:00:00.000Z');
   assert.equal(relativeDate('in 2 hours', NOW), undefined);
+  for (const [said, count] of [['9.7K views', '9.7K'], ['2M views', '2M'], ['1 view', '1'], ['999 views', '999'], ['1,234,567 views', '1.2M'], ['12,999 views', '12K'], ['No views', undefined], ['5.2K watching', undefined], ['Top 10 views in Norway', undefined], ['', undefined]]) assert.equal(viewCount(said), count, said);
   assert.equal(clockDuration('1:02:03'), 3723); assert.equal(clockDuration('LIVE'), undefined);
 });
 
@@ -228,7 +229,7 @@ function fixture({ config = {}, info, fetchResponses = [], probe = async () => t
   };
   const service = createInnertubeService({
     getConnection: (_req, id) => connections.get(id), saveConfig: (_req, c, patch) => { saved.push(patch); const current = connections.get(c.id); current.config = { ...current.config, ...patch }; },
-    env: {}, fetchImpl, now: () => NOW, createInnertube, log: { warn: () => {} }, requestTimeout: 2000, probe, visitorData: async () => visitors.shift() || 'visitor-n', potProviderUrl, maxHeight: 1080, sabr, sabrMode, ...(liveSession ? { liveSession } : {}),
+    env: {}, fetchImpl, now: () => NOW, createInnertube, log: { warn: () => {} }, requestTimeout: 2000, videosPerPage: 1, probe, visitorData: async () => visitors.shift() || 'visitor-n', potProviderUrl, maxHeight: 1080, sabr, sabrMode, ...(liveSession ? { liveSession } : {}),
   });
   return { service, connections, saved, fetchCalls, created, req: { user: { id: 'owner' } } };
 }

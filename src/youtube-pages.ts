@@ -12,6 +12,22 @@ export const LIVE_TITLES: Record<LiveGroup['id'], string> = {
 export const LIVE_FOR = 10 * 60000;
 export const isOnAir = (item: MediaItem): boolean => item.contentKind === 'live';
 
+const DAY = 24 * 60, AGES = [['year', 365 * DAY, 365 * DAY], ['month', 30 * DAY, 30 * DAY], ['week', 7 * DAY, 14 * DAY], ['day', DAY, DAY], ['hour', 60, 60], ['minute', 1, 1]] as const;
+/** "3 days ago", in the steps YouTube counts in: days up to 13, then weeks. */
+export function videoAge(publishedAt?: string, now = Date.now()): string | undefined {
+  const minutes = Math.floor((now - Date.parse(publishedAt || '')) / 60000);
+  if (Number.isNaN(minutes)) return;
+  const [unit, length] = AGES.find(([, , from]) => minutes >= from) || [];
+  if (!unit || !length) return 'Just now';
+  const count = Math.floor(minutes / length);
+  return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
+}
+/** Said below the channel of a video: how many watch it now, or how often it was watched and how old it is. */
+export function videoFacts(item: MediaItem, onAir = isOnAir(item), now = Date.now()): string {
+  if (onAir) return item.viewers ? `${item.viewers} watching` : '';
+  return [item.views && `${item.views} ${item.views === '1' ? 'view' : 'views'}`, videoAge(item.publishedAt, now)].filter(Boolean).join(' · ');
+}
+
 /** One group per kind in a fixed order, every broadcast once; a favorite channel's always count as favorites. */
 export function mergeLiveGroups(lists: LiveGroup[], favorites: ReadonlySet<string>): LiveGroup[] {
   const known = new Set<string>();

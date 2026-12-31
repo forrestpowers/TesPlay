@@ -18,6 +18,7 @@ import {
 import { services } from "./catalog";
 import { RefreshCw } from "lucide-react";
 import { whenShown } from "./catchup";
+import { videoFacts } from "./youtube-pages";
 import type { MediaItem } from "./types";
 export const isYouTubeItem = (item: MediaItem) => item.providerType === "youtube" || item.source === "YouTube";
 export const MediaDetailsContext = createContext<{onDetails:(item:MediaItem)=>void;onPlay:(item:MediaItem)=>void}|null>(null);
@@ -187,6 +188,8 @@ export const Card = memo(function Card({
   // Movies, episodes and videos play straight away; a series opens its page to choose an episode.
   const hasDetails = !!details && !youtube && (item.type === "series" || item.type === "folder" && !!item.seriesId);
   const watched = item.watched || (progress !== undefined && progress >= 97);
+  // Below the channel's name, on a line of its own: next to a long name the age would be cut off.
+  const facts = youtube && presentation !== "continue" ? videoFacts(item, onAir) : "";
   return (
     <article
       className={`media-card format-${cardFormat(item)} ${item.type === "live" ? "live-card" : ""} ${presentation==='continue'?'continue-card':''}`}
@@ -231,7 +234,7 @@ export const Card = memo(function Card({
       </button>
       {hasDetails&&!item.unavailable&&<button className="card-direct-play" aria-label={`Play ${item.title}`} onClick={()=>details?.onPlay(item)}><Play size={25} fill="currentColor"/></button>}
       </div>
-      <div className="card-info">
+      <div className={`card-info ${facts ? "with-facts" : ""}`}>
         <div>
           <h3>{hasDetails?<button className="card-title-button" onClick={()=>details?.onDetails(item)}>{item.title}</button>:item.title}</h3>
           <p>
@@ -246,11 +249,11 @@ export const Card = memo(function Card({
                     : item.duration
                       ? `${Math.round(item.duration / 60)} min`
                       : item.source),
-              onAir && item.viewers && `${item.viewers} watching`,
             ]
               .filter(Boolean)
               .join(" · ")}
           </p>
+          {facts && <p className="card-facts">{facts}</p>}
         </div>
         {hasDetails&&<button className="icon-button card-details" aria-label={`Information about ${item.title}`} onClick={()=>details?.onDetails(item)}><Info size={19}/></button>}
         {onFavorite && item.type !== "folder" && !item.unavailable && (

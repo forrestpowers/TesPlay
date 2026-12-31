@@ -104,6 +104,12 @@
 @media (min-width: 801px) and (max-width: 1000px) {
   .app-shell .page-heading .youtube-hub-search .button { gap: 0; padding: 0 12px; font-size: 0; }
 }
+/* All of YouTube's tabs beside "3 live now" on the car's screen. */
+@media (min-width: 1100px) and (max-width: 1300px) {
+  .app-shell .youtube-tabs { gap: 6px; }
+  .app-shell .youtube-tabs button { gap: 6px; padding: 0 11px; }
+  .app-shell .youtube-live-line { gap: 7px; padding-inline: 13px 9px; }
+}
 /* Where the bar at the bottom stands clear of the categories, they may use the height beside it. */
 @media (min-width: 1020px) {
   .app-shell .library-sidebar { max-height: calc(100dvh - var(--bar) - 28px); }

@@ -15,7 +15,7 @@ export const services = [
     color: "#ff4949",
     letters: "▶",
     description:
-      "Sign in with your phone for your Home feed, subscriptions, playlists and history.",
+      "Sign in with your phone for your recommendations, subscriptions, playlists and history.",
   },
 ];
 

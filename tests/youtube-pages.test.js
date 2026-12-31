@@ -67,3 +67,16 @@ test('the hub calls YouTube channels favorites and leaves IPTV category stars as
   assert.equal(source('../src/Home.tsx').match(/onAir/g).length, 1);
   assert.match(source('../src/Home.tsx'), /<Row onAir title=/);
 });
+
+test('a video says how often it was watched and how old it is, a broadcast how many watch it', () => {
+  const now = Date.parse('2026-12-30T12:00:00Z'), ago = minutes => new Date(now - minutes * 60000).toISOString(), day = 24 * 60;
+  for (const [minutes, said] of [[0, 'Just now'], [1, '1 minute ago'], [59, '59 minutes ago'], [60, '1 hour ago'], [23 * 60 + 59, '23 hours ago'], [day, '1 day ago'], [13 * day, '13 days ago'], [14 * day, '2 weeks ago'], [28 * day, '4 weeks ago'], [30 * day, '1 month ago'], [330 * day, '11 months ago'], [365 * day, '1 year ago'], [11 * 365 * day, '11 years ago'], [-5, 'Just now']])
+    assert.equal(pages.videoAge(ago(minutes), now), said);
+  assert.equal(pages.videoAge(undefined, now), undefined); assert.equal(pages.videoAge('soon', now), undefined);
+  const facts = (extra, onAir) => pages.videoFacts(video('x', extra), onAir, now);
+  assert.equal(facts({ views: '2.8M', publishedAt: ago(8 * day) }), '2.8M views · 8 days ago');
+  assert.equal(facts({ views: '1' }), '1 view'); assert.equal(facts({ publishedAt: ago(60) }), '1 hour ago'); assert.equal(facts({}), '');
+  assert.equal(facts({ viewers: '5.2K', contentKind: 'live' }), '5.2K watching'); assert.equal(facts({ contentKind: 'live' }), '');
+  // A saved broadcast cannot know whether it is still on.
+  assert.equal(facts({ contentKind: 'live', viewers: '5.2K', publishedAt: ago(day) }, false), '1 day ago');
+});

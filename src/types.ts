@@ -26,6 +26,8 @@ export type MediaItem = {
   contentKind?: string;
   /** How many watch a YouTube broadcast that is on air, as YouTube writes it ("5.2K"). */
   viewers?: string;
+  /** How often a YouTube video was watched, as YouTube writes it ("9.7K"). */
+  views?: string;
   artwork?: "poster" | "logo" | "thumbnail";
   watched?: boolean;
   resumeSeconds?: number;
