@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Text is easier to read on every page. Descriptions, channel names, views and ages, notes and labels were in some forty different greys, many of them faint. They now share two brighter ones, orange words are lighter, and the "LIVE" mark is white on a deep red. The smallest texts are larger, on the phone remote as well. In a measurement of the pages about half of the texts on Home, in Movies and on YouTube had a contrast below 7 to 1; now, apart from logos and initials, none has.
 - The program guide is easier to read. What is on now stands out in a lighter block, with a bar that shows how far it is, and names and times are larger and brighter. The bar ends at the line for the present time; for programs that began before the first time shown it used to run past it. The line passes behind the programs, no longer through their names.
 - YouTube opens on **Recommended**: what YouTube suggests to your account. It is the former Home tab under a name that says so, and a page of it now holds at least 18 videos; it used to be the eight to ten YouTube sends at a time.
 - YouTube videos say how often they were watched and how old they are, on a line below the channel: in Recommended, Latest, Favorites, search, channels and on Home. Broadcasts say how many are watching there. Saved videos show their age only, as a saved number of views would soon be wrong.

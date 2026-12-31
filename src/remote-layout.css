@@ -4,7 +4,7 @@
   --remote-header: calc(60px + env(safe-area-inset-top, 0px));
   --remote-footer: 0px;
   --remote-surface: #1c1c20;
-  --remote-muted: #aaa6b0;
+  --remote-muted: #c0bcc6;
   --remote-slide: 420ms cubic-bezier(.22, .8, .25, 1);
   width: 100%; max-width: none; height: 100dvh; margin: 0; padding: 0;
   display: grid; grid-template-columns: var(--remote-rail) minmax(0, 1fr);
@@ -20,7 +20,7 @@
 .remote-paired .cinema-header .brand svg { width: 20px; height: 20px; }
 .remote-paired .cinema-exit { width: 44px; height: 44px; flex: none; }
 .remote-paired .cinema-connection { width: auto; height: 44px; margin-left: auto; gap: 8px; }
-.remote-paired .cinema-status-text { position: static; width: auto; height: auto; margin: 0; clip: auto; overflow: visible; font-size: 11px; }
+.remote-paired .cinema-status-text { position: static; width: auto; height: auto; margin: 0; clip: auto; overflow: visible; font-size: 12px; }
 .remote-workspace { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: hidden; display: flex; }
 .remote-view { flex: 1; width: 100%; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 .remote-view[hidden] { display: none; }
@@ -31,7 +31,7 @@
 }
 .remote-paired .remote-library-heading { margin-bottom: 20px; }
 .remote-paired .remote-library-heading h1 { font-size: clamp(23px, 3vw, 32px); line-height: 1.15; letter-spacing: -1px; }
-.remote-paired .remote-library-heading .eyebrow { font-size: 10px; color: var(--remote-muted); letter-spacing: 1.5px; }
+.remote-paired .remote-library-heading .eyebrow { font-size: 11px; color: var(--remote-muted); letter-spacing: 1.5px; }
 .remote-paired .inline-search { width: 100%; max-width: none; margin: 0 0 12px; border: 1px solid var(--line); background: var(--remote-surface); border-radius: 12px; padding: 0 6px 0 12px; gap: 8px; }
 .remote-paired .inline-search input { font-size: 16px; min-height: 44px; padding: 10px 0; min-width: 0; }
 .remote-paired .inline-search button { min-width: 44px; min-height: 44px; padding: 8px; }
@@ -103,12 +103,12 @@
 .remote-paired .cinema-artwork > span { display: none; }
 .remote-paired .cinema-title { min-width: 0; margin: 0; gap: 6px; align-items: center; grid-area: auto; }
 .remote-paired .cinema-title h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 18px; font-weight: 650; line-height: 1.25; letter-spacing: -.5px; }
-.remote-paired .cinema-title p { font-size: 11px; line-height: 1.4; margin-top: 5px; }
-.remote-paired .cinema-source { max-width: 58px; font-size: 9px; padding: 4px 5px; }
-.remote-paired .cinema-eyeline { margin: 0 0 6px; font-size: 9px; line-height: 1.3; letter-spacing: .8px; color: var(--remote-muted); }
-.remote-paired .cinema-eyeline b { font-size: 9px; }
+.remote-paired .cinema-title p { font-size: 12px; line-height: 1.4; margin-top: 5px; }
+.remote-paired .cinema-source { max-width: 58px; font-size: 10px; padding: 4px 5px; }
+.remote-paired .cinema-eyeline { margin: 0 0 6px; font-size: 10.5px; line-height: 1.3; letter-spacing: .8px; color: var(--remote-muted); }
+.remote-paired .cinema-eyeline b { font-size: 10.5px; }
 .remote-paired .cinema-progress { grid-area: auto; }
-.remote-paired .cinema-progress > .cinema-progress-heading { min-height: 44px; margin: 0; font-size: 11px; align-items: center; }
+.remote-paired .cinema-progress > .cinema-progress-heading { min-height: 44px; margin: 0; font-size: 12px; align-items: center; }
 .remote-paired .cinema-progress-heading button { min-width: 44px; width: 44px; height: 44px; }
 .remote-paired input[type=range] { display: block; width: 100%; height: 44px; min-height: 44px; border: 0; padding: 0; background: transparent; accent-color: var(--accent); }
 .remote-paired .cinema-transport { display: grid; grid-template-columns: repeat(2, minmax(44px, 1fr)) auto repeat(2, minmax(44px, 1fr)); width: 100%; margin: 0; gap: 2px; grid-area: auto; }
@@ -118,7 +118,7 @@
 .remote-paired .cinema-transport.is-live { grid-template-columns: minmax(44px, 1fr) auto minmax(44px, 1fr); }
 .remote-paired .cinema-volume { width: 100%; min-height: 44px; margin: 0; gap: 8px; grid-area: auto; }
 .remote-paired .cinema-volume button { min-width: 44px; min-height: 44px; }
-.remote-paired .cinema-volume output { min-width: 32px; font-size: 11px; }
+.remote-paired .cinema-volume output { min-width: 38px; font-size: 12px; }
 .remote-paired .cinema-help { position: static; display: block; max-width: none; margin: 0; padding: 0; background: transparent; font-size: 12px; line-height: 1.45; overflow: visible; }
 .remote-paired .cinema-episodes { min-width: 0; flex: none; }
 .remote-paired .cinema-error { z-index: 60; bottom: calc(var(--remote-footer) + 10px); left: 12px; right: 12px; max-height: 35dvh; overflow: auto; }
@@ -151,7 +151,7 @@
   .remote-paired .cinema-now-playing { grid-template-columns: 56px minmax(0, 1fr); gap: 10px; }
   .remote-paired .cinema-artwork { width: 56px; height: 60px; }
   .remote-paired .cinema-title h2 { font-size: 17px; }
-  .remote-paired .cinema-eyeline { font-size: 9px; letter-spacing: .4px; }
+  .remote-paired .cinema-eyeline { font-size: 10.5px; letter-spacing: .4px; }
   .remote-paired .cinema-controls { padding: 6px 16px 12px; gap: 6px; }
   .remote-paired .cinema-transport .cinema-play { width: 56px; height: 56px; }
   .remote-paired .cinema-transport button { height: 56px; }

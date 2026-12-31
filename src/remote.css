@@ -27,8 +27,8 @@ body:has(.cinema-remote) {
   height: 22px;
 }
 .cinema-connection {
-  font-size: 11px;
-  color: #a1a1aa;
+  font-size: 12px;
+  color: var(--muted);
   display: flex;
   align-items: center;
   gap: 7px;
@@ -53,14 +53,14 @@ body:has(.cinema-remote) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 1.8px;
   font-weight: 700;
-  color: #92929c;
+  color: var(--muted);
   margin-bottom: 15px;
 }
 .cinema-eyeline b {
-  color: #f56545;
+  color: var(--accent-text);
   letter-spacing: 1px;
 }
 .cinema-artwork {
@@ -105,14 +105,14 @@ body:has(.cinema-remote) {
 }
 .cinema-title p {
   font-size: 12px;
-  color: #92929c;
+  color: var(--muted);
   margin: 7px 0 0;
 }
 .cinema-source {
   background: #f5654512;
-  color: #f58a74;
+  color: var(--accent-text);
   border: 1px solid #f5654525;
-  font-size: 9px;
+  font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.7px;
   border-radius: 7px;
@@ -132,8 +132,8 @@ body:has(.cinema-remote) {
 .cinema-progress > div {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
-  color: #92929c;
+  font-size: 12px;
+  color: var(--muted);
   margin-top: 5px;
   font-variant-numeric: tabular-nums;
 }
@@ -201,7 +201,7 @@ body:has(.cinema-remote) {
 .cinema-volume button {
   border: 0;
   background: none;
-  color: #92929c;
+  color: var(--muted);
   min-width: 40px;
   min-height: 44px;
   padding: 0;
@@ -209,15 +209,15 @@ body:has(.cinema-remote) {
   place-items: center;
 }
 .cinema-volume output {
-  color: #92929c;
-  font-size: 11px;
+  color: var(--muted);
+  font-size: 12px;
   min-width: 36px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 .cinema-help {
   font-size: 12px;
-  color: #b9a08f;
+  color: #d2bba9;
   line-height: 1.6;
   text-align: center;
 }
@@ -245,7 +245,7 @@ body:has(.cinema-remote) {
   color: inherit;
 }
 .cinema-options .text-button {
-  color: #f58a74;
+  color: var(--accent-text);
   text-align: left;
 }
 .cinema-nav {
@@ -261,7 +261,7 @@ body:has(.cinema-remote) {
   flex: 1;
 }
 .cinema-pair-icon {
-  color: #f58a74;
+  color: var(--accent-text);
   background: #f5654512;
   border-radius: 18px;
   display: grid;
@@ -277,7 +277,7 @@ body:has(.cinema-remote) {
 }
 .cinema-pair p,
 .cinema-queue > p {
-  color: #92929c;
+  color: var(--muted);
   line-height: 1.6;
   font-size: 13px;
 }
@@ -290,7 +290,7 @@ body:has(.cinema-remote) {
   display: grid;
   gap: 10px;
   font-size: 12px;
-  color: #aaaab4;
+  color: var(--secondary);
 }
 .cinema-pair input {
   font-size: 26px;
@@ -337,7 +337,7 @@ body:has(.cinema-remote) {
 }
 .cinema-queue h1 > span {
   font-size: 15px;
-  color: #92929c;
+  color: var(--muted);
   margin-left: 6px;
 }
 .cinema-queue-actions {
@@ -355,14 +355,14 @@ body:has(.cinema-remote) {
   border-bottom: 1px solid #24242a;
 }
 .cinema-queue-item > span {
-  font-size: 11px;
-  color: #74747f;
+  font-size: 12px;
+  color: var(--muted);
   width: 12px;
 }
 .cinema-queue-item button {
   background: none;
   border: 0;
-  color: #aaaab4;
+  color: var(--secondary);
   min-height: 44px;
 }
 .cinema-queue-item > button:last-child {
@@ -397,14 +397,14 @@ body:has(.cinema-remote) {
 .cinema-queue-open small,
 .cinema-saved small {
   display: block;
-  font-size: 10px;
-  color: #92929c;
+  font-size: 12px;
+  color: var(--muted);
   margin-top: 4px;
 }
 .cinema-empty {
   text-align: center;
   padding: 60px 12px;
-  color: #74747f;
+  color: var(--muted);
 }
 .cinema-empty h2 {
   font-size: 18px;
@@ -451,28 +451,28 @@ html:has(.cinema-remote),body:has(.cinema-remote){height:100%;min-width:0;overfl
 .cinema-remote{position:relative;width:100%;height:100dvh;min-height:0;overflow:hidden;padding-bottom:0}
 .cinema-header{display:grid;grid-template-columns:1fr auto 1fr;flex:none;padding:calc(12px + env(safe-area-inset-top)) 20px 10px;min-height:56px}
 .cinema-header .brand{justify-self:center;font-size:23px}
-.cinema-exit{justify-self:start;width:36px;height:36px;display:grid;place-items:center;background:#ffffff06;border:1px solid #ffffff18;border-radius:10px;color:#aaaab4;padding:0}
+.cinema-exit{justify-self:start;width:36px;height:36px;display:grid;place-items:center;background:#ffffff06;border:1px solid #ffffff18;border-radius:10px;color:var(--secondary);padding:0}
 .cinema-connection{justify-self:end;justify-content:center;width:36px;height:36px}
 .cinema-connection i{width:8px;height:8px}
 .cinema-status-text{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .cinema-controls{padding:12px 20px 18px;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:center;gap:clamp(5px,1.3dvh,12px)}
-.cinema-eyeline{flex:none;margin:0;font-size:9px;letter-spacing:1.2px}
+.cinema-eyeline{flex:none;margin:0;font-size:10.5px;letter-spacing:1.2px}
 .cinema-artwork{flex:1;min-height:0;max-height:min(25dvh,200px);width:100%;aspect-ratio:auto;border-radius:14px}
 .cinema-title{flex:none;min-width:0;margin:0;gap:10px;align-items:center}
 .cinema-title>div{min-width:0;flex:1}
 .cinema-title h1{font-size:clamp(17px,2.8dvh,21px);line-height:1.25;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
-.cinema-title p{margin-top:5px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cinema-source{max-width:80px;font-size:8px;flex:none}
+.cinema-title p{margin-top:5px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cinema-source{max-width:80px;font-size:10px;flex:none}
 .cinema-progress{flex:none}
 .cinema-progress>.cinema-progress-heading{margin-top:0;align-items:center;min-height:34px}
-.cinema-progress-heading button{width:36px;height:34px;background:none;border:0;display:grid;place-items:center;color:#a1a1aa;padding:0}
-.cinema-progress-heading button[aria-pressed=true]{color:#f58a74}
+.cinema-progress-heading button{width:36px;height:34px;background:none;border:0;display:grid;place-items:center;color:var(--muted);padding:0}
+.cinema-progress-heading button[aria-pressed=true]{color:var(--accent-text)}
 .cinema-transport{flex:none;display:grid;grid-template-columns:repeat(2,minmax(44px,1fr)) auto repeat(2,minmax(44px,1fr));gap:4px;margin:3px 0;justify-content:stretch}
 .cinema-transport button{min-width:44px;min-height:44px;padding:0}
 .cinema-transport button>svg{width:25px;height:25px}
 .cinema-transport .cinema-play{width:60px;height:60px;justify-self:center}
-.cinema-transport button[aria-pressed=true],.cinema-transport button[aria-expanded=true]{color:#f58a74}
-.cinema-help{flex:none;font-size:11px;line-height:1.35;margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.cinema-transport button[aria-pressed=true],.cinema-transport button[aria-expanded=true]{color:var(--accent-text)}
+.cinema-help{flex:none;font-size:12px;line-height:1.35;margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .cinema-volume{flex:none;min-height:40px;gap:10px;margin:0}
 .cinema-volume input{min-width:0}
 .cinema-remote .remote-library,.cinema-queue,.cinema-pair{min-height:0;overflow-y:auto;overscroll-behavior:contain;flex:1}
@@ -481,7 +481,7 @@ html:has(.cinema-remote),body:has(.cinema-remote){height:100%;min-width:0;overfl
 @media(max-height:600px){.cinema-header{padding-top:calc(6px + env(safe-area-inset-top));padding-bottom:4px;min-height:46px}.cinema-controls{gap:5px;padding-top:6px;padding-bottom:8px}.cinema-artwork{max-height:20dvh}.cinema-title h1{font-size:17px}.cinema-transport .cinema-play{width:52px;height:52px}.cinema-volume{min-height:32px}}
 @media(orientation:landscape) and (max-height:500px){.cinema-remote{max-width:760px}.cinema-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);grid-template-rows:auto auto 1fr auto;column-gap:18px;align-content:center}.cinema-eyeline{grid-column:1;grid-row:1}.cinema-artwork{grid-column:1;grid-row:2 / 5;max-height:none;height:100%;min-height:0}.cinema-title{grid-column:2;grid-row:1}.cinema-progress{grid-column:2;grid-row:2}.cinema-transport{grid-column:2;grid-row:3}.cinema-volume{grid-column:2;grid-row:4}.cinema-help{position:absolute;left:18px;bottom:calc(98px + env(safe-area-inset-bottom));max-width:40%;background:#101012d9;padding:3px 8px;border-radius:6px}}
 .cinema-remote input[type=range]{padding:0;min-height:0;border:0;border-radius:0;background:transparent;display:block}
-@media(orientation:landscape) and (max-height:500px){.cinema-controls{gap:4px 18px;padding-top:4px;padding-bottom:4px;grid-template-rows:auto auto auto auto}.cinema-title h1{font-size:15px}.cinema-title p{margin-top:3px;font-size:10px}.cinema-progress-heading button{width:36px}.cinema-artwork{grid-row:2 / 5}}
+@media(orientation:landscape) and (max-height:500px){.cinema-controls{gap:4px 18px;padding-top:4px;padding-bottom:4px;grid-template-rows:auto auto auto auto}.cinema-title h1{font-size:15px}.cinema-title p{margin-top:3px;font-size:11px}.cinema-progress-heading button{width:36px}.cinema-artwork{grid-row:2 / 5}}
 
 /* Reserve control space; scrollable library and queue content passes beneath the glass. */
 .cinema-controls { margin-bottom: calc(94px + env(safe-area-inset-bottom, 0px)); }

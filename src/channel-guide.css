@@ -14,21 +14,21 @@
 .channel-guide-days { display: flex; gap: 8px; margin: 12px -24px 0; padding: 2px 24px 4px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: #4d464d transparent; }
 .channel-guide-days button { flex: 0 0 auto; min-height: 44px; padding: 0 16px; border: 1px solid #ffffff14; border-radius: 22px; background: #ffffff08; color: #bcb6c0; font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
 .channel-guide-days button:hover { background: #ffffff12; color: #fff; }
-.channel-guide-days button[aria-pressed=true] { border-color: #f5654560; background: #f5654520; color: #ff8a70; }
+.channel-guide-days button[aria-pressed=true] { border-color: #f5654560; background: #f5654520; color: var(--accent-text); }
 .channel-guide-list { list-style: none; margin: 0; padding: 0; }
 .channel-guide-list li { border-bottom: 1px solid #ffffff0f; }
 .channel-guide-list li:last-child { border-bottom: 0; }
 .guide-entry { display: grid; grid-template-columns: 78px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; width: 100%; min-height: 60px; margin: 0; padding: 11px 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
-.guide-entry time { align-self: start; padding-top: 2px; font-size: 13px; color: #b59180; font-variant-numeric: tabular-nums; }
+.guide-entry time { align-self: start; padding-top: 2px; font-size: 13px; color: #d6b7a6; font-variant-numeric: tabular-nums; }
 .guide-entry strong { display: block; font-size: 15px; font-weight: 550; line-height: 1.35; overflow-wrap: anywhere; }
 .guide-entry small { display: -webkit-box; margin-top: 3px; font-size: 13px; line-height: 1.45; color: var(--secondary); -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .guide-entry .guide-entry-play { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: #ffffff0c; color: #d9c2b6; }
 button.guide-entry { cursor: pointer; }
 button.guide-entry:hover strong { color: #ff9d86; }
 button.guide-entry:hover .guide-entry-play { background: var(--accent); color: #fff; }
-button.guide-entry[aria-current=true] .guide-entry-play { background: #f5654530; color: #ff8a70; }
+button.guide-entry[aria-current=true] .guide-entry-play { background: #f5654530; color: var(--accent-text); }
 .guide-entry.unknown strong { color: var(--secondary); font-weight: 450; }
-.guide-entry.later { opacity: .62; }
+.guide-entry.later { opacity: .87; }
 .guide-day { padding: 18px 0 8px; font-size: 13px; color: #ff9d86; }
 .guide-on-air { margin: 12px 0; padding: 14px 16px 16px; border: 1px solid #f565453d; border-radius: 12px; background: #f5654512; }
 .channel-guide-list li:has(> .guide-on-air) { border-bottom: 0; }

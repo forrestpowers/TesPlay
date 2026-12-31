@@ -51,5 +51,5 @@
   .auth-screen .auth-card { padding: 24px; border-radius: 12px; }
   .auth-card h2 { font-size: 24px; }
   .auth-card .qr-login h3 { font-size: 24px; }
-  .auth-screen .auth-footer { padding: 20px; font-size: 11px; gap: 16px; }
+  .auth-screen .auth-footer { padding: 20px; font-size: 12px; gap: 16px; }
 }

@@ -7,7 +7,7 @@
 .episode-picker-popover { position:absolute; right:0; top:calc(100% + 8px); z-index:20; width:min(454px,100%); max-height:min(340px,calc(100dvh - 130px)); overflow:auto; padding:18px; border:1px solid #ffffff24; border-radius:11px; background:#25202b; box-shadow:0 16px 35px #0007; }
 .episode-selector.compact .episode-picker-popover { top:auto; bottom:calc(100% + 8px); }
 .episode-picker-row { display:grid; grid-template-columns:20px minmax(0,1fr); align-items:start; gap:8px; }
-.episode-picker-mark { padding-top:14px; color:#b0a4b8; font-size:12px; font-weight:600; }
+.episode-picker-mark { padding-top:14px; color:var(--muted); font-size:12px; font-weight:600; }
 .episode-picker-seasons { display:flex; flex-wrap:wrap; gap:8px; }
 .episode-picker-grid { display:grid; grid-template-columns:repeat(6,minmax(44px,1fr)); gap:8px; }
 .episode-picker-popover button { display:flex; align-items:center; justify-content:center; min-width:44px; min-height:44px; padding:0 4px; border-radius:7px; background:#302936; color:inherit; font-size:16px; font-weight:600; font-variant-numeric:tabular-nums; }

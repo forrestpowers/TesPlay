@@ -37,7 +37,7 @@
   .service-tile .service-logo { width: 28px; font-size: 18px; }
   .service-tile > svg { display: none; }
   .service-label { font-size: 12px; }
-  .service-state { font-size: 11px; }
+  .service-state { font-size: 12px; }
   .connect-banner { flex-direction: column; align-items: stretch; padding: 20px; }
   .connect-banner .button { width: 100%; }
 }
@@ -50,9 +50,9 @@
 .home-intro,.home-edit-help{color:var(--muted);margin:0 0 18px;max-width:70ch}
 .home-arrange{list-style:none;margin:0 0 24px;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .home-arrange li{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:60px;padding:8px 10px 8px 18px;border:1px solid #ffffff14;border-radius:12px;background:#ffffff06}
-.home-arrange li.is-hidden{opacity:.55}
+.home-arrange li.is-hidden{opacity:.7}
 .home-arrange-title{min-width:0;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.home-arrange-title small{margin-left:10px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid #ffffff20;border-radius:6px;padding:2px 6px}
+.home-arrange-title small{margin-left:10px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid #ffffff20;border-radius:6px;padding:2px 6px}
 .home-arrange-actions{display:flex;align-items:center;gap:6px;flex:none}
 .home-arrange-actions .icon-button{width:44px;height:44px}
 .home-arrange-actions .icon-button:disabled{opacity:.3}
